@@ -1,15 +1,16 @@
 //! What the menu of the menu bar's item has besides texts: rows with a slider, and a small spectrum with the
 //! levels of both sides. All of it is made when the menu opens and goes after it has closed.
 
-use std::cell::Cell;
+use std::{cell::Cell, ptr::NonNull};
 
 use mac_core::scope::Analyser;
-use objc2::{define_class, msg_send, rc::{Retained, Weak}, sel, DefinedClass, MainThreadMarker, MainThreadOnly};
+use objc2::{define_class, msg_send, rc::{Retained, Weak}, runtime::ProtocolObject, sel, DefinedClass, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::*;
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
-use objc2_core_graphics::{CGColor, CGMutablePath};
+use objc2_core_graphics::{kCGColorSpaceSRGB, CGColorSpace};
 use objc2_foundation::*;
-use objc2_quartz_core::{CALayer, CAShapeLayer, CATransaction};
+use objc2_metal::*;
+use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer, CATransaction};
 use page::menubar::{Control, Row};
 
 use crate::menu::Menus;
@@ -184,8 +185,29 @@ const LOW: f32 = 30.0;
 const HIGH: f32 = 18000.0;
 const SPECTRUM: f64 = 40.0;
 const TRACK: f64 = 4.0;
+/// Where the levels of both sides are, from below; the spectrum begins 11 above the first.
+const SIDES: [f64; 2] = [16.0, 6.0];
+/// The part with something that moves.
+const LOWEST: f64 = SIDES[1];
+const DRAWN: f64 = SIDES[0] + 11.0 + SPECTRUM - LOWEST;
+/// Pixels a point, also on a display with fewer: macOS makes it smaller there.
+const SCALE: f64 = 2.0;
 /// What the levels show, in dB.
 const FLOOR: f32 = -60.0;
+
+/// The highest number, or the highest without its sign: four at once.
+fn highest<const SIZE: bool>(x: &[f32]) -> f32 {
+    use simd::*;
+    let size = |v: v128| if SIZE { f32x4_abs(v) } else { v };
+    let (fours, rest) = x.as_chunks::<4>();
+    let mut most = f32x4_splat(f32::NEG_INFINITY);
+    for four in fours {
+        // SAFETY: four numbers are there.
+        most = f32x4_pmax(most, size(unsafe { v128_load(four.as_ptr().cast()) }));
+    }
+    let most = f32x4_extract_lane::<0>(most).max(f32x4_extract_lane::<1>(most)).max(f32x4_extract_lane::<2>(most)).max(f32x4_extract_lane::<3>(most));
+    rest.iter().fold(most, |m, x| m.max(if SIZE { x.abs() } else { *x }))
+}
 
 /// What is there only once something plays.
 struct Reader {
@@ -198,8 +220,8 @@ struct Reader {
 
 pub struct Meter {
     pub view: Retained<NSView>,
-    bars: Retained<CAShapeLayer>,
-    sides: [Retained<CALayer>; 2],
+    /// `None`: it could not be made, which was said.
+    gpu: Option<Gpu>,
     reader: Option<Reader>,
     high: [f32; BARS],
     level: [f32; 2],
@@ -217,13 +239,10 @@ impl Meter {
         // SAFETY: a constant of the framework.
         view.setAccessibilityRole(Some(unsafe { NSAccessibilityImageRole }));
         view.setAccessibilityLabel(Some(&NSString::from_str("Spectrum and level of what plays")));
-        let colour = CGColor::new_srgb(accent[0] as f64 / 255.0, accent[1] as f64 / 255.0, accent[2] as f64 / 255.0, 1.0);
-        let bars = CAShapeLayer::new();
-        bars.setFillColor(Some(&colour));
         // SAFETY: a constant of the framework.
         let small = NSFont::monospacedDigitSystemFontOfSize_weight(9.0, unsafe { NSFontWeightMedium });
-        let sides = std::array::from_fn(|i| {
-            let y = if i == 0 { 16.0 } else { 6.0 };
+        for i in 0..2 {
+            let y = SIDES[i];
             let l = label(mtm, ["L", "R"][i], &small, rect(TEXT - 14.0, y - 4.0, 12.0, 12.0));
             l.setAlignment(NSTextAlignment::Center);
             l.setTextColor(Some(&NSColor::secondaryLabelColor()));
@@ -232,20 +251,14 @@ impl Meter {
             let track = plate(mtm, rect(TEXT, y, WIDTH - TEXT - RIGHT, TRACK), &NSColor::quaternaryLabelColor(), TRACK / 2.0);
             track.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
             view.addSubview(&track);
-            let fill = CALayer::new();
-            fill.setBackgroundColor(Some(&colour));
-            fill.setCornerRadius(TRACK / 2.0);
-            // Over the track, which is a view.
-            fill.setZPosition(1.0);
-            fill.setFrame(rect(TEXT, y, 0.0, TRACK));
-            fill
-        });
-        if let Some(layer) = view.layer() {
-            bars.setFrame(rect(TEXT, 27.0, WIDTH - TEXT - RIGHT, SPECTRUM));
-            layer.addSublayer(&bars);
-            sides.iter().for_each(|s: &Retained<CALayer>| layer.addSublayer(s));
         }
-        let mut m = Meter { view, bars, sides, reader: None, high: [0.0; BARS], level: [0.0; 2], rests: true };
+        let gpu = Gpu::new(accent).map_err(|e| eprintln!("the menu's meter: {e}")).ok();
+        if let (Some(g), Some(layer)) = (&gpu, view.layer()) {
+            // Over the tracks, which are views.
+            g.layer.setZPosition(1.0);
+            layer.addSublayer(&g.layer);
+        }
+        let mut m = Meter { view, gpu, reader: None, high: [0.0; BARS], level: [0.0; 2], rests: true };
         m.draw();
         m
     }
@@ -258,12 +271,12 @@ impl Meter {
             // The smoothing is that of the bars.
             r.analyser.read(0.0, &mut r.bins);
             for (h, &(at, share, more, add)) in high.iter_mut().zip(&r.parts) {
-                let db = if more == 0 { r.bins[at] + share * (r.bins[at + 1] - r.bins[at]) } else { r.bins[at..=at + more].iter().fold(f32::NEG_INFINITY, |m, x| m.max(*x)) };
+                let db = if more == 0 { r.bins[at] + share * (r.bins[at + 1] - r.bins[at]) } else { highest::<false>(&r.bins[at..=at + more]) };
                 *h = ((db + add + 80.0) / 62.0).clamp(0.0, 1.0);
             }
             for (i, l) in level.iter_mut().enumerate() {
                 page::levels(i == 1, &mut r.side);
-                let peak = r.side.iter().fold(0f32, |m, x| m.max(x.abs()));
+                let peak = highest::<true>(&r.side);
                 *l = (1.0 - 20.0 * peak.max(1e-6).log10() / FLOOR).clamp(0.0, 1.0);
             }
         }
@@ -279,22 +292,97 @@ impl Meter {
     }
 
     fn draw(&mut self) {
+        let Some(gpu) = &mut self.gpu else { return };
         let wide = self.view.bounds().size.width - TEXT - RIGHT;
-        let step = (wide + 2.0) / BARS as f64;
-        let path = CGMutablePath::new();
-        for (i, h) in self.high.iter().enumerate() {
-            // At rest a line of dots.
-            // SAFETY: no transform is given.
-            unsafe { CGMutablePath::add_rect(Some(&path), std::ptr::null(), rect(i as f64 * step, 0.0, step - 2.0, 1.0 + (SPECTRUM - 1.0) * *h as f64)) };
+        gpu.fit(rect(TEXT, LOWEST, wide, DRAWN));
+        let (wide, scale) = ((wide * SCALE) as f32, SCALE as f32);
+        // At rest a line of dots.
+        let (step, room) = ((wide + 2.0 * scale) / BARS as f32, (SPECTRUM - 1.0) as f32);
+        let bar = |i: usize| {
+            let from = (i as f32 * step).round();
+            [from, ((SIDES[0] - LOWEST + 11.0) * SCALE) as f32, ((i + 1) as f32 * step).round() - from - 2.0 * scale, scale * (1.0 + room * self.high[i])]
+        };
+        let side = |i: usize| [0.0, ((SIDES[i] - LOWEST) * SCALE) as f32, wide * self.level[i], TRACK as f32 * scale];
+        let shapes: [[f32; 4]; BARS + 2] = std::array::from_fn(|i| if i < BARS { bar(i) } else { side(i - BARS) });
+        gpu.draw(&shapes);
+    }
+}
+
+/// The meter's own small picture. With Core Animation's shapes or layers each look is a transaction that costs the window
+/// server ten times as much as it costs to show this (figures in AGENTS.md).
+struct Gpu {
+    layer: Retained<CAMetalLayer>,
+    queue: Retained<ProtocolObject<dyn MTLCommandQueue>>,
+    pipeline: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+    pass: Retained<MTLRenderPassDescriptor>,
+    colour: [f32; 4],
+}
+
+impl Gpu {
+    fn new(accent: [u8; 3]) -> Result<Gpu, String> {
+        let device = MTLCreateSystemDefaultDevice().ok_or("there is no GPU")?;
+        // macOS keeps what it has compiled.
+        let library = device.newLibraryWithSource_options_error(&NSString::from_str(include_str!("menu.metal")), None).map_err(|e| e.localizedDescription().to_string())?;
+        let how = MTLRenderPipelineDescriptor::new();
+        how.setVertexFunction(library.newFunctionWithName(ns_string!("shape")).as_deref());
+        how.setFragmentFunction(library.newFunctionWithName(ns_string!("colour")).as_deref());
+        // SAFETY: the first of eight.
+        unsafe { how.colorAttachments().objectAtIndexedSubscript(0) }.setPixelFormat(MTLPixelFormat::BGRA8Unorm);
+        let pipeline = device.newRenderPipelineStateWithDescriptor_error(&how).map_err(|e| e.localizedDescription().to_string())?;
+        let layer = CAMetalLayer::new();
+        layer.setDevice(Some(&device));
+        layer.setPixelFormat(MTLPixelFormat::BGRA8Unorm);
+        // SAFETY: a constant of the framework.
+        layer.setColorspace(CGColorSpace::with_name(Some(unsafe { kCGColorSpaceSRGB })).as_deref());
+        layer.setOpaque(false);
+        layer.setContentsScale(SCALE);
+        layer.setMaximumDrawableCount(2);
+        let pass = MTLRenderPassDescriptor::new();
+        // SAFETY: as above.
+        let to = unsafe { pass.colorAttachments().objectAtIndexedSubscript(0) };
+        to.setLoadAction(MTLLoadAction::Clear);
+        to.setStoreAction(MTLStoreAction::Store);
+        // Else it is black: Metal's own is not transparent.
+        to.setClearColor(MTLClearColor { red: 0.0, green: 0.0, blue: 0.0, alpha: 0.0 });
+        let [r, g, b] = accent.map(|x| x as f32 / 255.0);
+        Ok(Gpu { layer, queue: device.newCommandQueue().ok_or("no command queue")?, pipeline, pass, colour: [r, g, b, 1.0] })
+    }
+
+    /// The menu can be wider than what we ask for.
+    fn fit(&self, frame: CGRect) {
+        if self.layer.frame() != frame {
+            CATransaction::begin();
+            CATransaction::setDisableActions(true);
+            self.layer.setFrame(frame);
+            self.layer.setDrawableSize(CGSize { width: frame.size.width * SCALE, height: frame.size.height * SCALE });
+            CATransaction::commit();
         }
-        CATransaction::begin();
-        CATransaction::setDisableActions(true);
-        self.bars.setPath(Some(&path));
-        for (layer, l) in self.sides.iter().zip(self.level) {
-            let f = layer.frame();
-            layer.setFrame(rect(f.origin.x, f.origin.y, wide * l as f64, TRACK));
+    }
+
+    fn draw(&self, shapes: &[[f32; 4]; BARS + 2]) {
+        // None while the last ones still wait to be shown: the next look comes soon.
+        let Some(picture) = self.layer.nextDrawable() else { return };
+        // SAFETY: as above.
+        let to = unsafe { self.pass.colorAttachments().objectAtIndexedSubscript(0) };
+        to.setTexture(Some(&picture.texture()));
+        let size = self.layer.drawableSize();
+        let size = [size.width as f32, size.height as f32, BARS as f32, 0.0];
+        if let Some(b) = self.queue.commandBuffer() {
+            if let Some(e) = b.renderCommandEncoderWithDescriptor(&self.pass) {
+                e.setRenderPipelineState(&self.pipeline);
+                // SAFETY: the shaders read just these numbers, and Metal copies them.
+                unsafe {
+                    e.setVertexBytes_length_atIndex(NonNull::from(shapes).cast(), size_of_val(shapes), 0);
+                    e.setVertexBytes_length_atIndex(NonNull::from(&size).cast(), size_of_val(&size), 1);
+                    e.setFragmentBytes_length_atIndex(NonNull::from(&self.colour).cast(), size_of_val(&self.colour), 0);
+                    e.drawPrimitives_vertexStart_vertexCount_instanceCount(MTLPrimitiveType::TriangleStrip, 0, 4, shapes.len());
+                }
+                e.endEncoding();
+            }
+            b.presentDrawable(ProtocolObject::from_ref(&*picture));
+            b.commit();
         }
-        CATransaction::commit();
+        to.setTexture(None);
     }
 }
 
@@ -314,5 +402,19 @@ impl Reader {
             }
         });
         Reader { analyser: page::menubar::analyser(POINTS), bins: vec![0.0; POINTS / 2], side: vec![0.0; (rate / 20.0) as usize], parts: parts.collect() }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_highest_is_found_wherever_it_is() {
+        for n in 1..40 {
+            for at in 0..n {
+                let mut x = vec![-3.0f32; n];
+                x[at] = 2.0;
+                assert_eq!([super::highest::<false>(&x), super::highest::<true>(&x)], [2.0, if n == 1 { 2.0 } else { 3.0 }]);
+            }
+        }
     }
 }

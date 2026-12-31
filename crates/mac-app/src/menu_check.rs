@@ -9,7 +9,7 @@ use objc2_app_kit::*;
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_foundation::*;
 
-use crate::{check::{id, page, shot_of, usage, wait}, menu::Menus, menu_views::{Slider, TEXT, WIDTH}, window::PageView};
+use crate::{check::{id, page, shot_of, usage, wait, window_server}, menu::Menus, menu_views::{Slider, TEXT, WIDTH}, window::PageView};
 
 fn slider(item: &NSMenuItem) -> Option<Retained<Slider>> {
     item.view()?.subviews().iter().find_map(|v| v.downcast::<Slider>().ok())
@@ -309,12 +309,13 @@ pub fn menubar(app: &NSApplication, view: &PageView, dir: &str, other: &Simulate
     wait(app, 3.0);
     let cost = |what: &str| {
         view.state().spent.take();
-        let from = usage();
+        let (from, server) = (usage(), window_server());
         println!("({what})");
         wait(app, 10.0);
         let to = usage();
-        println!("{what}: {:.2}% CPU, {:.1} MB, {} frames", 10.0 * (to.0 - from.0), to.1, view.state().spent.take().0);
-        10.0 * (to.0 - from.0)
+        let (ours, server) = (10.0 * (to.0 - from.0), 10.0 * (window_server() - server));
+        println!("{what}: {ours:.2}% CPU, window server {server:.1}%, {:.1} MB, {} frames", to.1, view.state().spent.take().0);
+        ours
     };
     page(view, || ::page::listen(false));
     check(menus.at_rest() && menu.numberOfItems() == 0, "closed: no timer, no entries, nothing held".into());
@@ -322,7 +323,7 @@ pub fn menubar(app: &NSApplication, view: &PageView, dir: &str, other: &Simulate
     open();
     let w = sheet(&menu, true);
     let with = cost("the same, menu open, meter running");
-    check(with - without < 1.5, format!("the meter costs {:.2}%", with - without));
+    check(with - without < 2.5, format!("the meter costs {:.2}%", with - without));
     slide("Volume", -3.0);
     press(&menu, "DSP");
     press(&menu, "DSP");
@@ -340,5 +341,18 @@ pub fn menubar(app: &NSApplication, view: &PageView, dir: &str, other: &Simulate
     cost("menu open, nothing plays");
     w.close();
     shut();
+    wait(app, 1.5);
+    let before = usage().1;
+    let mut longest = 0f64;
+    for _ in 0..12 {
+        let begun = std::time::Instant::now();
+        // As in the app's own loop, what was made for the event goes after it.
+        objc2::rc::autoreleasepool(|_| open());
+        longest = longest.max(begun.elapsed().as_secs_f64() * 1e3);
+        objc2::rc::autoreleasepool(|_| shut());
+    }
+    wait(app, 2.0);
+    let after = usage().1;
+    check(after - before < 3.0 && longest < 50.0, format!("opened 12 times: {before:.1} -> {after:.1} MB, at most {longest:.0} ms"));
     check(menus.at_rest() && menu.numberOfItems() == 0, "closed again: nothing held".into());
 }

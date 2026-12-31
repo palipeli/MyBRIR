@@ -100,7 +100,27 @@ The look may now leave the web app's: `tests/mac-page-logic.py` still guards cur
 - [ ] **6.4 Native behaviour**: what is browser-like goes (list first, here)
 - [ ] **6.5 Animations** in Core Animation or Metal: drawers, tabs, menus, layout changes on resize; "Reduce motion" respected; nothing runs at rest
 - [ ] **6.6 Resizing** smooth at the display's rate
-- [ ] **6.7 Menu bar item**: small spectrum, volume and other sliders, presets, effects; nothing is computed while its menu is closed
+- [x] **6.7 Menu bar item**: small spectrum, volume and other sliders, presets, effects; nothing is computed while its menu is closed
+  - `menu.rs`, `menu_views.rs`, `menu.metal`, page side `app/menubar.rs`; test `MYBRIR_PART=menubar` (`menu_check.rs`): sliders, toggles, effects and
+    presets by their own actions, page and simulated sound follow. "Choose a Room", "Load a BRIR File", "Settings" and "Open" are not pressed: they show the window
+  - Spectrum (2,048 points, 44 bars) and L/R at 20 looks a second, only while open and something plays; else 2 looks at the state a second. Closed: no timer
+  - **Drawn with Metal**, compared by turns, 10 s each, `quick`, live sound, window closed, other builds beside it. Added to what runs without the menu:
+
+    | | Our CPU | Window server | Together |
+    |---|---|---|---|
+    | `CAShapeLayer` | +1.0-1.3% | +3.4-4.4% | about 5% |
+    | 46 plain layers | +0.9-1.2% | +3.7-4.5% | about 5% |
+    | `CAMetalLayer` (kept) | +1.1-2.3% | about 0 to +0.4% | about 2% |
+
+    Each Core Animation transaction costs the window server about 2 ms, a Metal picture next to nothing. The price: +5 MB while the menu is open.
+    The test's window lies behind others: with a menu in sight both have the same compositing on top, not measured
+  - Now: menu closed 0.7-0.8% CPU, open with the meter 1.8-2.8%, open with nothing playing 0.2-0.3%. Opened in 22-27 ms, 0.2 s the very first time (shaders).
+    12 openings leave nothing behind. No frame of the closed window is drawn
+  - A drag is one step to undo. The volume is that of what plays, players or live input. Balance and reverb rows only with the effect in the preset
+  - `Analyser` allocated a work buffer with each read, on every page: gone. Its FFT is `rustfft`'s NEON code, the levels use `crates/simd`
+  - The page keeps no list of recent rooms: the Room submenu has the loaded one, choose, load a file, unload
+  - macOS gives check marks a column only while there is one: `keep_column` holds it. A menu passes no keys on: the sliders' arrow keys are taken from the queue
+  - **Not tried**: the menu really opened by a click, VoiceOver, a real drag (the test pretends the pressed button). Needs the owner
 
 ### 7. End
 

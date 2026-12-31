@@ -972,7 +972,7 @@ fn resize(app: &NSApplication, view: &PageView, dir: &str, check: &dyn Fn(bool, 
 }
 
 /// CPU seconds of the window server so far: what is shown in layers costs it, not us.
-fn window_server() -> f64 {
+pub fn window_server() -> f64 {
     let out = std::process::Command::new("ps").args(["-axo", "time=,comm="]).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
     let time = out.lines().find(|l| l.ends_with("/WindowServer")).and_then(|l| l.split_whitespace().next()).unwrap_or("0").to_string();
     time.split([':', '-']).fold(0.0, |t, x| t * 60.0 + x.parse::<f64>().unwrap_or(0.0))
