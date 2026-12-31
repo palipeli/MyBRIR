@@ -25,12 +25,21 @@ fn main() {
     let keep = std::env::var_os("HOME").filter(|_| checked.is_none()).map(|h| std::path::Path::new(&h).join("Library/Application Support/MyBRIR"));
     // Checks hear and play nothing: another app is simulated.
     let simulated = checked.is_some().then(|| mac_core::simulated::Simulated::default());
-    let (system, silent) = (simulated.clone(), simulated.is_some());
+    let (system, surround, silent) = (simulated.clone(), simulated.clone(), simulated.is_some());
+    // What live surround borrowed and could not give back, for it was killed with its guard, or the Mac went off.
+    if let Some(path) = keep.as_ref().map(|k| k.join(::page::BORROWED)).filter(|p| mac_audio::borrow::left_over(p)) {
+        if let Err(e) = mac_audio::borrow::give_back(&mut mac_audio::hal::Mac, &path) {
+            eprintln!("The sound output was not put back: {e}");
+        }
+    }
     ::page::connect(Box::new(move |settings, scope, tell| match system.clone() {
         Some(s) => Service::with(move |_| s, settings, scope, tell),
         None => Service::start(settings, scope, tell),
     }), Box::new(move |deck, settings, scope, tell| {
         if silent { Service::with(move |_| mac_core::simulated::Tracks(deck), settings, scope, tell) } else { Service::tracks(deck, settings, scope, tell) }
+    }), Box::new(move |link, path, settings, scope, tell| match surround.clone() {
+        Some(s) => Service::with(move |_| mac_core::simulated::Surround { plays: s.plays, link, borrowed: s.borrowed }, settings, scope, tell),
+        None => Service::surround(link, path, settings, scope, tell),
     }));
     let logic = Page::start(&mut doc, vec![ui.clone().into(), concat!(env!("CARGO_MANIFEST_DIR"), "/../..").into()], keep);
     let app = NSApplication::sharedApplication(mtm);

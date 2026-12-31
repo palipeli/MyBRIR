@@ -12,6 +12,8 @@ pub mod mixer;
 mod real;
 pub mod record;
 pub mod scope;
+#[cfg(target_os = "macos")]
+pub mod surround;
 pub mod service;
 pub mod simulated;
 pub mod sound;

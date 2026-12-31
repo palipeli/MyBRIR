@@ -71,11 +71,17 @@ pub trait System {
     fn others_play(&mut self) -> bool;
     /// Taps the others and plays to `output`. `make` gets the rate and the frames of a call.
     fn open(&mut self, output: &Output, block: usize, make: &mut dyn FnMut(f64, usize) -> Result<Mixer, String>) -> Result<Self::Route, String>;
-    fn pulse(&mut self, route: &Self::Route) -> Pulse;
+    fn pulse(&mut self, route: &mut Self::Route) -> Pulse;
     /// Tells the guard which device to restart if we die, or that there is none.
     fn guard(&mut self, uid: Option<&str>);
     /// Something changed: listen to what there is now.
     fn refresh(&mut self) {}
+    /// Allowed and switched on, before anything is opened and at every step after it.
+    fn ready(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+    /// Switched off.
+    fn rest(&mut self) {}
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -253,10 +259,22 @@ impl<S: System> Follow<S> {
     fn settle(&mut self, now: f64) -> Option<f64> {
         if !self.enabled || self.asleep || self.system.permission() != Permission::Granted {
             self.close();
+            if !self.enabled {
+                self.system.rest();
+            }
             // The answer to macOS's question brings no event.
             return (self.enabled && !self.asleep && self.system.permission() == Permission::Asked).then_some(0.5);
         }
         self.watch(now);
+        if self.open.is_some() || now >= self.wait {
+            if let Err(e) = self.system.ready() {
+                self.close();
+                self.fail(e.clone(), now);
+                // It needs somebody to do something: said at once.
+                self.error = Some(e);
+                return Some((self.wait - now).max(0.01));
+            }
+        }
         if self.open.is_none() {
             if !self.system.others_play() {
                 self.error = None;
@@ -287,7 +305,7 @@ impl<S: System> Follow<S> {
     fn watch(&mut self, now: f64) {
         let Some(o) = &mut self.open else { return };
         o.desk.tidy();
-        let pulse = self.system.pulse(&o.route);
+        let pulse = self.system.pulse(&mut o.route);
         if pulse.calls != o.calls {
             (o.calls, o.alive) = (pulse.calls, now);
         }

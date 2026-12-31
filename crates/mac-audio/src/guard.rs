@@ -1,8 +1,8 @@
 //! If this process is killed while it taps others, Core Audio keeps them muted. A second, tiny
 //! process then restarts the output device, which ends that (phase 0). It learns of our end
-//! because its standard input closes.
+//! because its standard input closes. It also gives back what surround has borrowed (`borrow`).
 
-use std::{io::{BufRead, Write}, os::unix::process::CommandExt, process::{Child, Command, Stdio}};
+use std::{io::{BufRead, Write}, os::unix::process::CommandExt, path::{Path, PathBuf}, process::{Child, Command, Stdio}};
 
 use crate::hal;
 
@@ -13,13 +13,26 @@ pub const ARGUMENT: &str = "--guard-the-output";
 pub struct Guard {
     child: Option<Child>,
     uid: String,
+    /// File of what is to be given back.
+    borrowed: Option<PathBuf>,
 }
 
 impl Guard {
     /// The device to restart if we die, or none.
     pub fn set(&mut self, uid: Option<&str>) {
         self.uid = uid.unwrap_or_default().into();
-        if self.uid.is_empty() && self.child.is_none() {
+        self.tell();
+    }
+
+    /// The file by which `borrow` can give things back if we die, or none.
+    pub fn borrowed(&mut self, path: Option<&Path>) {
+        self.borrowed = path.map(Path::to_path_buf);
+        self.tell();
+    }
+
+    fn tell(&mut self) {
+        let nothing = self.uid.is_empty() && self.borrowed.is_none();
+        if nothing && self.child.is_none() {
             return;
         }
         // Started with the first route, and again if it is gone.
@@ -29,7 +42,7 @@ impl Guard {
                     .and_then(|exe| Command::new(exe).arg(ARGUMENT).process_group(0).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn())
                     .ok();
             }
-            let sent = self.child.as_mut().and_then(|c| c.stdin.as_mut()).is_some_and(|i| writeln!(i, "{}", self.uid).and_then(|_| i.flush()).is_ok());
+            let sent = self.child.as_mut().and_then(|c| c.stdin.as_mut()).is_some_and(|i| writeln!(i, "{}\t{}", self.uid, self.borrowed.as_ref().map_or("".into(), |p| p.to_string_lossy())).and_then(|_| i.flush()).is_ok());
             if sent {
                 return;
             }
@@ -53,20 +66,28 @@ impl Drop for Guard {
     /// A proper end: the guard has nothing to do.
     fn drop(&mut self) {
         if self.child.is_some() {
-            self.set(None);
+            (self.uid, self.borrowed) = (String::new(), None);
+            self.tell();
             self.close();
         }
     }
 }
 
-/// What the guard has to restart after reading `input` to its end.
-pub fn left_behind(input: impl BufRead) -> Option<String> {
-    input.lines().map_while(Result::ok).last().filter(|uid| !uid.is_empty())
+/// The device to restart and the file to give things back by, after reading `input` to its end.
+pub fn left_behind(input: impl BufRead) -> (Option<String>, Option<PathBuf>) {
+    let last = input.lines().map_while(Result::ok).last().unwrap_or_default();
+    let (uid, path) = last.split_once('\t').unwrap_or((&last, ""));
+    let some = |s: &str| (!s.is_empty()).then(|| s.to_string());
+    (some(uid), some(path).map(PathBuf::from))
 }
 
 /// The guard's whole life.
 pub fn run() {
-    if let Some(uid) = left_behind(std::io::stdin().lock()) {
+    let (uid, borrowed) = left_behind(std::io::stdin().lock());
+    if let Some(path) = borrowed {
+        let _ = crate::borrow::give_back(&mut hal::Mac, &path);
+    }
+    if let Some(uid) = uid {
         if let Some(device) = hal::devices().unwrap_or_default().iter().find(|d| d.uid == uid) {
             let _ = hal::restart(device.id);
         }
@@ -79,8 +100,11 @@ mod tests {
 
     #[test]
     fn only_a_device_in_use_is_left_behind() {
-        assert_eq!(left_behind(&b"A\n\nB\n"[..]).as_deref(), Some("B"));
-        assert_eq!(left_behind(&b"A\n\n"[..]), None);
-        assert_eq!(left_behind(&b""[..]), None);
+        let left = |s: &str| left_behind(s.as_bytes());
+        assert_eq!(left("A\t\n\t\nB\t\n"), (Some("B".into()), None));
+        assert_eq!(left("A\t\n\t\n"), (None, None));
+        assert_eq!(left(""), (None, None));
+        assert_eq!(left("\t/a b/c\n"), (None, Some("/a b/c".into())));
+        assert_eq!(left("A\t/a\nA\t\n"), (Some("A".into()), None));
     }
 }

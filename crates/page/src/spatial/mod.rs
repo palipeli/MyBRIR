@@ -5,8 +5,9 @@
 mod model;
 mod output;
 mod scene;
+mod system;
 
-pub use output::{apply, end, system};
+pub use output::{apply, end, system as told};
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -21,13 +22,16 @@ use web_sys::{Document, Element, HtmlElement, Window};
 use briq_surround::layouts::Layout;
 use futures_channel::{mpsc, oneshot};
 use futures_util::StreamExt;
+use mac_core::follow::{Report, Status};
 use mac_core::joc::{self, Config, Frame, Joc, Link, SpeakerSet, Stats};
 
-use crate::app::{ash_data, ash_synth, undo};
+use crate::app::{ash_data, ash_synth, live, undo};
 use crate::dom::{self, call_method, on_event, on_simple, reflect_get, reflect_set};
 use model::{Library, RoomSet, Settings, Tags, SPEAKERS};
 use scene::{Dot, Scene, View};
 
+/// It has been said what live surround does to the sound output.
+const EXPLAINED_KEY: &str = "mybrirSurroundExplained";
 const LIBRARY_KEY: &str = "spatialLibraryV1";
 const ROOM_KEY: &str = "spatialBrirV2";
 /// Streams are 48 kHz in practice; the fold refuses a set at another rate.
@@ -296,6 +300,15 @@ impl Spatial {
     fn loaded(&self) -> bool {
         self.phase.get() != Phase::Stopped
     }
+
+    /// The settings with the layout that sounds: other apps always play to 7.1.4.
+    fn sounding(&self) -> Settings {
+        let mut s = self.settings.borrow().clone();
+        if system::on() {
+            s.layout = mac_core::surround::LAYOUT.into();
+        }
+        s
+    }
 }
 
 async fn settle(value: JsValue) -> Result<JsValue, JsValue> {
@@ -350,7 +363,7 @@ impl Spatial {
             (
                 now.layout == before.layout,
                 now.decoder() == before.decoder(),
-                now.gains() == before.gains(),
+                now.gains() == before.gains() && !system::on(),
                 now.brir_set_meta == before.brir_set_meta,
                 (now.volume_db - before.volume_db).abs() > 1e-9,
                 now.volume_db,
@@ -375,7 +388,9 @@ impl Spatial {
             return;
         }
         if !same_gains {
-            if let Some(run) = self.run.borrow().as_ref() {
+            if system::on() {
+                system::link().set_gains(&gains(&self.sounding()));
+            } else if let Some(run) = self.run.borrow().as_ref() {
                 run.link.set_gains(gains(&self.settings.borrow()));
             }
         }
@@ -386,14 +401,15 @@ impl Spatial {
 
     /// The bar's volume and the player's preamp are part of what `sound::settings` gives.
     fn set_volume(&self) {
-        if self.loaded() {
+        if self.loaded() || system::on() {
             crate::app::engine::schedule();
         }
         crate::recorder::set_gain(model::gain(self.settings.borrow().preamp_db) as f32);
     }
 
     fn render_settings(&self) {
-        let s = self.settings.borrow();
+        let s = self.sounding();
+        self.set_disabled("spatialLayoutSelect", system::on());
         let fed = model::layout(&s.layout).1;
         // A speaker the chosen layout does not feed is not shown or picked.
         if !fed.contains(&(self.selected.get() as u8)) {
@@ -440,6 +456,7 @@ impl Spatial {
                 }
             }
         }
+        self.render_source();
         if let Some(scene) = self.scene.borrow_mut().as_mut() {
             scene.set_speakers(
                 std::array::from_fn(|i| fed.contains(&(i as u8))),
@@ -515,7 +532,7 @@ impl Spatial {
 
 impl Spatial {
     fn layout(&self) -> Result<&'static Layout, JsValue> {
-        let name = self.settings.borrow().layout.clone();
+        let name = self.sounding().layout;
         briq_surround::layouts::by_name(&name).or_else(|| briq_surround::layouts::by_name("7.1.4")).ok_or("Unknown speaker layout.".into())
     }
 
@@ -622,6 +639,22 @@ impl Spatial {
 
     /// Another room while a track is open: the fold crossfades to it.
     fn swap_set(self: &Rc<Self>) {
+        if system::on() {
+            let a = self.clone();
+            spawn_local(async move {
+                match a.speaker_set().await {
+                    Ok(set) if system::on() => {
+                        system::link().set_room(set);
+                        system::look();
+                        a.describe();
+                    }
+                    Ok(_) => {}
+                    // What plays goes on with the last room.
+                    Err(e) => a.toast(&format!("Spatial: {}", text(&e)), "error"),
+                }
+            });
+            return;
+        }
         // One that is starting takes the latest set itself.
         if !self.loaded() || self.run.borrow().is_none() {
             return;
@@ -673,7 +706,7 @@ impl Spatial {
     /// player is in use, else before it plays. What plays goes on with the last set until then.
     fn follow(self: &Rc<Self>) {
         self.render_room();
-        if undo::restoring() || !self.loaded() && !self.visible.get() {
+        if undo::restoring() || !self.loaded() && !self.visible.get() && !system::on() {
             return;
         }
         self.timer(FOLLOW, FOLLOW_MS, |a| {
@@ -762,6 +795,8 @@ impl Spatial {
     }
 
     fn start(self: &Rc<Self>) {
+        // One at a time.
+        self.system_off();
         let session = self.session.get() + 1;
         self.session.set(session);
         self.cancel(IDLE);
@@ -775,6 +810,114 @@ impl Spatial {
                     a.fail(&text(&e));
                 }
             }
+        });
+    }
+
+    // ---- other apps ----
+
+    fn render_source(&self) {
+        let on = system::on();
+        for (name, active) in [("spatialFilesBtn", !on), ("spatialSystemBtn", on)] {
+            if let Some(button) = self.el(name) {
+                button.set_class_name(&format!("lg-seg-btn px-2.5 py-1 text-xs {}", if active { "font-semibold text-white" } else { "font-medium text-slate-300 hover:text-white" }));
+                let _ = button.set_attribute("aria-pressed", if active { "true" } else { "false" });
+            }
+        }
+        let active = crate::js::id(if on { "spatialSystemBtn" } else { "spatialFilesBtn" });
+        crate::app::controls::segmented_thumb("spatialSourceSeg", &active, "purple");
+    }
+
+    /// Let what other apps play sound in the room.
+    fn system_on(self: &Rc<Self>) {
+        if system::on() {
+            return;
+        }
+        if crate::app::mushra::auditioning() {
+            return self.toast("Live surround is unavailable during a MUSHRA session.", "error");
+        }
+        let storage = self.window.local_storage().ok().flatten();
+        let explained = storage.as_ref().and_then(|s| s.get_item(EXPLAINED_KEY).ok().flatten()).is_some();
+        if !explained {
+            let what = "Live surround makes BlackHole 16ch the sound output of this Mac, with a 7.1.4 speaker layout, so that apps send their channels there. You hear them in your room on the output you use now. Both are put back when you switch to Files or quit.";
+            if !self.confirm(what) {
+                return;
+            }
+            if let Some(s) = &storage {
+                let _ = s.set_item(EXPLAINED_KEY, "1");
+            }
+        }
+        if self.loaded() {
+            self.stop();
+        }
+        live::stop();
+        self.call("ensureAudioContextInitialized", &[]);
+        call_method(&self.bridge("getAudioEl", &[]), "pause", &[]);
+        let session = self.session.get() + 1;
+        self.session.set(session);
+        self.status("Preparing the room…");
+        let a = self.clone();
+        // From here on the layout is 7.1.4; the service starts when the room is there.
+        system::prepare();
+        self.render_settings();
+        spawn_local(async move {
+            let set = a.speaker_set().await;
+            if session != a.session.get() || !system::on() {
+                return;
+            }
+            let started = set.map_err(|e| text(&e)).and_then(|set| {
+                system::link().set_gains(&gains(&a.sounding()));
+                system::link().set_room(set);
+                let b = a.clone();
+                system::start(move |r| b.system_reported(&r))
+            });
+            if let Err(e) = started {
+                a.system_off();
+                a.status(&e);
+                a.toast(&format!("Live surround: {e}"), "error");
+            }
+        });
+    }
+
+    fn system_off(self: &Rc<Self>) {
+        if !system::on() {
+            return;
+        }
+        self.session.set(self.session.get() + 1);
+        system::stop();
+        self.hand_back();
+        self.clear_scene();
+        self.status("");
+        self.render_settings();
+        self.follow();
+    }
+
+    fn system_reported(self: &Rc<Self>, r: &Report) {
+        if !system::on() {
+            return;
+        }
+        self.system_status(r);
+        let plays = matches!(r.status, Status::Playing { .. });
+        if let Status::Error(e) = &r.status {
+            crate::app::toast::show(&format!("Live surround: {e}"), "error", Some("spatialErrorToast"));
+        }
+        crate::app::engine::plays(r);
+        reflect_set(&self.js(), "__spatialPlaying", &plays.into());
+        if plays {
+            self.call("wakeAudioMeterLoop", &[]);
+        } else {
+            self.clear_scene();
+        }
+    }
+
+    fn system_status(&self, r: &Report) {
+        let place = self.room_set().map_or_else(|| self.room(), |m| m.space_id);
+        self.status(&match &r.status {
+            Status::Playing { output, .. } => format!("System · 7.1.4 · {place} · {output}"),
+            Status::Idle => format!("System · 7.1.4 · {place} · nothing plays"),
+            Status::Off => "Starting…".into(),
+            Status::NeedsPermission | Status::Asked => "Waiting for your answer to macOS's question…".into(),
+            Status::Denied => "Not allowed by macOS: System Settings, Privacy & Security, Screen & System Audio Recording.".into(),
+            Status::Error(e) => e.clone(),
         });
     }
 
@@ -1012,6 +1155,9 @@ impl Spatial {
     }
 
     fn describe(&self) {
+        if system::on() {
+            return system::report().iter().for_each(|r| self.system_status(r));
+        }
         let (key, layout) = (self.room_set(), self.settings.borrow().layout.clone());
         let place = key.map_or_else(|| self.room(), |m| m.space_id);
         self.status(&format!("{layout} · {place}"));
@@ -1023,6 +1169,16 @@ impl Spatial {
 impl Spatial {
     /// Show what is heard now; called at the rate of the meters.
     fn tick(&self) {
+        if system::on() {
+            let levels = system::link().peaks();
+            if self.visible.get() {
+                if let Some(scene) = self.scene.borrow_mut().as_mut() {
+                    scene.sound(self.now() / 1000.0, &levels, Vec::new());
+                    scene.draw_sound();
+                }
+            }
+            return;
+        }
         let (Some(deck), false) = (output::known(), self.phase.get() != Phase::Playing) else { return };
         let mut due = Vec::new();
         if let Some(run) = self.run.borrow().as_ref() {
@@ -1578,6 +1734,7 @@ impl Spatial {
         if self.visible.replace(on) != on {
             if on {
                 self.render_time();
+                self.render_source();
                 self.draw_scene();
             } else if let Some(scene) = self.scene.borrow_mut().as_mut() {
                 scene.release();
@@ -1646,6 +1803,8 @@ impl Spatial {
 
     fn wire(self: &Rc<Self>) {
         self.click("spatialPlayPauseBtn", Self::toggle);
+        self.click("spatialSystemBtn", Self::system_on);
+        self.click("spatialFilesBtn", Self::system_off);
         self.click("spatialStopBtn", Self::stop);
         self.click("spatialPrevBtn", |a| a.step(false));
         self.click("spatialNextBtn", |a| a.step(true));
@@ -2082,6 +2241,7 @@ pub fn init(window: &Window) {
         if a.loaded() {
             a.stop();
         }
+        a.system_off();
     });
     PLAYER.set(Some(player));
     tab_changed();

@@ -55,13 +55,26 @@ def direct(html):
     return without(html, html[html.rindex("<div>", 0, html.index('id="advCorsProxy"')):html.index('id="advCorsProxy"')], "div")
 
 
+def sources(html):
+    """Spatial's switch between files and what other apps play (owner's plan, 2026-12-31)."""
+    seg = """
+          <div id="spatialSourceSeg" class="lg-trough lg-segmented inline-flex items-center gap-1 p-1" role="group" aria-label="What Spatial plays">
+            <div class="lg-seg-thumb" data-tint="purple"></div>
+            <button id="spatialFilesBtn" type="button" class="lg-seg-btn px-2.5 py-1 text-xs font-semibold text-white" title="Play E-AC-3 JOC files">Files</button>
+            <button id="spatialSystemBtn" type="button" class="lg-seg-btn px-2.5 py-1 text-xs font-medium text-slate-300 hover:text-white" title="What other apps play, up to 7.1.4, through BlackHole 16ch">System</button>
+          </div>"""
+    at = html.index("</span>", html.index('id="spatialStatusLine"')) + len("</span>")
+    end = html.index("</div>", at) + len("</div>")
+    return html[:end] + seg + html[end:]
+
+
 def main():
     page = open(f"{WEB}/index.html").read()
     css = "".join(open(f"{WEB}/{m}").read() + "\n" for m in re.findall(r'<link[^>]*rel="stylesheet"[^>]*href="([^"?]+)', page))
     css += "\n".join(re.findall(r"<style[^>]*>(.*?)</style>", page, re.S))
     html = re.sub(r"<script\b.*?</script>|<style\b.*?</style>|<link\b[^>]*>|<!--.*?-->|<noscript\b.*?</noscript>", "", page, flags=re.S)
     os.makedirs(f"{OUT}/media", exist_ok=True); os.makedirs(f"{OUT}/fonts", exist_ok=True)
-    open(f"{OUT}/index.html", "w").write(direct(players(icons(html))))
+    open(f"{OUT}/index.html", "w").write(sources(direct(players(icons(html)))))
     open(f"{OUT}/style.css", "w").write(styles(css))
     for name in ("bg-dark.webp", "bg-light.webp"):
         shutil.copy(f"{WEB}/media/{name}", f"{OUT}/media/")

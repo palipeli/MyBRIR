@@ -1940,6 +1940,11 @@
           <h2 class="ws-title">Spatial</h2>
           <span id="spatialStatusLine" class="text-[11px] font-mono text-slate-400" aria-live="polite"></span>
         </div>
+          <div id="spatialSourceSeg" class="lg-trough lg-segmented inline-flex items-center gap-1 p-1" role="group" aria-label="What Spatial plays">
+            <div class="lg-seg-thumb" data-tint="purple"></div>
+            <button id="spatialFilesBtn" type="button" class="lg-seg-btn px-2.5 py-1 text-xs font-semibold text-white" title="Play E-AC-3 JOC files">Files</button>
+            <button id="spatialSystemBtn" type="button" class="lg-seg-btn px-2.5 py-1 text-xs font-medium text-slate-300 hover:text-white" title="What other apps play, up to 7.1.4, through BlackHole 16ch">System</button>
+          </div>
       </div>
       <div id="spatialSpeakerStage" tabindex="0" role="group" aria-label="Speaker space; arrow keys turn it"
         title="Drag to turn, click a speaker for its level">

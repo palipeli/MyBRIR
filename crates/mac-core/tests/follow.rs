@@ -63,7 +63,7 @@ impl System for Fake {
         w.mixer = Some(mixer);
         Ok(Route(self.0.clone()))
     }
-    fn pulse(&mut self, _: &Route) -> Pulse {
+    fn pulse(&mut self, _: &mut Route) -> Pulse {
         let w = self.0.borrow();
         Pulse { calls: w.calls, peak: w.level, ..Default::default() }
     }

@@ -443,10 +443,20 @@ clipping of the graph's legend, sizes in narrow windows.
   - `AVPlayer.audioOutputDeviceUniqueID` plays to a device without changing the default output: good for tests.
   - Open: the stereo file measured 0.65-0.84 instead of 1.00 (a gap at its start would explain it, not looked into);
     which real apps send more than two channels.
-  What is there already: the 12-speaker fold (`spatial::fold`), the room's speaker set (`speaker_set` in
-  `page/src/spatial/mod.rs`), the route (`Source::Stream`). To build: a `System` whose output is the user's own device while
-  BlackHole is macOS's; giving output and layout back on switching off, at the end, by the guard after a crash; BlackHole's
-  volume applied by us; the switch System / Files.
+- **Live surround is built, but has not run with real sound yet** (2026-12-31). The switch Files / System on the Spatial page:
+  - `mac-audio/src/borrow.rs`: macOS's output becomes BlackHole 16ch, with the 7.1.4 layout; we play to the one that was in
+    use. What was is in `surround.borrowed` in the app's folder before anything is changed, and is put back on switching off,
+    at the end, by the guard if we are killed, and else at the next start. Another output chosen in macOS meanwhile becomes the
+    one we play to; an unplugged one is replaced by the built-in speakers. Nobody is muted, so nothing has to be restarted.
+  - `mac-core/src/surround.rs`: the fold in the device's blocks, without added delay if they are a power of two (128 to 4,096),
+    else one block of 512. Below -100 dB from direct convolution, while room, levels and volume change.
+  - **The decoder's 7.1.4 has the rear pair before the side pair, Core Audio the side pair first.** Channels are found by the
+    speaker's slot, never by position.
+  - Never heard without the room. One at a time: a file, live input or the blind test end it. It does not start by itself.
+  - Window check: `MYBRIR_PART=spatial`, with twelve simulated channels.
+  - **To find out in the first real run**: whether the tap gives the sound before BlackHole's volume. We apply that volume
+    ourselves (`hal::volume`), so if the tap has it already it would count twice; BlackHole was at full volume in the test.
+    Then: a crash (`kill -9`), headphones out and in, sleep, which apps send more than two channels.
 - **Needs the owner: a real JOC track, by ear.**
 
 ### Next target for CPU and memory (owner, 2026-12-31)
@@ -458,7 +468,7 @@ clipping of the graph's legend, sizes in narrow windows.
 
 1. With the owner: the Metal window by eye, a track by ear, quitting and closing the window while something plays, the menus.
 2. Phase 4, what is left: with the owner, choose rooms and listeners in the app (first real downloads), export a room.
-3. Phase 5, what is left: live surround (see "Phase 5, Spatial").
+3. Phase 5, what is left: live surround with real sound, a real JOC track (see "Phase 5, Spatial").
 4. Phase 6: the blind test gone through, first-run guide, release script.
 5. Later (owner, 2026-12-31): a new app icon, realistic and detailed like Apple's own macOS icons (material, light, depth;
    the rounded square of macOS, all sizes from 16 to 1,024 pixels). Show the owner drafts before it goes into `app.sh`.

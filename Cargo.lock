@@ -1348,6 +1348,7 @@ version = "0.1.0"
 dependencies = [
  "app-core",
  "ash-core",
+ "ash-gen",
  "briq",
  "mac-audio",
  "memmap2",

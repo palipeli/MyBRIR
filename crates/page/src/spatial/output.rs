@@ -67,14 +67,17 @@ fn reported(r: Report) {
 
 /// New settings, while there is something they are for.
 pub fn apply(s: Settings) {
+    super::system::apply(s.clone());
     send(Event::Settings(Box::new(s)));
 }
 
 pub fn system(event: Event) {
+    super::system::system(event.clone());
     send(event);
 }
 
 pub fn end() {
+    super::system::end();
     if let Some(d) = known() {
         d.pause();
     }

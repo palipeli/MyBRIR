@@ -135,6 +135,61 @@ pub fn default_output() -> Result<Device> {
     device(unsafe { get(SYSTEM, kAudioHardwarePropertyDefaultOutputDevice, GLOBAL, "default output")? })
 }
 
+pub fn device_by_uid(uid: &str) -> Result<Device> {
+    devices()?.into_iter().find(|d| d.uid == uid).ok_or(Error { what: "find the device", status: -1 })
+}
+
+/// Volume of an output that has one, as a factor; 0 if it is muted.
+pub fn volume(id: AudioObjectID) -> f32 {
+    // SAFETY: documented as a 32-bit float and a 32-bit flag.
+    let (db, muted) = unsafe { (get::<f32>(id, kAudioDevicePropertyVolumeDecibels, OUTPUT, "volume"), get::<u32>(id, kAudioDevicePropertyMute, OUTPUT, "mute")) };
+    let scalar = unsafe { get::<f32>(id, kAudioDevicePropertyVolumeScalar, OUTPUT, "volume") };
+    if muted.unwrap_or(0) != 0 || scalar.is_ok_and(|s| s <= 0.0) { 0.0 } else { 10f32.powf(db.unwrap_or(0.0) / 20.0) }
+}
+
+/// Core Audio for `borrow`.
+pub struct Mac;
+
+impl crate::borrow::Devices for Mac {
+    fn default(&self) -> std::result::Result<String, String> {
+        default_output().map(|d| d.uid).map_err(|e| e.to_string())
+    }
+
+    fn set_default(&mut self, uid: &str) -> std::result::Result<(), String> {
+        let d = device_by_uid(uid).map_err(|e| e.to_string())?;
+        // SAFETY: documented as an object's number.
+        unsafe { set(SYSTEM, kAudioHardwarePropertyDefaultOutputDevice, GLOBAL, &d.id, "choose the sound output") }.map_err(|e| e.to_string())?;
+        // Another process makes the change, some time later.
+        for _ in 0..100 {
+            if self.default().as_deref() == Ok(uid) {
+                return Ok(());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        Err("macOS did not change the sound output.".into())
+    }
+
+    fn list(&self) -> Vec<crate::borrow::Info> {
+        // SAFETY: documented as a four-letter code.
+        let built_in = |id| unsafe { get::<u32>(id, kAudioDevicePropertyTransportType, GLOBAL, "kind of device") }.is_ok_and(|t| t == kAudioDeviceTransportTypeBuiltIn);
+        devices().unwrap_or_default().into_iter().map(|d| crate::borrow::Info { built_in: built_in(d.id), uid: d.uid, outputs: d.outputs }).collect()
+    }
+
+    fn layout(&self, uid: &str) -> std::result::Result<Vec<u8>, String> {
+        let d = device_by_uid(uid).map_err(|e| e.to_string())?;
+        let (words, size) = get_bytes(d.id, kAudioDevicePropertyPreferredChannelLayout, OUTPUT, "speaker layout").map_err(|e| e.to_string())?;
+        Ok(words.iter().flat_map(|w| w.to_le_bytes()).take(size).collect())
+    }
+
+    fn set_layout(&mut self, uid: &str, layout: &[u8]) -> std::result::Result<(), String> {
+        let d = device_by_uid(uid).map_err(|e| e.to_string())?;
+        let mut words: Vec<u64> = layout.chunks(8).map(|c| { let mut w = [0; 8]; w[..c.len()].copy_from_slice(c); u64::from_le_bytes(w) }).collect();
+        let at = address(kAudioDevicePropertyPreferredChannelLayout, OUTPUT);
+        // SAFETY: the bytes of an AudioChannelLayout, 8-byte aligned.
+        check(unsafe { AudioObjectSetPropertyData(d.id, NonNull::from(&at), 0, null(), layout.len() as u32, NonNull::new_unchecked(words.as_mut_ptr()).cast()) }, "set the speaker layout").map_err(|e| e.to_string())
+    }
+}
+
 /// The audio object of a process, or `None` if it has not used audio.
 pub fn process(pid: i32) -> Result<Option<AudioObjectID>> {
     let id: AudioObjectID = unsafe { get_for(SYSTEM, kAudioHardwarePropertyTranslatePIDToProcessObject, GLOBAL, &pid, "process object")? };

@@ -2,6 +2,7 @@
 //! goes through the chain, and the result to the real output device.
 #![cfg(target_os = "macos")]
 
+pub mod borrow;
 pub mod chain;
 pub mod decode;
 pub mod guard;

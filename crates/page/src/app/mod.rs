@@ -19,7 +19,7 @@ mod files;
 mod graph;
 mod heap;
 pub(crate) mod live;
-mod mushra;
+pub(crate) mod mushra;
 mod persist;
 mod pipeline;
 mod player;

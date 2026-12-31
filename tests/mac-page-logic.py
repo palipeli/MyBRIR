@@ -71,7 +71,7 @@ BAR = {"audioPlayPauseBtn", "iconPlay", "iconPause", "audioRestartBtn", "audioLo
        "audioCurrentTime", "audioScrubFill", "audioScrubber", "audioDuration", "audioMuteBtn", "iconVolOn", "iconVolMute", "audioOutputVolSlider", "audioOutputVolLabel",
        "playerMeters", "audioClipLed", "audioDspToggleBtn", "audioDspToggleDot", "audioDspToggleLabel", "audioLimiterBtn"}
 check(not GONE & set(b["shown"]), "the player switch, the list of tracks and the proxy are gone")
-missing = [k for k in a["shown"] if k not in b["shown"] and k not in GONE]; more = [k for k in b["shown"] if k not in a["shown"]]
+missing = [k for k in a["shown"] if k not in b["shown"] and k not in GONE]; more = [k for k in b["shown"] if k not in a["shown"] and k not in {"spatialSourceSeg", "spatialFilesBtn", "spatialSystemBtn"}]
 check(not missing, f"elements missing here: {len(missing)} {missing[:12]}"); check(not more, f"elements only here: {len(more)} {more[:12]}")
 both = [k for k in a["shown"] if k in b["shown"]]
 for i, what in ((0, "text or value"), (1, "classes"), (2, "disabled")):

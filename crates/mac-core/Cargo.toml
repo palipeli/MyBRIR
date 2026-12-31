@@ -10,6 +10,7 @@ bench = false
 [dependencies]
 app-core = { path = "../app-core", default-features = false }
 ash-core = { path = "../ash-core", default-features = false }
+ash-gen = { path = "../ash-gen" }
 briq = { path = "../briq", default-features = false }
 spatial = { path = "../spatial" }
 recorder = { path = "../recorder" }

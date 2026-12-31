@@ -191,7 +191,7 @@ impl Plan {
 }
 
 /// As scipy's `resample_poly`, to the exact length.
-pub(crate) fn resample(x: &[f32], from: f64, to: f64) -> Vec<f32> {
+pub fn resample(x: &[f32], from: f64, to: f64) -> Vec<f32> {
     let Some(plan) = Plan::new(from, to) else { return x.to_vec() };
     let mut out = vec![0.0; (x.len() * plan.up).div_ceil(plan.down)];
     ash_core::dsp::resample_poly(x, &plan.taps, plan.up as i64, plan.down as i64, plan.half as i64, &mut out);

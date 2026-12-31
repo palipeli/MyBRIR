@@ -166,7 +166,7 @@ pub fn run(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated) {
         return tracks(app, view, dir, &part, &check);
     }
     if std::env::var("MYBRIR_PART").as_deref() == Ok("spatial") {
-        return spatial(app, view, dir, &part, &check);
+        return spatial(app, view, dir, other, &part, &check);
     }
     if std::env::var("MYBRIR_PART").as_deref() == Ok("window") {
         return top_row(app, view, dir, &check);
@@ -263,7 +263,7 @@ pub fn run(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated) {
     }
     sound(app, view, dir, other, &part, &check);
     tracks(app, view, dir, &part, &check);
-    spatial(app, view, dir, &part, &check);
+    spatial(app, view, dir, other, &part, &check);
     // For `vmmap` and `sample` from outside.
     if let Some(s) = std::env::var("MYBRIR_HOLD").ok().and_then(|s| s.parse().ok()) {
         println!("holding");
@@ -575,7 +575,7 @@ fn tracks(app: &NSApplication, view: &PageView, dir: &str, part: &dyn Fn(&str, f
 
 /// Spatial with a track of 20 s: the decoder's own test stream, five times. Datasets are read from
 /// where `tests/ash-golden.sh` puts them.
-fn spatial(app: &NSApplication, view: &PageView, dir: &str, part: &dyn Fn(&str, f64), check: &dyn Fn(bool, String)) {
+fn spatial(app: &NSApplication, view: &PageView, dir: &str, player: &Simulated, part: &dyn Fn(&str, f64), check: &dyn Fn(bool, String)) {
     let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
     let data = format!("{root}/target/ash-data/8e36665b24880e4abd73f6dd924f1d839a2aab0e/data");
     if !std::path::Path::new(&data).exists() {
@@ -706,5 +706,52 @@ fn spatial(app: &NSApplication, view: &PageView, dir: &str, part: &dyn Fn(&str, 
     // The decoder and the speakers go again.
     wait(app, 3.0);
     part("after Spatial", 2.0);
+
+    // What other apps play, on twelve channels.
+    crate::logic::catch_saved();
+    let borrowed = || player.borrowed.load(Relaxed);
+    let status = || text("spatialStatusLine");
+    let chosen = |name: &str| page(view, || id(name).call("getAttribute", &["aria-pressed".into()]).is_ok_and(|v| v.text() == "true"));
+    press("spatialSystemBtn");
+    let on = until(20.0, &|| status().contains("nothing plays"));
+    check(on && borrowed() && chosen("spatialSystemBtn"), format!("live surround waits for an app, the output is borrowed: {} {}", status(), said()));
+    player.plays.store(true, Relaxed);
+    let plays = until(4.0, &|| status().contains("Simulated output"));
+    let full = level(1.0);
+    check(plays && full > 0.01, format!("an app plays: {} at {full}", status()));
+    shot(view, &format!("{dir}/system.png"));
+    part("live surround, its stage in view", 4.0);
+    press("spatialMuteAllBtn");
+    wait(app, 0.5);
+    let muted = level(0.4);
+    press("spatialUnmuteAllBtn");
+    wait(app, 0.5);
+    check(muted < full * 1e-3 && level(0.4) > full * 0.5, format!("all speakers muted: {muted:e}, and not"));
+    slide("ashSpaceSelect", "AS-043");
+    let room = until(8.0, &|| status() == "System · 7.1.4 · AS-043 · Simulated output");
+    check(room && level(0.5) > 0.01 && borrowed(), format!("another room: {} {}", status(), said()));
+    press("spatialFilesBtn");
+    let off = until(3.0, &|| !borrowed());
+    wait(app, 0.5);
+    check(off && level(0.3) == 0.0 && chosen("spatialFilesBtn"), format!("switched to files, the output is given back: {:?}", status()));
+    // One at a time: a file, and live input, end it.
+    press("spatialSystemBtn");
+    let again = until(8.0, &|| borrowed());
+    press("spatialPlayPauseBtn");
+    let file = until(8.0, &|| playing() && !borrowed());
+    check(again && file, format!("a file ends it: {}", status()));
+    press("spatialSystemBtn");
+    let again = until(8.0, &|| borrowed() && !playing());
+    press("uiTabBtn-live");
+    press("liveInputToggleBtn");
+    let live = until(4.0, &|| !borrowed() && text("liveRoutingStatusText").starts_with("Live: System audio"));
+    check(again && live, format!("live input ends it: {}", text("liveRoutingStatusText")));
+    press("uiTabBtn-spatial");
+    press("spatialSystemBtn");
+    let back = until(8.0, &|| borrowed() && text("liveRoutingStatusText") == "Live input idle");
+    check(back, format!("and it ends live input: {} {}", text("liveRoutingStatusText"), status()));
+    ::page::end();
+    check(!borrowed(), "the app's end gives the output back".into());
+    player.plays.store(false, Relaxed);
     page(view, || ::page::listen(false));
 }

@@ -102,6 +102,11 @@ fn keep_awake() -> JsValue {
 
 /// A question in the system's way. `field`: with a text to edit.
 fn ask(text: &str, field: Option<&str>) -> Option<String> {
+    // In checks nobody is there: what is asked is said, and the answer is yes.
+    if CAUGHT.with_borrow(Option::is_some) {
+        println!("asked: {text}");
+        return Some(field.unwrap_or_default().into());
+    }
     let mtm = MainThreadMarker::new()?;
     let alert = NSAlert::new(mtm);
     alert.setMessageText(&NSString::from_str(text));

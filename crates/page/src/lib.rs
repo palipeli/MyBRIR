@@ -24,7 +24,7 @@ mod theme;
 mod track_list;
 
 /// What plays: `connect` before `start`, `end` before the app ends, `system` for what macOS tells.
-pub use app::sound::{connect, end, system};
+pub use app::sound::{connect, end, system, BORROWED};
 
 /// For checks: `levels` works on pages without meters, too.
 pub fn listen(on: bool) {
