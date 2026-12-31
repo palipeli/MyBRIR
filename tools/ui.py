@@ -49,6 +49,8 @@ def players(html):
 
 def direct(html):
     """No proxy for datasets (owner, 2026-12-31): only a web page needs one."""
+    html = re.sub(r"Live input: the selected input before gain and effects,\s+with or without live input running\. Spatial player: its binaural sound before volume, EQ and effects; pauses\s+are left out\.", "Live input: what other apps play, before gain and effects; it has to run. Spatial player: its binaural sound before volume, EQ and effects; pauses are left out.", html)
+    html = html.replace('title="Download the last recording again"', 'title="Save the last recording again"')
     html = html.replace("Tracks stay in this browser after a reload.", "Tracks stay on this Mac.")
     return without(html, html[html.rindex("<div>", 0, html.index('id="advCorsProxy"')):html.index('id="advCorsProxy"')], "div")
 

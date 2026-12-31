@@ -298,6 +298,9 @@ fn sound(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated, par
         }
     };
     bypassed();
+    press("recToggleBtn");
+    let said = page(view, || id("toastContainer").get("textContent").text());
+    check(said.contains("start live input first") && text("recToggleBtn") == "Record", format!("no recording without live input: {said}"));
     press("liveInputToggleBtn");
     wait(app, 0.5);
     check(text("liveRoutingStatusText") == "Live: System audio (nothing plays)", format!("live without a player: {}", text("liveRoutingStatusText")));
@@ -312,6 +315,19 @@ fn sound(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated, par
     press("liveMuteBtn");
     wait(app, 0.3);
     check(level("left") == 0.0, format!("muted: {}", level("left")));
+    // Muted here, but the recording has it as it came: a sine of -12 dB.
+    crate::logic::catch_saved();
+    press("recToggleBtn");
+    wait(app, 1.5);
+    press("recToggleBtn");
+    wait(app, 0.6);
+    let peak = crate::logic::catch_saved().pop().and_then(|(name, bytes)| {
+        let mut d = mac_audio::decode::Decoder::open(std::sync::Arc::new(bytes), &name, 0.0).ok()?;
+        let mut part = vec![0f32; 2 * 48000];
+        let n = d.read(&mut part).ok()?;
+        Some((d.seconds(), part[..2 * n].iter().fold(0f32, |m, x| m.max(x.abs()))))
+    });
+    check(peak.is_some_and(|(t, p)| (1.0..2.2).contains(&t) && near(p, 0.25)), format!("the live input recorded before mute and effects: {peak:?} {}", text("recStatus")));
     set("liveOutVolSlider", "0");
     wait(app, 0.3);
     let bare = level("left");
@@ -639,6 +655,37 @@ fn spatial(app: &NSApplication, view: &PageView, dir: &str, part: &dyn Fn(&str, 
     let jumped = until(3.0, &|| (10.0..12.0).contains(&clock("spatialTimeLabel")));
     check(jumped && playing(), format!("a jump: at {}", text("spatialTimeLabel")));
     part("Spatial plays, its stage in view", 4.0);
+    // A recording of it, with a pause in it: two parts of a second and a half.
+    crate::logic::catch_saved();
+    page(view, || id("recSourceSelect").set("value", "spatial"));
+    press("recToggleBtn");
+    wait(app, 1.5);
+    press("spatialPlayPauseBtn");
+    wait(app, 1.0);
+    press("spatialPlayPauseBtn");
+    wait(app, 1.5);
+    let status = text("recStatus");
+    press("recToggleBtn");
+    let mut saved = Vec::new();
+    let end = Instant::now() + Duration::from_secs(4);
+    while saved.is_empty() && Instant::now() < end {
+        wait(app, 0.05);
+        saved = crate::logic::catch_saved();
+    }
+    let made = saved.pop().and_then(|(name, bytes)| {
+        let mut d = mac_audio::decode::Decoder::open(std::sync::Arc::new(bytes), &name, 0.0).ok()?;
+        let (mut n, mut most, mut part) = (0, 0f32, vec![0f32; 8192]);
+        loop {
+            let k = d.read(&mut part).ok()?;
+            if k == 0 {
+                return Some((name, d.seconds(), n, most));
+            }
+            n += k;
+            most = part[..2 * k].iter().fold(most, |m, x| m.max(x.abs()));
+        }
+    });
+    check(made.as_ref().is_some_and(|m| (2.4..3.6).contains(&m.1) && m.3 > 1e-3), format!("a recording with a pause in it, saved: {made:?}; on the way {status:?} {}", said()));
+
     // Another room while it plays: no gap longer than a fade.
     slide("ashSpaceSelect", "AS-006");
     let other = until(8.0, &|| text("spatialStatusLine").contains("AS-006"));

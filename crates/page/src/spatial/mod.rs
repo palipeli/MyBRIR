@@ -389,6 +389,7 @@ impl Spatial {
         if self.loaded() {
             crate::app::engine::schedule();
         }
+        crate::recorder::set_gain(model::gain(self.settings.borrow().preamp_db) as f32);
     }
 
     fn render_settings(&self) {
@@ -2017,13 +2018,6 @@ pub fn room_changed(new_data: bool) {
         player.follow();
     }
 }
-
-/// Record the player: the port that gets its sound and the sample rate.
-pub fn start_tape() -> Result<(JsValue, f64), JsValue> {
-    Err("Recording is not part of this version yet".into())
-}
-
-pub fn end_tape() {}
 
 /// Of the player's own gain, in dB.
 pub fn preamp_db() -> f64 {

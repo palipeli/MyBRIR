@@ -17,6 +17,21 @@ pub fn keep_in(folder: PathBuf) {
     SETTINGS.set(None);
 }
 
+/// Where larger things of the app's own can be written: its folder, or a temporary one.
+pub fn folder() -> PathBuf {
+    FOLDER.with_borrow(|f| f.clone()).unwrap_or_else(std::env::temp_dir)
+}
+
+/// A file on the disk, not read into memory. It must not be changed while this is used.
+pub fn on_disk(path: &std::path::Path, name: &str, kind: &str) -> std::io::Result<JsValue> {
+    let file = std::fs::File::open(path)?;
+    if file.metadata()?.len() == 0 {
+        return Ok(self::file(name, kind, Vec::new()));
+    }
+    // SAFETY: as asked for above.
+    Ok(of_shared(name, kind, Arc::new(unsafe { memmap2::Mmap::map(&file)? })))
+}
+
 /// Either the old or the new content is there, never a part.
 fn write(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     if let Some(p) = path.parent() {

@@ -12,6 +12,7 @@ app-core = { path = "../app-core", default-features = false }
 ash-core = { path = "../ash-core", default-features = false }
 briq = { path = "../briq", default-features = false }
 spatial = { path = "../spatial" }
+recorder = { path = "../recorder" }
 openjoc-wasm = { path = "../openjoc/openjoc-wasm", default-features = false }
 openjoc-api = { path = "../openjoc/openjoc-api", default-features = false }
 serde_json.workspace = true

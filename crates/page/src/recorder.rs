@@ -1,43 +1,31 @@
-//! Live tab recorder controls. Recording runs in its own worker
-//! (native/recorder), created when it starts and terminated when the file is
-//! complete; between recordings only the button's listeners exist. It reads
-//! its own copy of the input track, so it gets the samples before gain and
-//! DSP, and restarts of the live chain do not interrupt it. Of the Spatial
-//! player it gets the blocks its worker rendered, before volume, EQ and
-//! effects; the page and the audio thread do not touch them.
+//! Controls of the recorder on the Live page. `mac_core::record` does the work on a thread of its own:
+//! it gets what comes in before gain and effects, from the live input or the Spatial player, and
+//! writes the file as it goes. The window asks where to keep it.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use js_sys::{Array, Object};
-use wasm_bindgen::{prelude::*, JsCast};
-use wasm_bindgen_futures::{spawn_local, JsFuture};
+use futures_channel::mpsc;
+use futures_util::StreamExt;
+use mac_core::record::{Recording, Report};
+use wasm_bindgen::JsValue;
+use wasm_bindgen_futures::spawn_local;
 use web_sys::{Document, Element, Window};
 
+use crate::app::{live, sound};
 use crate::dom::{self, call_method, reflect_get, reflect_set};
-use crate::spatial;
 
 const SOURCE_KEY: &str = "mybrirRecordSource";
 const FORMAT_KEY: &str = "mybrirRecordFormat";
-/// Download name of the recording on disk; also there after a crash.
+/// Name of the recording on disk; also there after a crash.
 const NAME_KEY: &str = "mybrirRecording";
-/// Name in the origin's private file system; the next recording replaces it.
+/// Its file in the app's folder; the next recording replaces it.
 const FILE: &str = "recording";
-/// Captured blocks (10 ms each) the browser may hold while the worker is busy.
-const QUEUE_BLOCKS: f64 = 1000.0;
-/// The Spatial player must have ended its recording by then.
-const END_MS: i32 = 5000;
 
 struct Session {
-    worker: JsValue,
-    /// Null for the Spatial player.
-    track: JsValue,
-    /// The last report.
-    last: JsValue,
-    /// Capture context, node, and source, without `MediaStreamTrackProcessor` only.
-    capture: Option<(JsValue, JsValue, JsValue)>,
+    recording: Recording,
     name: String,
-    _on_message: Closure<dyn FnMut(JsValue)>,
+    spatial: bool,
 }
 
 struct Recorder {
@@ -52,35 +40,26 @@ struct Recorder {
     busy: Cell<bool>,
 }
 
-fn error_text(e: &JsValue) -> String {
-    let message = dom::str_prop(e, "message");
-    if message.is_empty() {
-        e.as_string().unwrap_or_else(|| "unknown error".into())
-    } else {
-        message
-    }
+thread_local!(static RECORDER: RefCell<Option<Rc<Recorder>>> = const { RefCell::new(None) });
+
+/// Of the Spatial player's own preamp, which its recording gets.
+pub fn set_gain(gain: f32) {
+    RECORDER.with_borrow(|r| {
+        let Some(Ok(session)) = r.as_ref().map(|r| r.session.try_borrow()) else { return };
+        if let Some(s) = session.as_ref().filter(|s| s.spatial) {
+            s.recording.set_gain(gain);
+        }
+    });
 }
 
-fn construct(window: &Window, name: &str, args: &[JsValue]) -> Result<JsValue, JsValue> {
-    let class = reflect_get(&dom::window_js(window), name);
-    let class: js_sys::Function = class.dyn_into().map_err(|_| JsValue::from_str(&format!("{name} is not supported")))?;
-    js_sys::Reflect::construct(&class, &args.iter().collect::<Array>())
+/// Before the app ends: the file is completed.
+pub fn end() {
+    let session = RECORDER.with_borrow(|r| r.as_ref().and_then(|r| r.session.take()));
+    drop(session);
 }
 
-fn object(fields: &[(&str, JsValue)]) -> JsValue {
-    let object: JsValue = Object::new().into();
-    for (key, value) in fields {
-        reflect_set(&object, key, value);
-    }
-    object
-}
-
-/// Call a method that returns a promise and wait for it.
-async fn wait(target: &JsValue, method: &str, args: &[JsValue]) -> Result<JsValue, JsValue> {
-    match call_method(target, method, args).map(JsValue::dyn_into::<js_sys::Promise>) {
-        Some(Ok(promise)) => JsFuture::from(promise).await,
-        _ => Err(format!("{method} is not available").into()),
-    }
+fn path() -> std::path::PathBuf {
+    webish::files::folder().join(FILE)
 }
 
 /// "1:02:03" or "2:03".
@@ -132,15 +111,6 @@ impl Recorder {
         }
     }
 
-    fn bridge(&self, method: &str) -> JsValue {
-        let bridge = reflect_get(&dom::window_js(&self.window), "__peqBridge");
-        call_method(&bridge, method, &[]).unwrap_or(JsValue::UNDEFINED)
-    }
-
-    fn value_of(&self, id: &str) -> String {
-        dom::by_id(&self.doc, id).map(|e| dom::str_prop(&e.into(), "value")).unwrap_or_default()
-    }
-
     fn sync(&self) {
         let on = self.session.borrow().is_some();
         self.button.set_text_content(Some(if on { "Stop recording" } else { "Record" }));
@@ -149,308 +119,102 @@ impl Recorder {
         for select in [&self.format, &self.source] {
             reflect_set(select, "disabled", &(on || self.busy.get()).into());
         }
-        let _ = self
-            .save
-            .class_list()
-            .toggle_with_force("hidden", on || self.stored(NAME_KEY).is_none());
-        // The rail's Live dot; not while starting or saving.
+        let _ = self.save.class_list().toggle_with_force("hidden", on || self.stored(NAME_KEY).is_none());
+        // The rail's Live dot; not while saving.
         let recording = on && !self.busy.get();
         let _ = call_method(&dom::window_js(&self.window), "setLiveRecording", &[recording.into()]);
     }
 
-    /// A copy of the live input's track, or the selected input opened for this.
-    async fn open_track(&self) -> Result<JsValue, JsValue> {
-        let live = self.bridge("getLiveState");
-        let stream = if dom::bool_prop(&live, "active") {
-            reflect_get(&live, "stream")
-        } else {
-            let rate = self.value_of("liveCtxSampleRateSelect").parse().unwrap_or(48_000.0);
-            let constraints = call_method(
-                &dom::window_js(&self.window),
-                "appLiveGumConstraints",
-                &[self.value_of("liveInputSelect").into(), JsValue::from_f64(rate)],
-            )
-            .filter(JsValue::is_object)
-            .ok_or("the app core is not loaded")?;
-            let devices = reflect_get(&dom::reflect_get(&dom::window_js(&self.window), "navigator"), "mediaDevices");
-            wait(&devices, "getUserMedia", &[object(&[("audio", constraints)])]).await?
-        };
-        let tracks = call_method(&stream, "getAudioTracks", &[]).unwrap_or(JsValue::NULL);
-        let track = reflect_get(&tracks, "0");
-        if !track.is_object() {
-            return Err("the input has no audio".into());
-        }
-        if dom::bool_prop(&live, "active") {
-            return call_method(&track, "clone", &[]).ok_or_else(|| "the input cannot be copied".into());
-        }
-        Ok(track)
-    }
-
-    /// Hand the track to the worker: as captured where the browser allows it,
-    /// else through a worklet in an audio context of its own.
-    async fn connect(&self, worker: &JsValue, track: &JsValue, format: &str, version: &str) -> Result<Option<(JsValue, JsValue, JsValue)>, JsValue> {
-        if track.is_null() {
-            let (port, rate) = spatial::start_tape()?;
-            let job = object(&[("format", format.into()), ("file", FILE.into()), ("port", port.clone()), ("rate", rate.into())]);
-            return match call_method(worker, "postMessage", &[job, Array::of1(&port).into()]) {
-                Some(_) => Ok(None),
-                None => {
-                    spatial::end_tape();
-                    Err("the recorder did not start".into())
-                }
-            };
-        }
-        let mut job = vec![("format", format.into()), ("file", FILE.into())];
-        let post = |job: &[(&str, JsValue)], transfer: JsValue| {
-            call_method(worker, "postMessage", &[object(job), Array::of1(&transfer).into()])
-                .map(|_| ())
-                .ok_or_else(|| JsValue::from_str("the recorder did not start"))
-        };
-        if reflect_get(&dom::window_js(&self.window), "MediaStreamTrackProcessor").is_function() {
-            let options = object(&[("track", track.clone()), ("maxBufferSize", QUEUE_BLOCKS.into())]);
-            let stream = reflect_get(&construct(&self.window, "MediaStreamTrackProcessor", &[options])?, "readable");
-            job.push(("stream", stream.clone()));
-            post(&job, stream)?;
-            return Ok(None);
-        }
-        let settings = call_method(track, "getSettings", &[]).unwrap_or(JsValue::NULL);
-        let rate = reflect_get(&settings, "sampleRate");
-        let options = if rate.is_undefined() { object(&[]) } else { object(&[("sampleRate", rate)]) };
-        let ctx = construct(&self.window, "AudioContext", &[options])?;
-        let node = async {
-            let module = format!("js/worklet.js?v={version}");
-            wait(&reflect_get(&ctx, "audioWorklet"), "addModule", &[module.into()]).await?;
-            let options = object(&[("numberOfOutputs", 0.into())]);
-            let node = construct(&self.window, "AudioWorkletNode", &[ctx.clone(), "recorder-capture".into(), options])?;
-            let channel = construct(&self.window, "MessageChannel", &[])?;
-            let port = reflect_get(&channel, "port1");
-            job.push(("port", port.clone()));
-            job.push(("rate", reflect_get(&ctx, "sampleRate")));
-            post(&job, port)?;
-            let out = reflect_get(&channel, "port2");
-            let _ = call_method(&reflect_get(&node, "port"), "postMessage", &[out.clone(), Array::of1(&out).into()]);
-            let stream = construct(&self.window, "MediaStream", &[Array::of1(track).into()])?;
-            let source = call_method(&ctx, "createMediaStreamSource", &[stream]).ok_or("the input cannot be read")?;
-            let _ = call_method(&source, "connect", &[node.clone()]);
-            wait(&ctx, "resume", &[]).await?;
-            Ok((node, source))
-        }
-        .await;
-        match node {
-            Ok((node, source)) => Ok(Some((ctx, node, source))),
-            Err(e) => {
-                let _ = call_method(&ctx, "close", &[]);
-                Err(e)
-            }
-        }
-    }
-
-    async fn start(self: &Rc<Self>) -> Result<(), JsValue> {
+    fn start(self: &Rc<Self>) -> Result<(), String> {
         let format = dom::str_prop(&self.format.clone().into(), "value");
-        let version = self.bridge("getAssetVersion").as_string().unwrap_or_default();
-        let spatial = self.from_spatial();
-        let track = if spatial { JsValue::NULL } else { self.open_track().await? };
-        let stop_track = || {
-            let _ = call_method(&track, "stop", &[]);
-        };
-        let worker = construct(&self.window, "Worker", &[format!("js/worker.js?v={version}").into(), object(&[("name", "recorder".into())])])
-            .inspect_err(|_| stop_track())?;
+        let spatial = dom::str_prop(&self.source, "value") == "spatial";
+        if !spatial && !live::active() {
+            return Err("start live input first: it is what gets the sound of other apps".into());
+        }
+        let [input, _, player] = sound::scopes();
+        let (scope, gain) = if spatial { (player, 10f64.powf(crate::spatial::preamp_db() / 20.0) as f32) } else { (input, 1.0) };
+        let (tell, mut reports) = mpsc::unbounded();
+        std::fs::create_dir_all(webish::files::folder()).map_err(|e| e.to_string())?;
+        let recording = Recording::start(scope, &format, path(), gain, move |r| drop(tell.unbounded_send(r)))?;
+        self.session.replace(Some(Session { recording, name: file_name(&format), spatial }));
+        self.status.set_text_content(Some(if spatial { "Ready: records while the Spatial player plays" } else { "Ready: records while something plays" }));
         let r = self.clone();
-        let on_message = Closure::<dyn FnMut(JsValue)>::new(move |event: JsValue| {
-            if dom::str_prop(&event, "type") == "error" {
-                let error = error_text(&event);
-                r.finished(object(&[("error", error.into())]));
-                return;
-            }
-            let data = reflect_get(&event, "data");
-            if dom::bool_prop(&data, "done") {
-                r.finished(data);
-            } else {
-                r.progress(&data);
+        spawn_local(async move {
+            while let Some(report) = reports.next().await {
+                if report.done {
+                    return r.finished(report);
+                }
+                r.progress(&report);
             }
         });
-        reflect_set(&worker, "onmessage", on_message.as_ref());
-        reflect_set(&worker, "onerror", on_message.as_ref());
-        // Set first: the worker may report before `connect` returns.
-        self.session.replace(Some(Session {
-            worker: worker.clone(),
-            track: track.clone(),
-            last: JsValue::NULL,
-            capture: None,
-            name: file_name(&format),
-            _on_message: on_message,
-        }));
-        let capture = match self.connect(&worker, &track, &format, &version).await {
-            Ok(capture) => capture,
-            Err(e) => {
-                stop_track();
-                let _ = call_method(&worker, "terminate", &[]);
-                self.session.replace(None);
-                return Err(e);
-            }
-        };
-        if let Some((_, node, _)) = &capture {
-            // The worklet cannot see the device disappear.
-            let port = reflect_get(node, "port");
-            let end = Closure::once_into_js(move || {
-                let _ = call_method(&port, "postMessage", &[JsValue::NULL]);
-            });
-            reflect_set(&track, "onended", &end);
-        }
-        match self.session.borrow_mut().as_mut() {
-            Some(session) => session.capture = capture,
-            // Failed meanwhile; `finished` has reported it.
-            None if spatial => spatial::end_tape(),
-            None => {
-                if let Some((ctx, node, source)) = capture {
-                    let _ = call_method(&source, "disconnect", &[]);
-                    let _ = call_method(&node, "disconnect", &[]);
-                    reflect_set(&reflect_get(&node, "port"), "onmessage", &JsValue::NULL);
-                    let _ = call_method(&ctx, "close", &[]);
-                }
-            }
-        }
         Ok(())
     }
 
-    /// End the input; the worker then completes the file and reports `done`.
-    fn stop(self: &Rc<Self>) {
+    fn progress(&self, report: &Report) {
         if let Some(session) = self.session.borrow().as_ref() {
-            if session.track.is_null() {
-                spatial::end_tape();
-                let (r, worker) = (self.clone(), session.worker.clone());
-                dom::set_timeout(&self.window, END_MS, move || r.give_up(&worker));
-            }
-            if let Some((_, node, _)) = &session.capture {
-                let _ = call_method(&reflect_get(node, "port"), "postMessage", &[JsValue::NULL]);
-            }
-            let _ = call_method(&session.track, "stop", &[]);
-        }
-        self.busy.set(true);
-        self.status.set_text_content(Some("Saving…"));
-        self.sync();
-    }
-
-    /// The player's worker died and never ended the recording: keep what is on
-    /// disk.
-    fn give_up(self: &Rc<Self>, worker: &JsValue) {
-        let last = match self.session.borrow().as_ref() {
-            Some(session) if session.worker == *worker => session.last.clone(),
-            _ => return,
-        };
-        let data = if last.is_object() { last } else { object(&[]) };
-        reflect_set(&data, "error", &"the Spatial player did not finish it; the end may be missing".into());
-        self.finished(data);
-    }
-
-    fn from_spatial(&self) -> bool {
-        dom::str_prop(&self.source, "value") == "spatial"
-    }
-
-    fn progress(&self, data: &JsValue) {
-        if let Some(session) = self.session.borrow_mut().as_mut() {
             self.store(NAME_KEY, &session.name);
-            session.last = data.clone();
         }
         if !self.busy.get() {
-            self.status.set_text_content(Some(&self.line(data)));
+            self.status.set_text_content(Some(&line(report)));
         }
     }
 
-    fn line(&self, data: &JsValue) -> String {
-        let number = |key: &str| reflect_get(data, key).as_f64().unwrap_or(0.0);
-        status_line(number("frames"), number("rate"), number("bytes"))
+    /// The file is complete: offer it.
+    fn finished(&self, report: Report) {
+        let Some(session) = self.session.take() else { return };
+        let recorded = report.frames > 0;
+        if recorded {
+            self.store(NAME_KEY, &session.name);
+            self.status.set_text_content(Some(&format!("{} · {}", session.name, line(&report))));
+        } else {
+            self.status.set_text_content(Some("Nothing recorded"));
+        }
+        if let Some(error) = &report.error {
+            self.toast(&format!("Recording stopped: {error}"), "error");
+        } else if recorded {
+            self.toast(&format!("Recorded {}", session.name), "success");
+        }
+        self.busy.set(false);
+        self.sync();
+        if recorded {
+            self.save_file();
+        }
     }
 
-    /// Release everything the recording used, then offer the file.
-    fn finished(self: &Rc<Self>, data: JsValue) {
-        let r = self.clone();
-        // Not inside the worker's callback, which this drops.
-        spawn_local(async move {
-            let Some(session) = r.session.take() else { return };
-            reflect_set(&session.track, "onended", &JsValue::NULL);
-            let _ = call_method(&session.track, "stop", &[]);
-            reflect_set(&session.worker, "onmessage", &JsValue::NULL);
-            reflect_set(&session.worker, "onerror", &JsValue::NULL);
-            let _ = call_method(&session.worker, "terminate", &[]);
-            if session.track.is_null() {
-                spatial::end_tape();
-            }
-            if let Some((ctx, node, source)) = &session.capture {
-                let _ = call_method(source, "disconnect", &[]);
-                let _ = call_method(node, "disconnect", &[]);
-                reflect_set(&reflect_get(node, "port"), "onmessage", &JsValue::NULL);
-                let _ = wait(ctx, "close", &[]).await;
-            }
-            let recorded = reflect_get(&data, "frames").as_f64().unwrap_or(0.0) > 0.0;
-            let error = dom::str_prop(&data, "error");
-            if recorded {
-                r.store(NAME_KEY, &session.name);
-                r.status.set_text_content(Some(&format!("{} · {}", session.name, r.line(&data))));
-                r.save_file().await;
-            } else {
-                r.status.set_text_content(Some("Nothing recorded"));
-            }
-            if !error.is_empty() {
-                r.toast(&format!("Recording stopped: {error}"), "error");
-            } else if recorded {
-                r.toast(&format!("Recorded {}", session.name), "success");
-            }
-            r.busy.set(false);
-            r.sync();
-        });
-    }
-
-    /// Download the recording on disk.
-    async fn save_file(&self) {
+    /// Let the window ask where to keep the recording on disk.
+    fn save_file(&self) {
         let Some(name) = self.stored(NAME_KEY) else { return };
-        let window = dom::window_js(&self.window);
-        let file = async {
-            let storage = reflect_get(&reflect_get(&window, "navigator"), "storage");
-            let root = wait(&storage, "getDirectory", &[]).await?;
-            let handle = wait(&root, "getFileHandle", &[FILE.into()]).await?;
-            wait(&handle, "getFile", &[]).await
+        let file = match webish::files::on_disk(&path(), &name, "") {
+            Ok(file) => file,
+            Err(e) => return self.toast(&format!("The recording cannot be read: {e}"), "error"),
         };
-        let urls = reflect_get(&window, "URL");
-        let url = match file.await {
-            Ok(file) => call_method(&urls, "createObjectURL", &[file]),
-            Err(e) => {
-                self.toast(&format!("The recording cannot be read: {}", error_text(&e)), "error");
-                return;
-            }
-        };
-        let (Some(url), Ok(link)) = (url, self.doc.create_element("a")) else { return };
+        let urls = reflect_get(&dom::window_js(&self.window), "URL");
+        let (Some(url), Ok(link)) = (call_method(&urls, "createObjectURL", &[file]), self.doc.create_element("a")) else { return };
         let _ = link.set_attribute("href", &url.as_string().unwrap_or_default());
         let _ = link.set_attribute("download", &name);
         let _ = call_method(&link.into(), "click", &[]);
-        dom::set_timeout(&self.window, 60_000, move || {
-            let _ = call_method(&urls, "revokeObjectURL", &[url.clone()]);
-        });
+        let _ = call_method(&urls, "revokeObjectURL", &[url]);
     }
 
     fn toggle(self: &Rc<Self>) {
         if self.busy.get() {
             return;
         }
-        if self.session.borrow().is_some() {
-            self.stop();
-            return;
+        // Not borrowed while a new one starts.
+        let stops = self.session.borrow().as_ref().map(|s| s.recording.stop()).is_some();
+        if stops {
+            self.busy.set(true);
+            self.status.set_text_content(Some("Saving…"));
+        } else if let Err(e) = self.start() {
+            self.status.set_text_content(Some("Not recording"));
+            self.toast(&format!("Recording failed: {e}"), "error");
         }
-        self.busy.set(true);
-        self.status.set_text_content(Some("Starting…"));
         self.sync();
-        let r = self.clone();
-        spawn_local(async move {
-            if let Err(e) = r.start().await {
-                r.status.set_text_content(Some("Not recording"));
-                r.toast(&format!("Recording failed: {}", error_text(&e)), "error");
-            } else if r.from_spatial() && r.session.borrow().is_some() {
-                r.status.set_text_content(Some("Ready: records while the Spatial player plays"));
-            }
-            r.busy.set(false);
-            r.sync();
-        });
     }
+}
+
+fn line(r: &Report) -> String {
+    status_line(r.frames as f64, r.rate as f64, r.bytes as f64)
 }
 
 pub fn init(window: &Window) {
@@ -484,11 +248,9 @@ pub fn init(window: &Window) {
     let r = recorder.clone();
     dom::on_simple(&recorder.button.clone().into(), "click", move || r.toggle());
     let r = recorder.clone();
-    dom::on_simple(&recorder.save.clone().into(), "click", move || {
-        let r = r.clone();
-        spawn_local(async move { r.save_file().await });
-    });
+    dom::on_simple(&recorder.save.clone().into(), "click", move || r.save_file());
     recorder.sync();
+    RECORDER.set(Some(recorder));
 }
 
 #[cfg(test)]

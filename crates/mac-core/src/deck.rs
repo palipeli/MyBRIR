@@ -323,6 +323,7 @@ impl Feed {
         let step = (1.0 / (RAMP * self.rate)) as f32;
         left.fill(0.0);
         right.fill(0.0);
+        self.mixer.paused = true;
         if let Some(pipe) = self.now.as_mut().filter(|_| wanted > 0.0 || self.level > 0.0) {
             // Before the samples are counted: after it nothing more comes.
             let done = pipe.done.load(Acquire);
@@ -344,6 +345,7 @@ impl Feed {
                 chunk.commit(2 * used);
             }
             self.taken += used as u64;
+            self.mixer.paused = used == 0;
             if n == 0 {
                 // Nothing there: at the end, or the decoder is late.
                 self.level = 0.0;

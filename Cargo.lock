@@ -1354,6 +1354,7 @@ dependencies = [
  "openjoc-api",
  "openjoc-wasm",
  "realfft",
+ "recorder",
  "rtrb",
  "serde_json",
  "spatial",

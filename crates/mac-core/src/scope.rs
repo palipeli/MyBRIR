@@ -2,8 +2,9 @@
 //! thread writes, the window reads, and neither waits. A read during a write can hold a few samples
 //! of the next block, which no meter shows.
 
-use std::{f32::consts::TAU, sync::{atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering::{Acquire, Relaxed, Release}}, Arc}};
+use std::{f32::consts::TAU, sync::{atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering::{Acquire, Relaxed, Release}}, Arc, OnceLock}};
 
+use crate::record::Tape;
 use realfft::{num_complex::Complex, RealFftPlanner, RealToComplex};
 
 /// Twice what the largest reader takes, so that it reads behind the writer.
@@ -15,12 +16,16 @@ pub struct Scope {
     at: AtomicUsize,
     sides: [Box<[AtomicU32]>; 2],
     input: AtomicU32,
+    /// Of the open output.
+    rate: AtomicU32,
+    /// Made with the first recording.
+    tape: OnceLock<Box<Tape>>,
 }
 
 impl Default for Scope {
     fn default() -> Scope {
         let side = || (0..HELD).map(|_| AtomicU32::new(0)).collect();
-        Scope { on: AtomicBool::new(false), at: AtomicUsize::new(0), sides: [side(), side()], input: AtomicU32::new(0) }
+        Scope { on: AtomicBool::new(false), at: AtomicUsize::new(0), sides: [side(), side()], input: AtomicU32::new(0), rate: AtomicU32::new(0), tape: OnceLock::new() }
     }
 }
 
@@ -38,7 +43,19 @@ impl Scope {
         self.input.store(0, Relaxed);
     }
 
-    pub(crate) fn goes_in(&self, left: &[f32], right: &[f32]) {
+    pub(crate) fn set_rate(&self, rate: f64) {
+        self.rate.store(rate.round() as u32, Relaxed);
+    }
+
+    pub(crate) fn tape(&self) -> &Tape {
+        self.tape.get_or_init(Box::default)
+    }
+
+    /// `paused`: a pause of a player, which no recording gets.
+    pub(crate) fn goes_in(&self, left: &[f32], right: &[f32], paused: bool) {
+        if let Some(tape) = self.tape.get().filter(|_| !paused) {
+            tape.write(self.rate.load(Relaxed), left, right);
+        }
         if self.on.load(Relaxed) {
             let peak = left.iter().chain(right).fold(0f32, |m, x| m.max(x.abs()));
             self.input.store(peak.to_bits(), Relaxed);

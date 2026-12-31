@@ -335,7 +335,7 @@ impl<S: System> Follow<S> {
                 mixer(&Settings { on: false, ..settings.clone() }, rate, step, None)
             })?;
             (made, frames) = (Some(desk), block);
-            Ok(mixer.seen_by(scope.clone()))
+            Ok(mixer.seen_by(scope.clone(), rate))
         });
         match (route, made) {
             (Ok(route), Some(desk)) => {

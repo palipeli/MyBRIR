@@ -77,11 +77,14 @@ pub struct Mixer {
     step: Option<usize>,
     /// The length of a call that broke the step.
     misfit: Arc<AtomicUsize>,
+    /// What comes in is a player's pause.
+    pub(crate) paused: bool,
 }
 
 impl Mixer {
-    /// Lets the meters see what goes in and out.
-    pub fn seen_by(mut self, scope: Arc<Scope>) -> Mixer {
+    /// Lets the meters see what goes in and out, at `rate`.
+    pub fn seen_by(mut self, scope: Arc<Scope>, rate: f64) -> Mixer {
+        scope.set_rate(rate);
         self.scope = Some(scope);
         self
     }
@@ -117,7 +120,7 @@ impl Mixer {
             return;
         }
         if let Some(s) = &self.scope {
-            s.goes_in(left, right);
+            s.goes_in(left, right, self.paused);
         }
         for (l, r) in left.chunks_mut(MAX_FRAMES).zip(right.chunks_mut(MAX_FRAMES)) {
             if let Some(engine) = self.leaving.take() {
@@ -198,7 +201,7 @@ pub fn mixer(settings: &Settings, rate: f64, block: usize, memo: Option<Memo>) -
     let misfit = Arc::<AtomicUsize>::default();
     let step = (block.is_power_of_two() && block <= MAX_FRAMES).then_some(block);
     Ok((
-        Mixer { slots, gain, scope: None, commands: orders, retired, leaving: None, fade, work: empty(), side: empty(), step, misfit: misfit.clone() },
+        Mixer { slots, gain, scope: None, commands: orders, retired, leaving: None, fade, work: empty(), side: empty(), step, misfit: misfit.clone(), paused: false },
         Desk { commands, retired: back, size: (rate, block), effects, output, level, memo, misfit },
     ))
 }

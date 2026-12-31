@@ -97,6 +97,7 @@ pub fn tracks(deck: Deck, spatial: bool) -> Option<(Service, mpsc::UnboundedRece
 
 /// Before the app ends: the others get their sound back, and this waits for it.
 pub fn end() {
+    crate::recorder::end();
     super::player::end();
     crate::spatial::end();
     drop(SERVICE.take());

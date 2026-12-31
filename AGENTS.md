@@ -25,6 +25,7 @@ reference for look, features and sound. **Never change it from here** (owner dec
 | `crates/simd` | Vector operations of the cores by their WASM names, here NEON |
 | `crates/briq`, `ash-core`, `app-core`, `briq-surround`, `spatial`, `recorder`, `openjoc` | Copies of the web app's cores: `UPSTREAM.md` says from which commit, and how to take over later changes |
 | `crates/mac-audio` | Core Audio: tap, routes (`route.rs`), devices (`hal.rs`), notices (`watch.rs`), permission, guard process, test program `tap-spike` |
+| `crates/openjoc` | E-AC-3 JOC decoder (OpenJOC, Apache-2.0), a workspace of its own |
 | `crates/mac-core` | The app without its window: chain of a preset (`chain.rs`, the page's rules), rooms (`brir.rs`), settings to engines (`sound.rs`), the audio thread (`mixer.rs`), when and where to play (`follow.rs`, tested with a simulated system), what the meters see (`scope.rs`), the running service (`service.rs`) with Core Audio (`real.rs`) or without any sound (`simulated.rs`) |
 | `crates/mac-app` | The window (`window.rs`), its link to the logic (`logic.rs`), drawing (`screen.rs`, `frame.rs`, `tiles.rs`), the page (`ui/`, made by `tools/ui.py`; own styles in `ui/app.css`), test programs `page-run`, `mybrir --check` |
 | `crates/ash-gen` | Room generation (the web app's `ash-host`): all data in, one call, threads with a `Session` each |
@@ -426,7 +427,12 @@ clipping of the graph's legend, sizes in narrow windows.
 - An error while decoding is shown; the deck took it for the track's end before. `Deck::late` counts dropouts.
 - Files of 1 MB and more are mapped, not held in memory (`webish/src/files.rs`), also the blind test's tracks.
 - To optimize later: 155 MB and 15% CPU (`quick`) with the stage in view. Covers are not made smaller yet, as the web app does.
-- Not there: live surround (BlackHole 16ch), the recorder. **Needs the owner: a real JOC track, by ear.**
+- **Recorder** (`mac-core/src/record.rs`, controls in `page/src/recorder.rs`): the audio thread leaves what comes in, before gain
+  and effects, in a ring of 5 s; a thread encodes and writes it to `recording` in the app's folder, then the window asks where
+  to save it. A full ring or another sample rate ends it with an error, never with a gap. Live input records only while live
+  input runs (the web app opens the input by itself; here that would be the tap). Pauses of the player are left out.
+  Tests: every sample in FLAC and WAV, MP3 decoded again; Opus and Vorbis only by their heads.
+- Not there: live surround (BlackHole 16ch). **Needs the owner: a real JOC track, by ear.**
 
 ### Next target for CPU and memory (owner, 2026-12-31)
 

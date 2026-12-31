@@ -10,6 +10,7 @@ pub mod joc;
 pub mod mixer;
 #[cfg(target_os = "macos")]
 mod real;
+pub mod record;
 pub mod scope;
 pub mod service;
 pub mod simulated;

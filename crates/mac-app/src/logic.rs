@@ -161,7 +161,20 @@ fn open_files(view: &PageView, field: NodeId) {
     }
 }
 
+thread_local!(static CAUGHT: std::cell::RefCell<Option<Vec<(String, Vec<u8>)>>> = const { std::cell::RefCell::new(None) });
+
+/// For checks: from now on nobody is asked where to save, and what would be saved comes from here.
+pub fn catch_saved() -> Vec<(String, Vec<u8>)> {
+    CAUGHT.with_borrow_mut(|c| c.replace(Vec::new()).unwrap_or_default())
+}
+
 fn save(name: &str, file: &JsValue) {
+    if let Some(f) = file.host_ref::<files::File>() {
+        let caught = CAUGHT.with_borrow_mut(|c| c.as_mut().map(|c| c.push((name.into(), f.bytes().to_vec()))));
+        if caught.is_some() {
+            return;
+        }
+    }
     let (Some(mtm), Some(f)) = (MainThreadMarker::new(), file.host_ref::<files::File>()) else { return };
     let panel = NSSavePanel::savePanel(mtm);
     panel.setNameFieldStringValue(&NSString::from_str(name));
