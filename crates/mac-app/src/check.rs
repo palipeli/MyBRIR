@@ -437,6 +437,90 @@ fn effects(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated, c
     check(frames == 0, format!("open and at rest nothing is drawn: {frames} frames, {cpu:.1}% CPU, {:.1} MB", usage().1));
 }
 
+/// Only the logo of the theme in use has a place, and it is drawn there: a dark or a light tile with the blue and orange
+/// waves on it. Gives the place as well, and says what was seen.
+fn logo(app: &NSApplication, view: &PageView, light: bool) -> (bool, [f64; 4], String) {
+    let places = page(view, || ["dark", "light"].map(|t| {
+        let r = webish::dom::document().call("querySelector", &[format!(".rail-logo .logo-{t}").into()]).unwrap_or_default().call("getBoundingClientRect", &[]).unwrap_or_default();
+        ["left", "top", "width", "height"].map(|k| r.get(k).number())
+    }));
+    let (at, other) = (places[light as usize], places[!light as usize]);
+    let s = view.state().size.get();
+    let k = s.scale;
+    // macOS may show the window smaller for a moment: then again (`as_new`).
+    let whole = (0..10).find_map(|_| pixels(view).filter(|p| p.0 == (s.width * k).round() as usize).or_else(|| {
+        wait(app, 0.5);
+        None
+    }));
+    let Some((w, _, p)) = whole else { return (false, at, "no whole picture of the window".into()) };
+    let rgb = |x: f64, y: f64| {
+        let i = 4 * (((at[1] + y * at[3]) * k) as usize * w + ((at[0] + x * at[2]) * k) as usize);
+        p.get(i..i + 3).map_or([128; 3], |c| [c[0], c[1], c[2]])
+    };
+    // Above the waves.
+    let tile = rgb(0.5, 0.12);
+    let (mut blue, mut orange) = (0, 0);
+    for i in 0..1600 {
+        let [r, _, b] = rgb(((i % 40) as f64 + 0.5) / 40.0, ((i / 40) as f64 + 0.5) / 40.0);
+        blue += (b > r.saturating_add(60)) as u32;
+        orange += (r > b.saturating_add(60)) as u32;
+    }
+    let ground = tile.iter().all(|c| if light { *c > 220 } else { *c < 60 });
+    let ok = at[2] > 0.0 && other[2] == 0.0 && ground && blue > 30 && orange > 15;
+    (ok, at, format!("{:.0} px at {:.0}, {:.0}, the other {:.0} px; tile {tile:?}, {blue} blue and {orange} orange of 1600", at[2], at[0], at[1], other[2]))
+}
+
+/// The logo follows the theme while the app runs: chosen in Settings, and as macOS changes it under "system". In a wide
+/// window and a narrow one, where the rail is a row.
+fn logos(app: &NSApplication, view: &PageView, dir: &str, check: &dyn Fn(bool, String)) {
+    use objc2_app_kit::{NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua};
+    let Some(window) = view.window() else { return };
+    let press = |what: &str| {
+        page(view, || webish::dom::document().call("querySelector", &[what.into()]).unwrap_or_default().call("click", &[])).ok();
+        view.run();
+        wait(app, 0.3);
+    };
+    let choose = |theme: &str| {
+        press("#settingsBtn");
+        press(&format!("#settingsPanel [data-set=\"theme\"][data-value=\"{theme}\"]"));
+        press("#settingsClose");
+    };
+    // What the window inherits where nothing was chosen: the way of a change in macOS's own settings.
+    let system = |light: bool| {
+        // SAFETY: constants of the framework.
+        let name = unsafe { if light { NSAppearanceNameAqua } else { NSAppearanceNameDarkAqua } };
+        NSAppearanceCustomization::setAppearance(&*window, NSAppearance::appearanceNamed(name).as_deref());
+    };
+    let before = window.frame();
+    for (width, size) in [(1440.0, "wide"), (760.0, "narrow")] {
+        window.setContentSize(CGSize { width, height: 900.0 });
+        wait(app, 1.0);
+        let mut places = Vec::new();
+        for (way, turn, light) in [("Settings", 0, false), ("Settings", 1, true), ("Settings", 2, false), ("system", 0, true), ("system", 1, false), ("system", 2, true)] {
+            if way == "Settings" {
+                choose(if light { "light" } else { "dark" });
+            } else {
+                if turn == 0 {
+                    choose("system");
+                }
+                system(light);
+            }
+            wait(app, 1.0);
+            let (ok, at, seen) = logo(app, view, light);
+            let theme = if light { "light" } else { "dark" };
+            check(ok, format!("{size}, {theme} by {way}: its logo, {seen}"));
+            places.push(at);
+            if turn < 2 {
+                shot(view, &format!("{dir}/logo-{size}-{way}-{theme}.png"));
+            }
+        }
+        check(places.iter().all(|p| *p == places[0]), format!("{size}: the same place and size in both themes"));
+        NSAppearanceCustomization::setAppearance(&*window, None);
+    }
+    window.setFrame_display(before, true);
+    wait(app, 0.8);
+}
+
 /// The settings page: each choice does what it says, in the page, behind it and in the sound.
 fn settings(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated, check: &dyn Fn(bool, String)) {
     use NSEventType as E;
@@ -464,6 +548,7 @@ fn settings(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated, 
         let i = 4 * ((y * h as f64) as usize * w + (x * w as f64) as usize);
         [p[i], p[i + 1], p[i + 2]]
     }).unwrap_or_default();
+    logos(app, view, dir, check);
     // A real click on the button, which stands above the logo.
     let (x, y) = place(view, "settingsBtn", 0.5, 0.5);
     for kind in [E::MouseMoved, E::LeftMouseDown, E::LeftMouseUp] {
