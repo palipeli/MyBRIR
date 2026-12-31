@@ -58,7 +58,7 @@ tile with the same waves; **no test with real sound**, simulated output only.
 |---|---|
 | `crates/simd` | Vector operations of the cores by their WASM names, here NEON |
 | `crates/briq`, `ash-core`, `app-core`, `briq-surround`, `spatial`, `recorder`, `openjoc` | Copies of the web app's cores: `UPSTREAM.md` says from which commit, and how to take over later changes |
-| `crates/mac-audio` | Core Audio: tap, routes (`route.rs`), devices (`hal.rs`), notices (`watch.rs`), permission, guard process, test program `tap-spike` |
+| `crates/mac-audio` | Core Audio: tap of the other apps and its route (`route.rs`), output for our own tracks (`output.rs`), devices (`hal.rs`), notices (`watch.rs`), permission, guard process, decoders, test program `tap-spike` |
 | `crates/openjoc` | E-AC-3 JOC decoder (OpenJOC, Apache-2.0), a workspace of its own |
 | `crates/mac-core` | The app without its window: chain of a preset (`chain.rs`, the page's rules), rooms (`brir.rs`), settings to engines (`sound.rs`), the audio thread (`mixer.rs`), when and where to play (`follow.rs`, tested with a simulated system), what the meters see (`scope.rs`), the running service (`service.rs`) with Core Audio (`real.rs`) or without any sound (`simulated.rs`) |
 | `crates/mac-app` | The window (`window.rs`), its link to the logic (`logic.rs`), drawing (`screen.rs`, `frame.rs`, `tiles.rs`), the page (`ui/`, made by `tools/ui.py`; own styles in `ui/app.css`), test programs `page-run`, `mybrir --check` |
@@ -90,8 +90,7 @@ revert**. In a repository of its own since phase 2 (owner, 2026-12-31).
 
 - System audio comes from Core Audio's process tap, not BlackHole. Bindings: `objc2-core-audio`
   (what `cpal` uses; `cpal` itself cannot mute the original or leave our own process out).
-- Real surround channels, taken from BlackHole 16ch (installed by the user) and folded in the room,
-  replace the stereo upmix, which is not ported. The Spatial tab gets two sources: System and Files.
+- No stereo upmix. The Spatial tab plays files. Live surround from other apps through BlackHole was built, measured and removed again (owner, 2026-12-31): impractical, and the cause of the loop in 3.2.
 - The UI looks and feels exactly like the web UI of `main` at `a898024` (2.7.3), not like the README
   pictures, which are older. AppKit window; the web app's own HTML and CSS laid out by `blitz-dom`, drawn
   with Core Graphics (approved "as long as it is native"). Before each UI phase, in the web repo:
@@ -120,19 +119,18 @@ revert**. In a repository of its own since phase 2 (owner, 2026-12-31).
 |---|---|
 | EQ running, window closed | at most 1% CPU, 30 MB |
 | Graph open, 10 fps | at most 3% CPU, 60 MB |
-| Live 7.1.4 surround, window closed | at most 2.5% CPU, 60 MB |
 | Nothing playing | about 0% CPU, audio device released |
 
 **Phases**
 
 | # | Work | Done when | State |
 |---|---|---|---|
-| 0 | Spike: tap, surround capture, player bar and one EQ card | no double sound, sound returns after a crash, the right channels arrive, both UI parts match | in progress |
+| 0 | Spike: tap, player bar and one EQ card | no double sound, sound returns after a crash, both UI parts match | in progress |
 | 1 | `crates/simd` (NEON), instance APIs for `briq` and `ash-core` | numeric gates; web binaries pass theirs; at most 156 (fast) and 308 (efficiency) cycles a frame | done 2026-12-31; CPU through a real tap not measured again |
 | 2 | `mac-audio`, `mac-core`: presets, APO, BRIR, effects, limiter, device following | one hour without dropouts; unplugging, Bluetooth, rate change, sleep; background target | runs with real sound, heard by the owner (speakers, browser, video); open: the hour, unplugging, Bluetooth, sleep, CPU 1.6-1.9% for 1% |
 | 3 | Main window: graph, EQ, presets, targets, Auto EQ, undo, menu bar item | same curves, look and feel in both themes, window target | graph, EQ, presets, undo and live sound work, also with real sound (owner, 2026-12-31) |
 | 4 | Room panel, generation (`ash-gen`), export | `golden/` passes; memory back 20 s after a generation | generation, downloads and Metal done; the panel and the export not gone through by hand yet |
-| 5 | Spatial: system surround, then JOC files; player, recorder | surround target; output device always restored; never without the room | |
+| 5 | Spatial: JOC files; player, recorder | never without the room | |
 | 6 | MUSHRA, saved state, first-run guide, release script | checklist of README features; runs from a clean account | |
 
 ### Phase 0 findings, 2026-12-31
@@ -181,7 +179,7 @@ playing from another process and reading BlackHole 2ch back.
   bitmaps for colours, the window for movement.
 - Open for phase 3: an EQ card takes 0.15 s to draw (15 rows; draw the rows in view only), slider
   colours of the light theme, meters (canvas, left out), focus and disabled states, real text fields.
-- **Not done yet**, needs the owner: surround (BlackHole 16ch is not installed), real apps (browser,
+- **Not done yet**, needs the owner: real apps (browser,
   Music, video) with the tap on everything, listening.
 
 ### Phase 1 findings, 2026-12-31
@@ -263,7 +261,7 @@ node tests/briq-edits.mjs    # against the web app's core
   route stays open too), no error. The service's own way to the permission works as well. The owner
   heard the room from the start, no crackling, and lips in sync in a video.
 - **Not run yet, needs the owner**: latency of the service, headphones out and in, Bluetooth, sleep, an
-  hour without dropouts, real apps (browser, Music, video), BlackHole 16ch.
+  hour without dropouts, real apps (browser, Music, video).
 
 ### Phase 3, the window: state on 2026-12-31
 
@@ -348,7 +346,7 @@ clipping of the graph's legend, sizes in narrow windows.
 - `:has()` is not looked at again when a child changes; for `aria-selected` and `aria-expanded` `webish::dom`
   restyles the parent (the mark in the rail stayed on Graph). Other `:has()` rules may need the same.
 - `crates/mac-app/app.sh` makes `target/MyBRIR.app`, needed for the permission. The owner ran it with real sound: it works.
-- **Not there yet, and says so when used**: room generation, recording, Virtual Surround, the Spatial player.
+- **Not there yet, and says so when used**: room generation, recording, the Spatial player.
   "JS heap" and "Battery" show n/a.
 
 ### Memory and CPU of the window, 2026-12-31
@@ -466,37 +464,12 @@ clipping of the graph's legend, sizes in narrow windows.
   to save it. A full ring or another sample rate ends it with an error, never with a gap. Live input records only while live
   input runs (the web app opens the input by itself; here that would be the tap). Pauses of the player are left out.
   Tests: every sample in FLAC and WAV, MP3 decoded again; Opus and Vorbis only by their heads.
-- **Live surround: measured 2026-12-31**, with the owner's yes (`tap-spike surround`, log in `target/run/surround.log`): another
-  process played a tone per channel to BlackHole 16ch, raw and from files through AVPlayer; the tap on its stream read them.
-  The tap gives all 16 channels, each on its own place at its own level. macOS's permission for the tap is enough.
-  - **Its speaker layout has to be set.** As installed (labels 1 to 16) macOS mixes 7.1 and 7.1.4 into other channels: the rear
-    pair goes into the sides and the back centre, the top rear pair into the sides. 5.1 arrives right.
-  - With `kAudioDevicePropertyPreferredChannelLayout` = labels 1 2 3 4 5 6 33 34 13 15 52 54, the rest unused, stereo, 5.1, 7.1
-    and 7.1.4 arrive channel by channel at 1.00, nothing elsewhere: L R C LFE, side pair, rear pair, top front, top rear.
-    That is a property of the device for all apps, so it has to be put back, as the default output has.
-  - `AVPlayer.audioOutputDeviceUniqueID` plays to a device without changing the default output: good for tests.
-  - Open: the stereo file measured 0.65-0.84 instead of 1.00 (a gap at its start would explain it, not looked into);
-    which real apps send more than two channels.
-- **Live surround ran with real sound** (2026-12-31, below). The switch Files / System on the Spatial page:
-  - `mac-audio/src/borrow.rs`: macOS's output becomes BlackHole 16ch, with the 7.1.4 layout; we play to the one that was in
-    use. What was is in `surround.borrowed` in the app's folder before anything is changed, and is put back on switching off,
-    at the end, by the guard if we are killed, and else at the next start. Another output chosen in macOS meanwhile becomes the
-    one we play to; an unplugged one is replaced by the built-in speakers. Nobody is muted, so nothing has to be restarted.
-  - `mac-core/src/surround.rs`: the fold in the device's blocks, without added delay if they are a power of two (128 to 4,096),
-    else one block of 512. Below -100 dB from direct convolution, while room, levels and volume change.
-  - **The decoder's 7.1.4 has the rear pair before the side pair, Core Audio the side pair first.** Channels are found by the
-    speaker's slot, never by position.
-  - Never heard without the room. One at a time: a file, live input or the blind test end it. It does not start by itself.
-  - Window check: `MYBRIR_PART=spatial`, with twelve simulated channels.
-  - **First real run**, with the owner's yes: `mybrir --check-real DIR` in the app bundle (`open -n --env MYBRIR_KEEP=COPY --stdout LOG`),
-    `afplay` as the other app, a USB headphone adapter, a tone of a third of a second on each channel. The owner heard the beeps.
-    - Stereo, 5.1, 7.1 and 7.1.4 files through macOS's default output: each channel at its own speaker, at its full level.
-    - The tap gives the sound **before** BlackHole's volume, so ours counts once. BlackHole's curve is steep: half is -32 dB.
-    - Files gives the output back, then the layout. After `kill -9` the guard had put back both within 3 s; all audio settings of
-      the Mac were as before.
-    - 6.3% CPU and 125 MB while it plays (`quick`, Graph page).
-    - Open: headphones out and in, sleep, a long run, which real apps send more than two channels, other listeners' ears.
-  - An app that has live input on when it opens asks for the permission by itself: then a second `permission::ask` gets no answer.
+- Live surround from other apps through BlackHole was built, measured and removed again (owner, 2026-12-31): impractical, and the cause of the loop in 3.2.
+  Measured then, and still true of the tap: macOS gives it the sound **before** the volume of the device it is played to, and
+  macOS's permission for the tap is enough for a tap on one device's stream too. `AVPlayer.audioOutputDeviceUniqueID` plays
+  to a device without changing the default output: good for tests. An app that has live input on when it opens asks for the
+  permission by itself: then a second `permission::ask` gets no answer.
+- **The decoder's 7.1.4 has the rear pair before the side pair.** A speaker is found by its slot, never by position.
 - **Needs the owner: a real JOC track, by ear.**
 
 ### The Graph page without a bar, 2026-12-31
@@ -587,7 +560,7 @@ sound, graph and meters shown. The window server is reported beside it.
    3. Licence and contributing.
 2. **Inner features**
    1. The Effects menu: effects can be added, removed, changed and moved.
-   2. The surround page: control of room and head for 7.1.4, with a meter, mute and solo and the rest for each channel.
+   2. The surround page: control of the room, with a meter, mute and solo and the rest for each channel.
 3. **Release as 0.2.0a**, a pre-release, with the blind test's track.
 
 Each step is committed when its checks pass. **Steps 1 and 2 are done, 3 is the tag `v0.2.0a`.** State:
@@ -606,14 +579,15 @@ Each step is committed when its checks pass. **Steps 1 and 2 are done, 3 is the 
 - An event goes on after its element is gone: `webish::dom` asks whether it is there (`closest`, `all`, `first`), else the app ends.
 - `MYBRIR_PART=effects`.
 - The menus Display, Summing and Effects are nearly solid (96%); move is blue, remove is red, there is no copying (owner).
-- **Surround page** (`page/src/spatial/strips.rs`, markup in `tools/parts/surround*.html`): one panel, second tab of the graph's lower drawer and a
-  drawer of the Spatial page. A strip for each speaker of 7.1.4: meter, M, S, polarity (a gain below zero), level, delay (the pair of ears is
-  moved, `model::delayed`); the room, and the head: listener and turn. The Room drawer's fields stay the ones that count, these only mirror them.
-  Turning the head makes the room's speakers anew in other directions. It switches live surround on and off; files stay on Spatial's page (owner).
+- **Surround page** (`page/src/spatial/strips.rs`, markup in `tools/parts/surround*.html`): a tab of the graph's lower drawer, for what the
+  Spatial player plays. A strip for each speaker of its layout: meter (of what the track sends there, before the strip's level), M, S,
+  polarity (a gain below zero), level, delay (the pair of ears is moved, `model::delayed`); beside them the room. The Room drawer's
+  fields stay the ones that count, these only mirror them. Many strips are scrolled sideways. It is the only set of speaker meters.
 - Its meters are one live canvas, drawn only while seen; its strips are made when it is first seen.
 - The turning ring of Spatial's icon drew the whole page ten times a second while Spatial played: it is a live canvas now, and is seen
   again (it had no size, because its canvas had not been laid out when it was asked).
-- `MYBRIR_PART=surround`: heard with noise on twelve simulated channels, SL / C / SR alone 11.2 / 0.8 / -11.7 dB between the ears.
+- `MYBRIR_PART=surround`: a track on the simulated output. The test stream has sound on the subwoofer only, so left and right are
+  not checked there (`mac-core/tests/joc.rs` checks each speaker's place). The display has to be awake: `caffeinate -d -u`.
 - **The whole interface is tested** (`mac-app/src/sweep.rs`; owner: "without a single glitch on every combination"). `MYBRIR_PART=sweep` opens every page,
   drawer and menu in five window sizes (`SIZE=0..4`) and both themes; `MYBRIR_PART=chance` (`SEED`, `ROUNDS`) uses it by chance: clicks,
   drags, wheel, keys, sizes. After each step: controls covered, cut off or outside, the page moved in its window, errors, slow frames, and the picture
@@ -634,13 +608,13 @@ Each step is committed when its checks pass. **Steps 1 and 2 are done, 3 is the 
 
 1. With the owner: the Metal window by eye, a track by ear, quitting and closing the window while something plays, the menus.
 2. Phase 4, what is left: with the owner, choose rooms and listeners in the app (first real downloads), export a room.
-3. Phase 5, what is left: live surround with real sound, a real JOC track (see "Phase 5, Spatial").
+3. Phase 5, what is left: a real JOC track (see "Phase 5, Spatial").
 4. Phase 6: the blind test gone through, first-run guide, release script.
 5. Later (owner, 2026-12-31): a new app icon, realistic and detailed like Apple's own macOS icons (material, light, depth;
    the rounded square of macOS, all sizes from 16 to 1,024 pixels). Show the owner drafts before it goes into `app.sh`.
 
 - Needs the owner: sound tests (ask first; a rebuilt app has to be allowed again), headphones out and in,
-  Bluetooth, sleep, an hour of playing, BlackHole 16ch, an E-AC-3 JOC track.
+  Bluetooth, sleep, an hour of playing, an E-AC-3 JOC track.
 - Python with Playwright and Pillow is `python3.15`. The page comparison needs the web repo next to this one.
 - The approved plan is in `~/.claude/plans/your-task-is-to-jaunty-moler-of-0773cc3d-a410-4737-b746-0b889fd5b6eb.md`;
   where it differs, this file is newer.

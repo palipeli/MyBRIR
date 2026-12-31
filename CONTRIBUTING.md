@@ -7,7 +7,7 @@ Reports, ideas and code are welcome.
 Open an [issue](https://github.com/palipeli/MyBRIR/issues) and say what you did, what you expected and what happened. Add:
 
 - the version (Settings, "Licence and contributing") and your macOS version and Mac,
-- the output device (speakers, headphones, adapter, Bluetooth), and whether BlackHole 16ch was in use,
+- the output device (speakers, headphones, adapter, Bluetooth),
 - the preset or room, if the sound is what is wrong.
 
 If the app ended by itself, macOS has a report: Console, "Crash Reports", `mybrir`. Read it before you attach it; it has paths of your Mac.

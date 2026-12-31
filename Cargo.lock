@@ -320,11 +320,7 @@ dependencies = [
 name = "briq-surround"
 version = "2.0.0"
 dependencies = [
- "realfft",
- "rustfft",
- "serde_json",
  "simd",
- "talc",
 ]
 
 [[package]]

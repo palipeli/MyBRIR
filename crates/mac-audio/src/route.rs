@@ -19,8 +19,6 @@ pub enum Source {
     Everything,
     /// These processes, mixed down to stereo.
     Processes(Vec<AudioObjectID>),
-    /// Everything but this process that goes to one stream of a device, with its channels.
-    Stream { uid: String, stream: isize },
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -132,9 +130,6 @@ fn create_tap(source: &Source, mute: Mute) -> Result<(AudioObjectID, String)> {
         let d = match source {
             Source::Everything => CATapDescription::initStereoGlobalTapButExcludeProcesses(new, &numbers(&own)),
             Source::Processes(ids) => CATapDescription::initStereoMixdownOfProcesses(new, &numbers(ids)),
-            Source::Stream { uid, stream } => {
-                CATapDescription::initExcludingProcesses_andDeviceUID_withStream(new, &numbers(&own), &NSString::from_str(uid), *stream)
-            }
         };
         d.setName(&NSString::from_str("MyBRIR"));
         d.setPrivate(true);

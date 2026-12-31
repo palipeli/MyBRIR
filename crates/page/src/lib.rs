@@ -25,7 +25,7 @@ mod theme;
 mod track_list;
 
 /// What plays: `connect` before `start`, `end` before the app ends, `system` for what macOS tells.
-pub use app::sound::{connect, end, system, BORROWED};
+pub use app::sound::{connect, end, system};
 
 /// For checks: `levels` works on pages without meters, too.
 pub fn listen(on: bool) {
@@ -40,11 +40,6 @@ pub fn seen_changed() {
 /// The last samples that were played, for checks.
 pub fn levels(right: bool, to: &mut [f32]) {
     app::sound::last(right as usize, to);
-}
-
-/// Highest samples of live surround's speakers since the last call, by their slots: for checks, with its page left.
-pub fn surround_peaks() -> Vec<f32> {
-    spatial::system::link().peaks().to_vec()
 }
 
 /// Starts everything, in the web app's order. Call it inside of `webish::dom::enter`, after

@@ -1,6 +1,6 @@
 //! The speaker space: a room seen from behind the listener, with every
 //! speaker of the universe, and the decoded objects over it. The room is drawn when the view
-//! or the settings change; levels and objects, on a canvas of their own, at the
+//! or the settings change; objects, on a canvas of their own, at the
 //! rate of the meters.
 
 use std::collections::VecDeque;
@@ -14,7 +14,6 @@ use super::model::{DIRECTIONS, LFE, LFE2, SLOTS, SPEAKERS};
 type V3 = [f64; 3];
 
 const GREY: &str = "148,163,184";
-const BAR_BG: &str = "rgba(148,163,184,0.22)";
 const GREY_LABEL: &str = "rgba(148,163,184,0.8)";
 const INK: &str = "15,23,42";
 /// The selected speaker
@@ -435,13 +434,9 @@ pub struct Scene {
     pub view: View,
     room: Layer,
     sound: Layer,
-    /// The level bars in Details, one row per speaker.
-    bars: Layer,
-    bars_size: (f64, f64),
     ratio: f64,
     font_room: String,
     font_sound: String,
-    levels: [f64; SLOTS],
     dots: Vec<Dot>,
     trails: Vec<Trail>,
     /// Speakers the layout feeds, and those that are heard.
@@ -453,17 +448,14 @@ pub struct Scene {
 }
 
 impl Scene {
-    pub fn new(room: web_sys::Element, sound: web_sys::Element, bars: web_sys::Element) -> Option<Self> {
+    pub fn new(room: web_sys::Element, sound: web_sys::Element) -> Option<Self> {
         Some(Self {
             view: View { yaw: View::HOME.0, pitch: View::HOME.1, width: 0.0, height: 0.0 },
             room: Layer::new(room)?,
             sound: Layer::new(sound)?,
-            bars: Layer::new(bars)?,
-            bars_size: (0.0, 0.0),
             ratio: 1.0,
             font_room: "8px monospace".into(),
             font_sound: "9px monospace".into(),
-            levels: [0.0; SLOTS],
             dots: vec![],
             trails: vec![],
             active: [true; SLOTS],
@@ -477,15 +469,12 @@ impl Scene {
         (self.view.width, self.view.height, self.ratio) = (width, height, ratio);
         self.font_room = format!("8px {font}");
         self.font_sound = format!("9px {font}");
-        // Zero while Details is closed
-        self.bars_size = (f64::from(self.bars.canvas.client_width()), f64::from(self.bars.canvas.client_height()));
-        self.bars.fit(self.bars_size, ratio);
     }
 
     /// Give the pictures' memory back, up to 15 MB each on a dense screen;
     /// `resize` and `draw` bring them back.
     pub fn release(&mut self) {
-        for layer in [&self.room, &self.sound, &self.bars] {
+        for layer in [&self.room, &self.sound] {
             layer.fit((0.0, 0.0), 1.0);
         }
         (self.view.width, self.view.height) = (0.0, 0.0);
@@ -504,35 +493,6 @@ impl Scene {
     /// The speaker under a point, at the drawn cabinet size.
     pub fn hit(&self, x: f64, y: f64) -> Option<usize> {
         speaker_at(&self.view, x, y, self.size, &self.active)
-    }
-
-    fn draw_bars(&self) {
-        let ((width, height), ctx) = (self.bars_size, &self.bars.ctx);
-        if width < 8.0 || height < 24.0 {
-            return;
-        }
-        ctx.clear_rect(0.0, 0.0, width, height);
-        let shown = self.active.iter().filter(|&&a| a).count();
-        if shown == 0 {
-            return;
-        }
-        let row = height / shown as f64;
-        let bar = (row * 0.5).min(10.0);
-        for (shown_idx, slot) in self.active.iter().enumerate().filter(|(_, &a)| a).map(|(s, _)| s).enumerate() {
-            let level = self.levels[slot];
-            let y = (shown_idx as f64 + 0.5) * row - bar / 2.0;
-            ctx.set_fill_style_str(BAR_BG);
-            ctx.fill_rect(0.0, y, width, bar);
-            let share = ((20.0 * level.max(1e-9).log10() + 60.0) / 60.0).clamp(0.0, 1.0);
-            if share > 0.0 {
-                ctx.set_fill_style_str(match () {
-                    () if share > 0.9 => "#fcd34d",
-                    () if slot == self.selected => "#ec48c4",
-                    () => "#34d399",
-                });
-                ctx.fill_rect(0.0, y, width * share, bar);
-            }
-        }
     }
 
     /// Both layers, after a change of view, size or settings.
@@ -562,12 +522,8 @@ impl Scene {
         self.draw_sound();
     }
 
-    /// The next moment: its speaker peaks and objects at `seconds`; `draw_sound`
-    /// shows it.
-    pub fn sound(&mut self, seconds: f64, levels: &[f32], dots: Vec<Dot>) {
-        for (shown, level) in self.levels.iter_mut().zip(levels) {
-            *shown = f64::from(*level).max(*shown * 0.75);
-        }
+    /// The next moment: its objects at `seconds`; `draw_sound` shows them.
+    pub fn sound(&mut self, seconds: f64, dots: Vec<Dot>) {
         for dot in &dots {
             let at = match self.trails.iter().position(|t| t.object == dot.object) {
                 Some(at) => at,
@@ -594,14 +550,12 @@ impl Scene {
 
     /// Silence: after a seek or a stop.
     pub fn clear(&mut self) {
-        self.levels = [0.0; SLOTS];
         self.dots.clear();
         self.trails.clear();
         self.draw_sound();
     }
 
     pub fn draw_sound(&self) {
-        self.draw_bars();
         if !self.shown() {
             return;
         }

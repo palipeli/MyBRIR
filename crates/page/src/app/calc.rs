@@ -120,7 +120,6 @@ fn analyze() -> Option<Analysis> {
         if want_paths { paths.as_mut_ptr() as usize } else { 0 },
         meta.as_mut_ptr() as usize,
         o[8], o[9],
-        // The web app's upmix, which is not here.
         0, 0, 0.0,
     );
     if rc != 1 {

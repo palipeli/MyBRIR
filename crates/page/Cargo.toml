@@ -11,7 +11,7 @@ doctest = false
 [dependencies]
 app-core = { path = "../app-core", default-features = false }
 briq = { path = "../briq", default-features = false }
-briq-surround = { path = "../briq-surround", default-features = false }
+briq-surround = { path = "../briq-surround" }
 ash-core = { path = "../ash-core", default-features = false }
 ash-gen = { path = "../ash-gen" }
 mac-audio = { path = "../mac-audio" }

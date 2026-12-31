@@ -45,12 +45,6 @@ impl Service {
         Service::with(move |tell| crate::real::Tracks::new(tell, deck), settings, scope, changed)
     }
 
-    /// Live surround, with the real Core Audio.
-    #[cfg(target_os = "macos")]
-    pub fn surround(link: crate::surround::Link, path: std::path::PathBuf, settings: Settings, scope: Arc<Scope>, changed: impl Fn(&Report) + Send + 'static) -> Service {
-        Service::with(move |tell| crate::real::Surround::new(tell, link, path), settings, scope, changed)
-    }
-
     /// With any system, which is made on the service's thread.
     pub fn with<S: System>(system: impl FnOnce(Tell) -> S + Send + 'static, settings: Settings, scope: Arc<Scope>, changed: impl Fn(&Report) + Send + 'static) -> Service {
         let (sender, inbox) = channel();

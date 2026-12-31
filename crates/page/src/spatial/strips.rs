@@ -1,5 +1,5 @@
-//! The surround page: a strip for each speaker (meter, level, mute, solo, polarity, delay), the room and the head.
-//! It is a drawer of the Graph page and of the Spatial page. Its strips are made when it is first seen, and its
+//! The surround page: a strip for each speaker (meter, level, mute, solo, polarity, delay) and the room.
+//! It is a drawer of the Graph page, for what the Spatial player plays. Its strips are made when it is first seen, and its
 //! meters are drawn only while it is, on one canvas that is a layer of its own.
 
 use std::{cell::{Cell, RefCell}, rc::Rc};
@@ -7,13 +7,12 @@ use std::{cell::{Cell, RefCell}, rc::Rc};
 use wasm_bindgen::JsCast;
 use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement};
 
-use super::{model::{DIRECTIONS, SLOTS, SPEAKERS}, system, Spatial};
+use super::{model::{DIRECTIONS, SLOTS, SPEAKERS}, Spatial};
 use crate::{app::{live_mirror as mirror, live_mirrored as mirrored}, args, js::*};
 
 /// The Room drawer's own fields, which stay the ones that count.
-const MIRRORS: [(&str, &str); 6] = [
-    ("surroundRoomSelect", "spatialRoomSelect"), ("surroundListenerType", "ashListenerTypeSelect"), ("surroundDataset", "ashDatasetSelect"),
-    ("surroundListener", "ashListenerSelect"), ("surroundReflections", "advEarlyReflDelay"), ("surroundDirect", "ashDirectGainSlider"),
+const MIRRORS: [(&str, &str); 3] = [
+    ("surroundRoomSelect", "spatialRoomSelect"), ("surroundReflections", "advEarlyReflDelay"), ("surroundDirect", "ashDirectGainSlider"),
 ];
 
 thread_local! {
@@ -72,14 +71,14 @@ pub fn show(player: &Rc<Spatial>) {
     if !SEEN.get() {
         return;
     }
-    let s = player.sounding();
+    let s = player.settings.borrow().clone();
     let mut fed = s.fed_slots();
     // Sides before rears, whatever the decoder's order is.
     fed.sort_unstable();
     let anew = MADE.with_borrow(|m| *m != fed);
     if anew {
         id("surroundStrips").set("innerHTML", fed.iter().map(|&slot| strip(slot)).collect::<String>());
-        id("surroundStrips").get("style").call("setProperty", args!["--n", fed.len().to_string()]);
+        id("surroundStrips").get("parentElement").get("style").call("setProperty", args!["--n", fed.len().to_string()]);
         MADE.set(fed.clone());
     }
     let active = doc().get("activeElement");
@@ -106,11 +105,6 @@ pub fn show(player: &Rc<Spatial>) {
         el.class("sur-off", !s.audible(el.at("dataset.ch").text().parse().unwrap_or(0)));
     }
     id("surroundClearSolo").class("hidden", !s.any_solo());
-    let on = system::on();
-    let b = id("surroundSystemBtn");
-    b.call("setAttribute", args!["aria-pressed", if on { "true" } else { "false" }]);
-    b.class("lg-btn-emerald", on);
-    text_of("surroundSystemBtn", if on { "Live surround: on" } else { "Live surround: off" });
     text_of("surroundLayout", &format!("{} · {} speakers", s.layout, fed.len()));
     status(&player.status_text());
     text_of("surroundRoomInfo", &id("spatialRoomInfo").str("textContent"));
@@ -120,19 +114,12 @@ pub fn show(player: &Rc<Spatial>) {
         mirror(ours, theirs);
     }
     text_of("surroundDirectVal", &format!("{} dB", signed(parse_float(&value_of("surroundDirect")), 1)));
-    id("surroundDatasetRow").class("hidden", value_of("surroundListenerType") == "user_sofa");
-    id("surroundListenerRow").class("hidden", value_of("surroundListenerType") == "user_sofa");
-    id("surroundYaw").set("value", s.head_yaw);
-    text_of("surroundYawVal", &match s.head_yaw {
-        y if y == 0.0 => "straight ahead".to_string(),
-        y => format!("{:.0}° to the {}", y.abs(), if y < 0.0 { "left" } else { "right" }),
-    });
 }
 
-/// Of live surround only: files have their player on Spatial's page (owner, 2026-12-31).
+/// What the Spatial player says it plays.
 pub fn status(message: &str) {
     if SEEN.get() {
-        text_of("surroundStatus", if system::on() { message } else { "" });
+        text_of("surroundStatus", message);
     }
 }
 
@@ -246,14 +233,8 @@ pub fn wire(player: &Rc<Spatial>) {
             id(theirs).call("click", &[]);
         });
     }
-    id("surroundSystemBtn").on("click", |_| {
-        id(if system::on() { "spatialFilesBtn" } else { "spatialSystemBtn" }).call("click", &[]);
-    });
     let a = player.clone();
-    id("surroundReset").on("click", move |_| a.edit(|s| {
-        s.channels.values_mut().for_each(|c| *c = Default::default());
-        s.head_yaw = 0.0;
-    }));
+    id("surroundReset").on("click", move |_| a.edit(|s| s.channels.values_mut().for_each(|c| *c = Default::default())));
     for (ours, theirs) in MIRRORS {
         let a = player.clone();
         id(ours).on("change", move |_| {
@@ -262,16 +243,6 @@ pub fn wire(player: &Rc<Spatial>) {
         });
     }
     id("surroundDirect").on("input", |_| text_of("surroundDirectVal", &format!("{} dB", signed(parse_float(&value_of("surroundDirect")), 1))));
-    // The room is made anew for another direction: when the slider is let go.
-    let a = player.clone();
-    id("surroundYaw").on("change", move |_| {
-        let v = parse_float(&value_of("surroundYaw"));
-        if v.is_finite() {
-            a.edit(|s| s.head_yaw = v);
-        }
-    });
-    let a = player.clone();
-    id("surroundAhead").on("click", move |_| a.edit(|s| s.head_yaw = 0.0));
 }
 
 #[cfg(test)]

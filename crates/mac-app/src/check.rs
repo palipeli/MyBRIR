@@ -90,9 +90,10 @@ pub fn shot(view: &PageView, path: &str) {
 }
 
 /// The Effects menu: add, change, move and remove, in the list, the preset and the sound.
-/// The surround page: its strips, room and head, seen from the graph and from Spatial; heard on twelve simulated channels.
+/// The surround page: its strips and room, under the graph, for what the Spatial player plays on the simulated output.
 fn surround(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated, part: &dyn Fn(&str, f64), check: &dyn Fn(bool, String)) {
-    let data = format!("{}/target/ash-data/8e36665b24880e4abd73f6dd924f1d839a2aab0e/data", project());
+    let root = project();
+    let data = format!("{root}/target/ash-data/8e36665b24880e4abd73f6dd924f1d839a2aab0e/data");
     if !std::path::Path::new(&data).exists() {
         return check(false, "the surround page needs the datasets: run tests/ash-golden.sh once".into());
     }
@@ -124,21 +125,33 @@ fn surround(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated, 
         }
         f()
     };
-    // The power of each ear, as an amplitude.
+    let rect = |what: &str| page(view, || {
+        let r = find(what).call("getBoundingClientRect", &[]).unwrap_or_default();
+        ["left", "top", "width", "height"].map(|k| r.get(k).number())
+    });
+    // The power of each ear over one turn of the stream, as an amplitude: the same wherever in it this begins.
+    let one = std::fs::read(format!("{root}/tests/joc/joc.lifecycle.ec3")).unwrap();
+    let turn = std::cell::Cell::new(4.0f64);
     let ears = || {
-        wait(app, 0.4);
-        let mut sum = [0f32; 2];
-        for _ in 0..8 {
-            wait(app, 0.045);
+        wait(app, 0.6);
+        let (mut sum, mut n) = ([0f64; 2], 0);
+        let begun = Instant::now();
+        let mut next = 0.0;
+        while next < turn.get() - 0.02 {
+            while begun.elapsed().as_secs_f64() < next {
+                wait(app, 0.004);
+            }
             for (ear, sum) in sum.iter_mut().enumerate() {
                 let mut x = [0f32; 2048];
                 page(view, || ::page::levels(ear == 1, &mut x));
-                *sum += x.iter().map(|x| x * x).sum::<f32>();
+                *sum += x.iter().map(|x| f64::from(x * x)).sum::<f64>();
             }
+            (n, next) = (n + 2048, next + 2048.0 / 48000.0);
         }
-        sum.map(|s| (s / 16384.0).sqrt())
+        sum.map(|s| (s / f64::from(n)).sqrt() as f32)
     };
     let db = |a: f32, b: f32| 20.0 * (a.max(1e-9) / b.max(1e-9)).log10();
+    let both = |e: [f32; 2]| (e[0] * e[0] + e[1] * e[1]).sqrt();
     page(view, || {
         webish::net::set_network(move |url| local(&data, url));
         ::page::listen(true);
@@ -146,102 +159,118 @@ fn surround(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated, 
     crate::logic::catch_saved();
     page(view, || id("ashSpaceSelect").set("value", "AS-043"));
     check(count("[data-ch]") == 0, "the strips are not made while nobody sees them".into());
+    press("#uiTabBtn-spatial");
+    wait(app, 0.5);
+    check(count("[data-drawer=surround][data-tabs=spatial], #spatialLevelRows, #spatialLevelCanvas, #spatialSourceSeg") == 0, "Spatial's page has no second set of meters and no switch of sources".into());
+    let song = format!("{dir}/surround.ec3");
+    std::fs::write(&song, one.repeat(150)).unwrap();
+    let (x, y) = place(view, "spatialSpeakerStage", 0.5, 0.5);
+    view.files_at(Some(CGPoint { x, y }), Some(vec![song.into()]));
+    let clock = |name: &str| text(name).split(':').filter_map(|p| p.parse::<f64>().ok()).fold(0.0, |t, p| t * 60.0 + p);
+    check(until(5.0, &|| clock("spatialDurationLabel") > 100.0), format!("a long track: {}", text("spatialDurationLabel")));
+    let mut decoder = mac_audio::decode::Decoder::open(std::sync::Arc::new(one.clone()), "one.ec3", 0.0).ok();
+    if let Some(d) = decoder.as_mut() {
+        turn.set(d.seconds());
+    }
+    press("#spatialPlayPauseBtn");
+    check(until(30.0, &|| clock("spatialTimeLabel") >= 1.0), format!("it plays: {}", text("spatialStatusLine")));
+    press("#uiTabBtn-analyze");
     press("[data-drawer=surround][data-tabs=analyze]");
-    wait(app, 0.6);
+    wait(app, 0.8);
     let seen = |name: &str| page(view, || id(name).call("getBoundingClientRect", &[]).unwrap_or_default().get("height").number()) > 50.0;
-    check(count("[data-ch]") == 12 && seen("surroundPanel") && !seen("peqWorkbenchSection"), format!("beside the EQ's tab: {} strips, {}", count("[data-ch]"), text("surroundLayout")));
-    check(value("#surroundRoomSelect") == "AS-043" && count("#surroundListener option") > 0, format!("room and listener are those of the Room drawer: {} {:?}", value("#surroundRoomSelect"), value("#surroundListenerType")));
+    check(count("[data-ch]") == 12 && seen("surroundPanel") && !seen("peqWorkbenchSection"), format!("beside the parametric EQ's tab: {} strips, {}", count("[data-ch]"), text("surroundLayout")));
+    check(count("#surroundSystemBtn, #surroundListenerType, #surroundDataset, #surroundListener, #surroundYaw, #surroundAhead") == 0, "no live surround and no head card".into());
+    check(value("#surroundRoomSelect") == "AS-043", format!("the room is the Room drawer's: {}", value("#surroundRoomSelect")));
+    check(text("surroundStatus") == text("spatialStatusLine") && text("surroundStatus").contains("AS-043"), format!("it says what plays: {:?}", text("surroundStatus")));
     let at = |what: &str, name: &str| page(view, || {
         // By the name on the strip, not by an order known here.
         let all = webish::dom::document().call("querySelectorAll", &["[data-ch]".into()]).unwrap_or_default();
         (0..webish::object::length(&all)).map(|i| all.get(&i.to_string())).find(|e| e.call("querySelector", &["b".into()]).unwrap_or_default().get("textContent").text() == name)
             .map_or(String::new(), |e| format!("[data-strip={what}][data-slot=\"{}\"]", e.get("dataset").get("ch").text()))
     });
-    check(["FL", "FR", "C", "LFE", "SL", "SR", "RL", "RR", "TFL", "TFR", "TBL", "TBR"].iter().all(|s| !at("mute", s).is_empty()), "each speaker of 7.1.4 has a strip".into());
+    let names = ["FL", "FR", "C", "LFE", "SL", "SR", "RL", "RR", "TFL", "TFR", "TBL", "TBR"];
+    check(names.iter().all(|s| !at("mute", s).is_empty()), "each speaker of 7.1.4 has a strip".into());
+    // The meters: coloured bars that move, in the place of their canvas, where all else is grey.
+    let bars = || {
+        let [left, top, width, height] = rect("#surroundMeters");
+        let inner = page(view, || webish::dom::window().get("innerWidth").number());
+        let Some((w, h, p)) = pixels(view) else { return Vec::new() };
+        let k = w as f64 / inner;
+        let mut found = Vec::new();
+        for y in (top * k) as usize..(((top + height) * k) as usize).min(h) {
+            for x in (left * k) as usize..(((left + width) * k) as usize).min(w) {
+                let c = &p[4 * (y * w + x)..][..3];
+                if c.iter().max().unwrap() - c.iter().min().unwrap() > 90 {
+                    found.push((x, y));
+                }
+            }
+        }
+        found
+    };
+    let first = bars();
+    check(!first.is_empty(), format!("the meters show what plays: {} coloured pixels", first.len()));
     shot(view, &format!("{dir}/surround.png"));
-    wait(app, 4.0);
-    view.state().spent.take();
-    wait(app, 2.0);
-    let frames = view.state().spent.take().0;
-    check(frames == 0, format!("open and at rest nothing is drawn: {frames} frames"));
-    // A real click.
-    let (x, y) = page(view, || {
-        let r = find(&at_static(2)).call("getBoundingClientRect", &[]).unwrap_or_default();
-        (r.get("left").number() + r.get("width").number() / 2.0, r.get("top").number() + r.get("height").number() / 2.0)
+    part("the surround page with its meters, a track playing", 4.0);
+    let all = ears();
+    check(both(all) > 1e-3, format!("it is heard: {all:?}"));
+    // Each speaker alone, to know which the stream plays on: it has sound on few.
+    let alone: Vec<(&str, [f32; 2])> = names.iter().map(|&name| {
+        press(&at("solo", name));
+        let e = ears();
+        press(&at("solo", name));
+        (name, e)
+    }).collect();
+    let (name, loud) = alone.iter().copied().max_by(|a, b| both(a.1).total_cmp(&both(b.1))).unwrap_or(("C", [0.0; 2]));
+    press(&at("solo", name));
+    check(pressed(&at("solo", name)) && !page(view, || id("surroundClearSolo").get("className").text()).contains("hidden"), format!("{name} alone, and the button that ends it shows"));
+    let before = ears();
+    check(db(both(before), both(loud)).abs() < 0.5, format!("the same again: {:.2} dB", db(both(before), both(loud))));
+    set(&at("gain", name), "-20");
+    let less = ears();
+    check((db(both(less), both(before)) + 20.0).abs() < 0.5, format!("20 dB less: {:.2}", db(both(less), both(before))));
+    set(&at("gain", name), "99");
+    check(value(&at("gain", name)) == "20", format!("a level stays within its limits: {}", value(&at("gain", name))));
+    set(&at("gain", name), "0");
+    // The meters are of what the track sends to each speaker, before the strip's level: the bar stands on the strip that sounds.
+    let its = at("mute", name);
+    let [left, _, width, _] = page(view, || {
+        let r = find(&its).call("closest", &["[data-ch]".into()]).unwrap_or_default().call("getBoundingClientRect", &[]).unwrap_or_default();
+        ["left", "top", "width", "height"].map(|k| r.get(k).number())
     });
+    let to_page = page(view, || webish::dom::window().get("innerWidth").number()) / pixels(view).map_or(1.0, |p| p.0 as f64);
+    let at_strip = bars();
+    check(!at_strip.is_empty() && at_strip.iter().all(|p| (left..=left + width).contains(&(p.0 as f64 * to_page))), format!("{name}'s meter is the one that shows: {} pixels", at_strip.len()));
+    press(&at("invert", name));
+    let turned = ears();
+    check(db(both(turned), both(before)).abs() < 0.5 && pressed(&at("invert", name)), format!("the other polarity, as loud: {:.2} dB", db(both(turned), both(before))));
+    press(&at("invert", name));
+    set(&at("delay", name), "5");
+    wait(app, 1.5);
+    let late = ears();
+    check(db(both(late), both(before)).abs() < 0.5, format!("5 ms later, as loud: {:.2} dB", db(both(late), both(before))));
+    set(&at("delay", name), "0");
+    wait(app, 1.0);
+    press("#surroundClearSolo");
+    // A real click.
+    let [x, y, w, h] = rect(&at("mute", name));
     for kind in [NSEventType::MouseMoved, NSEventType::LeftMouseDown, NSEventType::LeftMouseUp] {
-        real(view, kind, (x, y));
+        real(view, kind, (x + w / 2.0, y + h / 2.0));
     }
     wait(app, 0.3);
-    check(pressed(&at_static(2)), "M is pressed by a real click".into());
-    press(&at_static(2));
-    set(&at("gain", "C"), "99");
-    check(value(&at("gain", "C")) == "20", format!("a level stays within its limits: {}", value(&at("gain", "C"))));
-    set(&at("gain", "C"), "0");
-    // Heard.
-    other.plays.store(true, Relaxed);
-    press("#surroundSystemBtn");
-    let on = until(20.0, &|| text("surroundStatus").contains("Simulated output"));
-    let all = ears();
-    check(on && pressed("#surroundSystemBtn") && all[0] > 0.003, format!("what other apps play, from here: {} at {all:?}", text("surroundStatus")));
-    shot(view, &format!("{dir}/surround-plays.png"));
-    part("the surround page with its meters, live surround playing", 4.0);
-    press(&at("solo", "C"));
-    // Noise: a tone alone can be anything between the ears in a room.
-    other.lively.store(true, Relaxed);
-    let c = ears();
-    press(&at("solo", "C"));
-    press(&at("solo", "SL"));
-    let l = ears();
-    press(&at("solo", "SL"));
-    press(&at("solo", "SR"));
-    let r = ears();
-    press(&at("solo", "SR"));
-    press(&at("solo", "C"));
-    other.lively.store(false, Relaxed);
-    let sides = [l, c, r].map(|e| db(e[0], e[1]));
-    check(pressed(&at("solo", "C")) && sides[1].abs() < 4.0 && sides[0] > 5.0 && sides[2] < -5.0, format!("SL, C and SR alone are left, in the middle and right: {sides:.1?} dB"));
-    let c = ears();
-    set(&at("gain", "C"), "-20");
-    let less = ears();
-    check((db(less[0], c[0]) + 20.0).abs() < 0.3, format!("20 dB less: {:.2}", db(less[0], c[0])));
-    set(&at("gain", "C"), "0");
-    press(&at("invert", "C"));
-    let turned = ears();
-    check(db(turned[0], c[0]).abs() < 0.2 && pressed(&at("invert", "C")), format!("the other polarity, as loud: {:.2} dB", db(turned[0], c[0])));
-    press(&at("invert", "C"));
-    set(&at("delay", "C"), "5");
-    wait(app, 0.5);
-    let late = ears();
-    check(db(late[0], c[0]).abs() < 0.2, format!("5 ms later, as loud: {:.2} dB", db(late[0], c[0])));
-    set(&at("delay", "C"), "0");
-    set("#surroundYaw", "90");
-    let left = until(10.0, &|| {
-        let e = ears();
-        db(e[0], e[1]) > db(c[0], c[1]) + 10.0
-    });
-    let e = ears();
-    check(left && text("surroundYawVal") == "90° to the right", format!("the head turned to the right, C moves to the left: {:.1} dB before, {:.1} now, {:?}, {}", db(c[0], c[1]), db(e[0], e[1]), text("surroundYawVal"), text("surroundStatus")));
-    press("#surroundAhead");
-    let back = until(10.0, &|| {
-        let e = ears();
-        db(e[0], c[0]).abs() < 0.2
-    });
-    check(back && text("surroundYawVal") == "straight ahead", "and straight ahead again, as before".into());
-    press("#surroundClearSolo");
+    let without = ears();
+    check(pressed(&at("mute", name)) && db(both(without), both(all)) < -0.5, format!("{name} muted by a real click: {:.1} dB", db(both(without), both(all))));
     press("#surroundMuteAll");
     let silent = ears();
     press("#surroundUnmuteAll");
-    check(silent[0] < 1e-4 && (db(ears()[0], all[0])).abs() < 3.0, format!("all muted {:e}, and not", silent[0]));
+    let back = ears();
+    check(both(silent) < 1e-4 && db(both(back), both(all)).abs() < 0.5, format!("all muted {:e}, and not: {:.2} dB", both(silent), db(both(back), both(all))));
     set("#surroundRoomSelect", "AS-006");
-    let other_room = until(12.0, &|| text("surroundStatus").contains("AS-006"));
-    check(other_room && page(view, || id("ashSpaceSelect").get("value").text()) == "AS-006", format!("another room, from here: {}", text("surroundStatus")));
-    // The same panel on Spatial's page.
-    press("#uiTabBtn-spatial");
-    press("[data-drawer=surround][data-tabs=spatial]");
-    wait(app, 0.6);
-    check(seen("surroundPanel") && count("[data-ch]") == 12, "the same panel on the Spatial page".into());
-    shot(view, &format!("{dir}/surround-spatial.png"));
+    let other_room = until(20.0, &|| text("surroundStatus").contains("AS-006"));
+    check(other_room && page(view, || id("ashSpaceSelect").get("value").text()) == "AS-006" && both(ears()) > 1e-3, format!("another room, from the Room card: {}", text("surroundStatus")));
+    set(&at("gain", "FL"), "-3");
+    press(&at("mute", "FR"));
+    press("#surroundReset");
+    check(value(&at("gain", "FL")) == "0" && !pressed(&at("mute", "FR")), "reset: the channels as they were".into());
     theme(view, false);
     view.run();
     wait(app, 1.0);
@@ -249,17 +278,49 @@ fn surround(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated, 
     theme(view, true);
     view.run();
     wait(app, 0.5);
-    press("#surroundSystemBtn");
-    let off = until(3.0, &|| !other.borrowed.load(Relaxed));
-    set(&at("gain", "FL"), "-3");
-    press("#surroundReset");
-    check(value(&at("gain", "FL")) == "0" && off && !pressed("#surroundSystemBtn") && text("surroundSystemBtn").ends_with("off"), format!("switched off, the output given back, and all as it was: {:?}", text("surroundStatus")));
-    other.plays.store(false, Relaxed);
-    press("#uiTabBtn-analyze");
+    // The widest layout.
+    set("#spatialLayoutSelect", "22.2");
+    let wide = until(30.0, &|| count("[data-ch]") == 24 && text("surroundStatus").contains("22.2") && seen("surroundPanel"));
+    wait(app, 2.0);
+    check(wide, format!("24 strips for 22.2: {} {}", count("[data-ch]"), text("surroundStatus")));
+    let strips = page(view, || {
+        let all = webish::dom::document().call("querySelectorAll", &["[data-ch]".into()]).unwrap_or_default();
+        (0..webish::object::length(&all)).map(|i| {
+            let e = all.get(&i.to_string());
+            let width = |e: &JsValue| e.call("getBoundingClientRect", &[]).unwrap_or_default().get("width").number();
+            (width(&e), width(&e.call("querySelector", &["input".into()]).unwrap_or_default()))
+        }).fold((f64::MAX, f64::MAX), |m, s| (m.0.min(s.0), m.1.min(s.1)))
+    });
+    check(strips.0 >= 48.0 && strips.1 >= 30.0, format!("none is narrower than its speaker's direction: strip {:.0}, field {:.0}", strips.0, strips.1));
+    shot(view, &format!("{dir}/surround-22.2.png"));
+    let board = |x: f64| page(view, || find(".sur-board").set("scrollLeft", x));
+    board(9999.0);
+    view.run();
+    wait(app, 1.0);
+    let [left, _, width, _] = rect(".sur-board");
+    let end = page(view, || {
+        let all = webish::dom::document().call("querySelectorAll", &["[data-ch]".into()]).unwrap_or_default();
+        let last = all.get(&(webish::object::length(&all) - 1).to_string()).call("getBoundingClientRect", &[]).unwrap_or_default();
+        last.get("left").number() + last.get("width").number()
+    });
+    check(end <= left + width + 1.0, format!("scrolled sideways, the last strip is seen: ends at {end:.0} of {:.0}", left + width));
+    shot(view, &format!("{dir}/surround-22.2-end.png"));
+    board(0.0);
+    view.run();
+    wait(app, 0.5);
+    theme(view, false);
+    view.run();
+    wait(app, 1.0);
+    shot(view, &format!("{dir}/surround-22.2-light.png"));
+    theme(view, true);
+    view.run();
+    set("#spatialLayoutSelect", "7.1.4");
+    wait(app, 1.0);
     press("[data-drawer=peq]");
-    check(!seen("surroundPanel") && seen("peqWorkbenchSection"), "the EQ again".into());
+    check(!seen("surroundPanel") && seen("peqWorkbenchSection"), "the parametric EQ again".into());
     let said = page(view, || id("toastContainer").get("textContent").text());
     check(!said.contains("Spatial:"), format!("no errors were shown {said}"));
+    other.plays.store(false, Relaxed);
     ::page::end();
 }
 
@@ -269,10 +330,6 @@ fn theme(view: &PageView, dark: bool) {
 }
 
 /// The mute button of a slot.
-fn at_static(slot: usize) -> String {
-    format!("[data-strip=mute][data-slot=\"{slot}\"]")
-}
-
 fn effects(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated, check: &dyn Fn(bool, String)) {
     use NSEventType as E;
     let find = |what: &str| webish::dom::document().call("querySelector", &[what.into()]).unwrap_or_default();
@@ -595,161 +652,6 @@ fn settings(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated, 
     crate::logic::catch_saved();
     press("settingsOthers");
     crate::logic::stop_catching();
-}
-
-/// Tones of a third of a second on one channel after the other, as a CAF file: their level at the start, and the layout's tag.
-fn one_by_one(path: &str, channels: u32, tag: u32, level: f32) -> std::io::Result<()> {
-    let mut b = b"caff\0\x01\0\0desc".to_vec();
-    b.extend(32u64.to_be_bytes());
-    b.extend(48000f64.to_be_bytes());
-    b.extend(b"lpcm");
-    for v in [3u32, 4 * channels, 1, channels, 32] {
-        b.extend(v.to_be_bytes());
-    }
-    b.extend(b"chan");
-    b.extend(12u64.to_be_bytes());
-    for v in [tag, 0, 0] {
-        b.extend(v.to_be_bytes());
-    }
-    // Half a second of nothing first, and at the end.
-    let (part, quiet) = (16000u32, 24000u32);
-    let frames = 2 * quiet + part * channels;
-    b.extend(b"data");
-    b.extend((4 + 4 * channels as u64 * frames as u64).to_be_bytes());
-    b.extend(0u32.to_be_bytes());
-    for i in 0..frames {
-        for c in 0..channels {
-            let t = i as i64 - (quiet + part * c) as i64;
-            let on = (0..part as i64 * 3 / 4).contains(&t);
-            let soft = (t as f32 / 480.0).min((part as f32 * 0.75 - t as f32) / 480.0).clamp(0.0, 1.0);
-            let x = if on { level * soft * (t as f32 / 48000.0 * 440.0 * std::f32::consts::TAU).sin() } else { 0.0 };
-            b.extend(x.to_le_bytes());
-        }
-    }
-    std::fs::write(path, b)
-}
-
-/// Live surround with the Mac's own devices: the owner's yes is needed. Changes macOS's output and puts it back; ends with
-/// waiting to be killed, which the guard has to clean up after. It never ends while macOS's question is open.
-pub fn real_surround(app: &NSApplication, view: &PageView, dir: &str) {
-    use mac_audio::{borrow::{self, Devices}, hal, permission};
-    let check = |ok: bool, what: String| println!("{} {what}", if ok { "ok  " } else { "FAIL" });
-    let press = |name: &str| {
-        page(view, || id(name).call("click", &[])).ok();
-        view.run();
-    };
-    let text = |name: &str| page(view, || id(name).get("textContent").text().trim().to_string());
-    let until = |seconds: f64, f: &dyn Fn() -> bool| {
-        let end = Instant::now() + Duration::from_secs_f64(seconds);
-        while Instant::now() < end && !f() {
-            wait(app, 0.05);
-        }
-        f()
-    };
-    let output = || hal::default_output().map_or_else(|e| e.to_string(), |d| d.uid);
-    let hole = || hal::device_by_uid(borrow::BLACKHOLE).map(|d| d.id);
-    let layout = || hal::Mac.layout(borrow::BLACKHOLE).unwrap_or_default();
-    let (first, layout_first) = (output(), layout());
-    let loud = |v: u32| {
-        let _ = std::process::Command::new("osascript").args(["-e", &format!("set volume output volume {v}")]).status();
-        wait(app, 0.6);
-    };
-    println!("before: output {first}, BlackHole's volume {:?}, permission {:?}", hole().map(hal::volume), permission::state());
-    wait(app, 1.0);
-    if permission::state() != Some(permission::Permission::Granted) {
-        println!("macOS asks for the permission");
-        // Live input that was on when the app was left has asked already; there is only one answer then, and not for us.
-        permission::ask(|_| {});
-        while permission::asking() {
-            wait(app, 0.2);
-        }
-        let answer = permission::state() == Some(permission::Permission::Granted);
-        println!("answered: {answer}");
-        if !answer {
-            return check(false, "not allowed; nothing was changed".into());
-        }
-    }
-    crate::logic::catch_saved();
-    press("uiTabBtn-spatial");
-    wait(app, 0.5);
-    press("spatialSystemBtn");
-    let status = || text("spatialStatusLine");
-    let ready = until(60.0, &|| output() == borrow::BLACKHOLE);
-    wait(app, 1.0);
-    let said = page(view, || id("toastContainer").get("textContent").text());
-    check(ready, format!("macOS plays to BlackHole 16ch: {:?} {said}", status()));
-    check(borrow::places(&layout()).is_some(), "with the 7.1.4 layout".into());
-    if !ready {
-        return;
-    }
-    // Speakers by slot, as they answer in time; and the loudest sample that goes out.
-    press("uiTabBtn-analyze");
-    ::page::listen(true);
-    let play = |file: &str| {
-        ::page::surround_peaks();
-        let mut player = std::process::Command::new("afplay").arg(file).spawn().ok()?;
-        let (mut order, mut peaks, mut out) = (Vec::new(), vec![0f32; 0], 0f32);
-        while player.try_wait().ok()?.is_none() {
-            wait(app, 0.03);
-            let now = ::page::surround_peaks();
-            peaks.resize(now.len(), 0.0);
-            peaks.iter_mut().zip(&now).for_each(|(p, n)| *p = p.max(*n));
-            let most = (0..now.len()).max_by(|a, b| now[*a].total_cmp(&now[*b]))?;
-            if now[most] > 0.003 && order.last() != Some(&most) {
-                order.push(most);
-            }
-            out = page(view, || {
-                let mut x = [0f32; 2048];
-                ::page::levels(false, &mut x);
-                x.iter().fold(out, |m, x| m.max(x.abs()))
-            });
-        }
-        Some((order, peaks, out))
-    };
-    let file = |name: &str, n: u32, tag: u32| {
-        let path = format!("{dir}/{name}.caf");
-        one_by_one(&path, n, tag << 16 | n, 0.05).map(|_| path).unwrap_or_default()
-    };
-    let old_volume = hole().map(hal::volume).unwrap_or(1.0);
-    let slider = std::process::Command::new("osascript").args(["-e", "output volume of (get volume settings)"]).output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
-    let Ok(slider) = slider.parse::<u32>() else { return check(false, format!("macOS does not tell BlackHole's volume: {slider}")) };
-    loud(100);
-    let mut full = (0f32, 0f32);
-    for (name, n, tag) in [("stereo", 2, 101), ("5.1", 6, 121), ("7.1", 8, 128), ("7.1.4", 12, 192)] {
-        let Some((order, peaks, out)) = play(&file(name, n, tag)) else { check(false, format!("{name}: afplay did not start")); continue };
-        let list = |v: &[f32]| v.iter().map(|x| format!("{x:.3}")).collect::<Vec<_>>().join(" ");
-        println!("     {name}: slots in time {order:?}; peaks {}; out {out:.4}; {}", list(&peaks), status());
-        check(order == (0..n as usize).collect::<Vec<_>>(), format!("{name}: each channel comes from its own speaker, in turn"));
-        full = (peaks.iter().fold(0.0, |m, x| m.max(*x)), out);
-    }
-    loud(50);
-    if let Some((_, peaks, out)) = play(&format!("{dir}/7.1.4.caf")) {
-        let peak = peaks.iter().fold(0f32, |m, x| m.max(*x));
-        let scalar = hole().map(hal::volume).unwrap_or(f32::NAN);
-        println!("     at half: BlackHole's volume {scalar:.3}, arriving {:.3} of before, going out {:.3} of before", peak / full.0, out / full.1);
-        check((out / full.1 / scalar - 1.0).abs() < 0.1, "macOS's volume counts once".into());
-    }
-    loud(slider);
-    println!("     BlackHole's volume was {old_volume:.4}, is {:?}", hole().map(hal::volume));
-    let noise = std::process::Command::new("afplay").arg(format!("{dir}/7.1.4.caf")).spawn();
-    let (cpu, begun) = (usage().0, Instant::now());
-    wait(app, 4.5);
-    println!("     while it plays, Graph page shown: {:.1}% CPU, {:.1} MB", 100.0 * (usage().0 - cpu) / begun.elapsed().as_secs_f64(), usage().1);
-    drop(noise);
-    press("uiTabBtn-spatial");
-    press("spatialFilesBtn");
-    // The output goes back first, then the layout.
-    let back = until(5.0, &|| output() == first && layout() == layout_first);
-    check(back, format!("switched to Files: output {}, the layout {}", output(), if layout() == layout_first { "as it was" } else { "NOT AS IT WAS" }));
-    wait(app, 1.0);
-    press("spatialSystemBtn");
-    let again = until(20.0, &|| output() == borrow::BLACKHOLE);
-    check(again, "and on again".into());
-    let noise = std::process::Command::new("afplay").arg(format!("{dir}/7.1.4.caf")).spawn();
-    wait(app, 1.5);
-    println!("KILL ME");
-    wait(app, 30.0);
-    drop(noise);
 }
 
 /// The window's pixels as the window server shows them: width, height, four bytes each.
@@ -1100,7 +1002,7 @@ pub fn run(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated) {
         return tracks(app, view, dir, &part, &check);
     }
     if std::env::var("MYBRIR_PART").as_deref() == Ok("spatial") {
-        return spatial(app, view, dir, other, &part, &check);
+        return spatial(app, view, dir, &part, &check);
     }
     if std::env::var("MYBRIR_PART").as_deref() == Ok("drawn") {
         return drawn(app, view, dir, other, &check);
@@ -1255,7 +1157,7 @@ pub fn run(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated) {
     }
     sound(app, view, dir, other, &part, &check);
     tracks(app, view, dir, &part, &check);
-    spatial(app, view, dir, other, &part, &check);
+    spatial(app, view, dir, &part, &check);
     // For `vmmap` and `sample` from outside.
     if let Some(s) = std::env::var("MYBRIR_HOLD").ok().and_then(|s| s.parse().ok()) {
         println!("holding");
@@ -1614,7 +1516,7 @@ fn tracks(app: &NSApplication, view: &PageView, dir: &str, part: &dyn Fn(&str, f
 
 /// Spatial with a track of 20 s: the decoder's own test stream, five times. Datasets are read from
 /// where `tests/ash-golden.sh` puts them.
-fn spatial(app: &NSApplication, view: &PageView, dir: &str, player: &Simulated, part: &dyn Fn(&str, f64), check: &dyn Fn(bool, String)) {
+fn spatial(app: &NSApplication, view: &PageView, dir: &str, part: &dyn Fn(&str, f64), check: &dyn Fn(bool, String)) {
     let root = project();
     let data = format!("{root}/target/ash-data/8e36665b24880e4abd73f6dd924f1d839a2aab0e/data");
     if !std::path::Path::new(&data).exists() {
@@ -1778,19 +1680,8 @@ fn spatial(app: &NSApplication, view: &PageView, dir: &str, player: &Simulated, 
     wait(app, 3.0);
     part("after Spatial", 2.0);
 
-    // What other apps play, on twelve channels.
-    crate::logic::catch_saved();
-    let borrowed = || player.borrowed.load(Relaxed);
-    let status = || text("spatialStatusLine");
-    let chosen = |name: &str| page(view, || id(name).call("getAttribute", &["aria-pressed".into()]).is_ok_and(|v| v.text() == "true"));
-    // Asked once, in a real dialog, with a real click.
+    // Asked in a real dialog.
     crate::logic::stop_catching();
-    let click = |name: &str| {
-        for kind in [NSEventType::MouseMoved, NSEventType::LeftMouseDown, NSEventType::LeftMouseUp] {
-            real(view, kind, place(view, name, 0.5, 0.5));
-        }
-        wait(app, 0.5);
-    };
     let lists = || page(view, || id("spatialPlaylistSelect").get("options").get("length").number());
     let before = lists();
     let asked = answer(view, "Cancel");
@@ -1805,52 +1696,6 @@ fn spatial(app: &NSApplication, view: &PageView, dir: &str, player: &Simulated, 
     check(asked.borrow().is_some() && lists() == before + 1.0, format!("and given: {before} playlists, then {}", lists()));
     press("spatialPlaylistDeleteBtn");
     check(lists() == before, "the empty playlist is deleted without a question".into());
-    let asked = answer(view, "Cancel");
-    click("spatialSystemBtn");
-    check(asked.borrow().as_ref().is_some_and(|t| t.contains("BlackHole 16ch")) && !borrowed() && chosen("spatialFilesBtn"), format!("System explains itself, and nothing changes when cancelled: {:?}", asked.take().map(|t| t.chars().take(60).collect::<String>())));
-    let asked = answer(view, "OK");
-    click("spatialSystemBtn");
-    check(asked.borrow().is_some(), "and is asked again the next time".into());
-    crate::logic::catch_saved();
-    let on = until(20.0, &|| status().contains("nothing plays"));
-    check(on && borrowed() && chosen("spatialSystemBtn"), format!("live surround waits for an app, the output is borrowed: {} {}", status(), said()));
-    player.plays.store(true, Relaxed);
-    let plays = until(4.0, &|| status().contains("Simulated output"));
-    let full = level(1.0);
-    check(plays && full > 0.01, format!("an app plays: {} at {full}", status()));
-    shot(view, &format!("{dir}/system.png"));
-    part("live surround, its stage in view", 4.0);
-    press("spatialMuteAllBtn");
-    wait(app, 0.5);
-    let muted = level(0.4);
-    press("spatialUnmuteAllBtn");
-    wait(app, 0.5);
-    check(muted < full * 1e-3 && level(0.4) > full * 0.5, format!("all speakers muted: {muted:e}, and not"));
-    slide("ashSpaceSelect", "AS-043");
-    let room = until(8.0, &|| status() == "System · 7.1.4 · AS-043 · Simulated output");
-    check(room && level(0.5) > 0.01 && borrowed(), format!("another room: {} {}", status(), said()));
-    press("spatialFilesBtn");
-    let off = until(3.0, &|| !borrowed());
-    wait(app, 0.5);
-    check(off && level(0.3) == 0.0 && chosen("spatialFilesBtn"), format!("switched to files, the output is given back: {:?}", status()));
-    // One at a time: a file, and live input, end it.
-    press("spatialSystemBtn");
-    let again = until(8.0, &|| borrowed());
-    press("spatialPlayPauseBtn");
-    let file = until(8.0, &|| playing() && !borrowed());
-    check(again && file, format!("a file ends it: {}", status()));
-    press("spatialSystemBtn");
-    let again = until(8.0, &|| borrowed() && !playing());
-    press("uiTabBtn-live");
-    press("liveInputToggleBtn");
-    let live = until(4.0, &|| !borrowed() && text("liveRoutingStatusText").starts_with("Live: System audio"));
-    check(again && live, format!("live input ends it: {}", text("liveRoutingStatusText")));
-    press("uiTabBtn-spatial");
-    press("spatialSystemBtn");
-    let back = until(8.0, &|| borrowed() && text("liveRoutingStatusText") == "Live input idle");
-    check(back, format!("and it ends live input: {} {}", text("liveRoutingStatusText"), status()));
     ::page::end();
-    check(!borrowed(), "the app's end gives the output back".into());
-    player.plays.store(false, Relaxed);
     page(view, || ::page::listen(false));
 }

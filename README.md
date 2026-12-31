@@ -39,7 +39,7 @@ Honest status: the targets for the closed window (1% CPU) and for the first hour
 </p>
 
 - **Hear it in a room you choose:** build the speakers from any of the 199 measured spaces and your listener, not from one fixed virtual room.
-- **Real surround in, binaural out:** live surround takes up to 7.1.4 from macOS through BlackHole 16ch (installed separately), with each channel at its own speaker.
+- **A meter for each speaker:** level, mute, solo, polarity and delay of every one, in a tab under the graph.
 - **Your EQ and effects included:** the headphone correction you already use applies here too.
 - **Local and free:** nothing is uploaded; the files stay on your Mac.
 
@@ -102,7 +102,7 @@ Requirements: an Apple silicon Mac. macOS 14.4 or later is assumed, not yet conf
 
 ## Status
 
-Version **0.2.0a** is an alpha. Verified so far: the graph, EQ, presets, undo, live sound, room synthesis and downloads, the Spatial player with JOC files, surround with real sound, and the window's full interface in both themes.
+Version **0.2.0a** is an alpha. Verified so far: the graph, EQ, presets, undo, live sound, room synthesis and downloads, the Spatial player with JOC files (simulated output), and the window's full interface in both themes.
 
 Still open, measured or to be measured on real hardware:
 

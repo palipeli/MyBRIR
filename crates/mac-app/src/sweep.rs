@@ -228,7 +228,7 @@ const PLACES: [(&str, &[&str]); 4] = [
     ("analyze", &["", "[data-drawer=room]", "[data-room-open=space]", "#roomBack", "[data-room-open=listener]", "#roomBack", "[data-room-open=speakers]", "#roomBack", "[data-room-open=more]", "#roomBack", "[data-drawer=files]", "[data-drawer=surround][data-tabs=analyze]", "[data-drawer=peq]", "#tabApoWorkbench", "#tabEffeTuneWorkbench", "#displayPopoverBtn", "#sumPopoverBtn", "#effetunePopoverBtn", "#settingsBtn"]),
     ("live", &["", "#settingsBtn"]),
     ("mushra", &["", "[data-drawer=setup]"]),
-    ("spatial", &["", "[data-drawer=renderer]", "[data-drawer=playlist]", "[data-drawer=surround][data-tabs=spatial]", "[data-drawer=spatial-details]"]),
+    ("spatial", &["", "[data-drawer=renderer]", "[data-drawer=playlist]", "[data-drawer=spatial-details]"]),
 ];
 
 /// The part that is in front, if one is: only that can be used then.

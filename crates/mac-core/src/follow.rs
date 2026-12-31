@@ -76,12 +76,6 @@ pub trait System {
     fn guard(&mut self, uid: Option<&str>);
     /// Something changed: listen to what there is now.
     fn refresh(&mut self) {}
-    /// Allowed and switched on, before anything is opened and at every step after it.
-    fn ready(&mut self) -> Result<(), String> {
-        Ok(())
-    }
-    /// Switched off.
-    fn rest(&mut self) {}
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -264,22 +258,10 @@ impl<S: System> Follow<S> {
     fn settle(&mut self, now: f64) -> Option<f64> {
         if !self.enabled || self.asleep || self.system.permission() != Permission::Granted {
             self.close();
-            if !self.enabled {
-                self.system.rest();
-            }
             // The answer to macOS's question brings no event.
             return (self.enabled && !self.asleep && self.system.permission() == Permission::Asked).then_some(0.5);
         }
         self.watch(now);
-        if self.open.is_some() || now >= self.wait {
-            if let Err(e) = self.system.ready() {
-                self.close();
-                self.fail(e.clone(), now);
-                // It needs somebody to do something: said at once.
-                self.error = Some(e);
-                return Some((self.wait - now).max(0.01));
-            }
-        }
         if self.open.is_none() {
             if !self.system.others_play() {
                 self.error = None;

@@ -74,6 +74,10 @@ fn restore_drawers(saved: Saved, narrow: bool) -> Drawers {
     if drawers[2][1].as_deref() == Some("results") {
         drawers[2][1] = None;
     }
+    // The Surround drawer is the graph's alone.
+    if drawers[3][1].as_deref() == Some("surround") {
+        drawers[3][1] = None;
+    }
     drawers
 }
 
@@ -654,6 +658,9 @@ mod tests {
         assert_eq!(open_id(&restored, "spatial", "side"), id("playlist"));
         assert_eq!(open_id(&restored, "spatial", "bottom"), None);
         assert_eq!(open_id(&restore_drawers(saved, true), "analyze", "bottom"), None);
+        // Spatial's page had the Surround drawer once.
+        let saved = [None, None, None, Some([None, id("surround")])];
+        assert_eq!(open_id(&restore_drawers(saved, false), "spatial", "bottom"), None);
         assert!(stays_open("analyze", "bottom", false) && stays_open("spatial", "side", false));
         assert!(!stays_open("analyze", "side", true) && !stays_open("spatial", "bottom", false) && !stays_open("mushra", "side", false));
     }

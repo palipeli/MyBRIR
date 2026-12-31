@@ -2,12 +2,12 @@
 //! there, reports come back as a task of the page. The window gives a player, or none: then the page
 //! works without sound.
 
-use std::{cell::RefCell, path::PathBuf, sync::Arc};
+use std::{cell::RefCell, sync::Arc};
 
 use futures_channel::mpsc;
 use futures_util::StreamExt;
 use js_sys::Float32Array;
-use mac_core::{brir::{Brir, Reading, Window}, chain::{latency_of, Options}, deck::Deck, follow::{Event, Report}, scope::Scope, service::Service, sound::Settings, surround::Link};
+use mac_core::{brir::{Brir, Reading, Window}, chain::{latency_of, Options}, deck::Deck, follow::{Event, Report}, scope::Scope, service::Service, sound::Settings};
 
 use super::{live, state::sample_rate};
 use crate::js::*;
@@ -18,11 +18,7 @@ pub type Start = Box<dyn Fn(Settings, Arc<Scope>, Tell) -> Service>;
 /// The same for the tracks of a deck.
 pub type StartTracks = Box<dyn Fn(Deck, Settings, Arc<Scope>, Tell) -> Service>;
 
-/// The same for live surround. The path is for what has to be given back.
-pub type StartSurround = Box<dyn Fn(Link, PathBuf, Settings, Arc<Scope>, Tell) -> Service>;
-
 thread_local! {
-    static SURROUND: RefCell<Option<StartSurround>> = const { RefCell::new(None) };
     static START: RefCell<Option<Start>> = const { RefCell::new(None) };
     static SERVICE: RefCell<Option<Service>> = const { RefCell::new(None) };
     static TRACKS: RefCell<Option<StartTracks>> = const { RefCell::new(None) };
@@ -33,8 +29,7 @@ thread_local! {
     static ROOM: RefCell<Option<(J, f64, Arc<Brir>)>> = const { RefCell::new(None) };
 }
 
-pub fn connect(start: Start, tracks: StartTracks, surround: StartSurround) {
-    SURROUND.set(Some(surround));
+pub fn connect(start: Start, tracks: StartTracks) {
     START.set(Some(start));
     TRACKS.set(Some(tracks));
 }
@@ -98,16 +93,6 @@ pub fn tracks(deck: Deck, spatial: bool) -> Option<(Service, mpsc::UnboundedRece
     let (all, scopes) = (settings(), scopes());
     let (settings, scope) = if spatial { (all.spatial, scopes[2].clone()) } else { (all.tracks, scopes[1].clone()) };
     TRACKS.with_borrow(|t| t.as_ref().map(|start| (start(deck, settings, scope, to(tell)), reports)))
-}
-
-/// In the app's folder: what live surround has borrowed, while it has.
-pub const BORROWED: &str = "surround.borrowed";
-
-/// The service of live surround; `None`: this run has none.
-pub fn surround(link: Link) -> Option<(Service, mpsc::UnboundedReceiver<Report>)> {
-    let (tell, reports) = mpsc::unbounded();
-    let path = webish::files::folder().join(BORROWED);
-    SURROUND.with_borrow(|s| s.as_ref().map(|start| (start(link, path, settings().spatial, scopes()[2].clone(), to(tell)), reports)))
 }
 
 /// Before the app ends: the others get their sound back, and this waits for it.

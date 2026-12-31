@@ -26,29 +26,21 @@ fn main() {
     let root = doc.root_element().id;
     doc.mutate().set_attribute(root, name("data-picture"), "");
     let args: Vec<String> = std::env::args().collect();
-    // `--check-real DIR`: live surround with the Mac's own devices (`check::real_surround`), the settings from `MYBRIR_KEEP`.
-    let real = args.iter().position(|a| a == "--check-real").and_then(|i| args.get(i + 1)).cloned();
     let checked = args.iter().position(|a| a == "--check").and_then(|i| args.get(i + 1)).cloned();
     // Checks neither read nor change the user's settings.
     let keep = std::env::var_os("HOME").filter(|_| checked.is_none()).map(|h| std::path::Path::new(&h).join("Library/Application Support/MyBRIR"));
-    let keep = std::env::var_os("MYBRIR_KEEP").filter(|_| real.is_some()).map(Into::into).or(keep);
+    // What the removed live surround may have left in the app's folder.
+    if let Some(k) = &keep {
+        let _ = std::fs::remove_file(k.join("surround.borrowed"));
+    }
     // Checks hear and play nothing: another app is simulated.
     let simulated = checked.is_some().then(|| mac_core::simulated::Simulated::default());
-    let (system, surround, silent) = (simulated.clone(), simulated.clone(), simulated.is_some());
-    // What live surround borrowed and could not give back, for it was killed with its guard, or the Mac went off.
-    if let Some(path) = keep.as_ref().map(|k| k.join(::page::BORROWED)).filter(|p| mac_audio::borrow::left_over(p)) {
-        if let Err(e) = mac_audio::borrow::give_back(&mut mac_audio::hal::Mac, &path) {
-            eprintln!("The sound output was not put back: {e}");
-        }
-    }
+    let (system, silent) = (simulated.clone(), simulated.is_some());
     ::page::connect(Box::new(move |settings, scope, tell| match system.clone() {
         Some(s) => Service::with(move |_| s, settings, scope, tell),
         None => Service::start(settings, scope, tell),
     }), Box::new(move |deck, settings, scope, tell| {
         if silent { Service::with(move |_| mac_core::simulated::Tracks(deck), settings, scope, tell) } else { Service::tracks(deck, settings, scope, tell) }
-    }), Box::new(move |link, path, settings, scope, tell| match surround.clone() {
-        Some(s) => Service::with(move |_| mac_core::simulated::Surround { plays: s.plays, lively: s.lively, link, borrowed: s.borrowed }, settings, scope, tell),
-        None => Service::surround(link, path, settings, scope, tell),
     }));
     let logic = Page::start(&mut doc, vec![ui.clone().into(), others], keep);
     let app = NSApplication::sharedApplication(mtm);
@@ -65,12 +57,6 @@ fn main() {
         return;
     }
     let _observers = mac_app::system::observe(&window, &view);
-    if let Some(dir) = real {
-        window.orderBack(None);
-        mac_app::check::real_surround(&app, &view, &dir);
-        ::page::end();
-        return;
-    }
     window.makeKeyAndOrderFront(None);
     app.run();
 }

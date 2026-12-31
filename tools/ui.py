@@ -55,17 +55,17 @@ def direct(html):
     return without(html, html[html.rindex("<div>", 0, html.index('id="advCorsProxy"')):html.index('id="advCorsProxy"')], "div")
 
 
-def sources(html):
-    """Spatial's switch between files and what other apps play (owner's plan, 2026-12-31)."""
-    seg = """
-          <div id="spatialSourceSeg" class="lg-trough lg-segmented inline-flex items-center gap-1 p-1" role="group" aria-label="What Spatial plays">
-            <div class="lg-seg-thumb" data-tint="purple"></div>
-            <button id="spatialFilesBtn" type="button" class="lg-seg-btn px-2.5 py-1 text-xs font-semibold text-white" title="Play E-AC-3 JOC files">Files</button>
-            <button id="spatialSystemBtn" type="button" class="lg-seg-btn px-2.5 py-1 text-xs font-medium text-slate-300 hover:text-white" title="What other apps play, up to 7.1.4, through BlackHole 16ch">System</button>
-          </div>"""
-    at = html.index("</span>", html.index('id="spatialStatusLine"')) + len("</span>")
-    end = html.index("</div>", at) + len("</div>")
-    return html[:end] + seg + html[end:]
+def levels(html):
+    """One set of meters only (owner, 2026-12-31): the Surround tab's. Spatial's Details has no Levels."""
+    return without(html, html[html.rindex('<div class="lg-subcard', 0, html.index('<div class="spatial-levels"')):html.index('<div class="spatial-levels"')], "div")
+
+
+def names(html):
+    """The tab under the graph says what kind of EQ it is (owner, 2026-12-31)."""
+    for old, new in (('data-name="EQ"', 'data-name="Parametric EQ"'), ('<span class="rail-label">EQ</span></button>', '<span class="rail-label">Parametric EQ</span></button>'), ("<h2>EQ</h2>", "<h2>Parametric EQ</h2>")):
+        at = html.index(old, html.index('<aside id="bottomDrawer"'))
+        html = html[:at] + new + html[at + len(old):]
+    return html
 
 
 def meters(html):
@@ -81,8 +81,8 @@ def meters(html):
 
 
 def upmix(html):
-    """The web app's stereo upmix ("Virtual Surround") is not here (owner, 2026-12-31); it needs WebAssembly. Real surround is
-    on the Spatial page. What describes the page to search engines goes as well."""
+    """The web app's stereo upmix ("Virtual Surround") is not here (owner, 2026-12-31); it needs WebAssembly. Object-based
+    surround files play on the Spatial page. What describes the page to search engines goes as well."""
     html = without(html, '<div id="sumSurroundInfo"', "div")
     html = without(html, '<button id="upmix71LiveToggleBtn"', "button")
     html = without(html, '<button data-curve="surroundDf"', "button")
@@ -104,13 +104,11 @@ def ours(html):
 
 
 def surround(html):
-    """The surround page (owner, 2026-12-31): a strip for each speaker, room and head. One panel, for the Graph page and for
-    Spatial; `spatial/strips.rs`."""
+    """The surround page (owner, 2026-12-31): a strip for each speaker and the room, a tab under the graph; `spatial/strips.rs`."""
     part = lambda name: open(f"{ROOT}/tools/parts/{name}.html").read()
     before = lambda html, at, name: html[:html.rindex("\n", 0, at) + 1] + part(name) + html[html.rindex("\n", 0, at) + 1:]
     group = html.index('data-drawer="peq"')
     html = before(html, html.index("</div>", group), "surround-tab")
-    html = before(html, html.index('<button type="button" class="lg-btn px-2.5 py-1 text-[11px]" data-drawer="spatial-details"'), "surround-button")
     return before(html, html.index('<div data-drawer-panel="spatial-details"'), "surround")
 
 
@@ -153,7 +151,7 @@ def main():
     css += "\n".join(re.findall(r"<style[^>]*>(.*?)</style>", page, re.S))
     html = re.sub(r"<script\b.*?</script>|<style\b.*?</style>|<link\b[^>]*>|<!--.*?-->|<noscript\b.*?</noscript>", "", page, flags=re.S)
     os.makedirs(f"{OUT}/media", exist_ok=True); os.makedirs(f"{OUT}/fonts", exist_ok=True)
-    open(f"{OUT}/index.html", "w").write(ours(version(surround(effects(upmix(meters(sources(direct(players(icons(html)))))))))))
+    open(f"{OUT}/index.html", "w").write(ours(version(surround(names(effects(upmix(meters(levels(direct(players(icons(html))))))))))))
     open(f"{OUT}/style.css", "w").write(styles(css))
     for name in ("bg-dark.webp", "bg-light.webp"):
         shutil.copy(f"{WEB}/media/{name}", f"{OUT}/media/")

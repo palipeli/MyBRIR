@@ -170,7 +170,7 @@ html, body { overflow: hidden; }
 .fx-add { display: flex; gap: 10px; align-items: baseline; margin-top: 10px; font-size: 11px; color: var(--text-secondary); }
 #effectAddList { display: flex; flex-wrap: wrap; gap: 4px; }
 #effectAddList>button { padding: 4px 9px; font-size: 11px; font-weight: 600; }
-/* The surround page (owner, 2026-12-31): a strip for each speaker, the room and the head. */
+/* The surround page (owner, 2026-12-31): a strip for each speaker, and the room. */
 .rail-group [data-drawer="surround"]>.rail-icon { width: 20px; height: 20px; stroke-width: 2.2; }
 .sur-card .set-field>i { width: auto; }
 #surroundPanel:not([hidden]) { display: flex; flex-direction: column; gap: 10px; height: 100%; min-height: 230px; }
@@ -178,7 +178,7 @@ html, body { overflow: hidden; }
 .sur-top>span { white-space: nowrap; }
 #surroundStatus { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .sur-acts { display: flex; gap: 6px; margin-left: auto; flex-shrink: 0; }
-.sur-cols { flex: 1 1 0; min-height: 0; display: grid; grid-template-columns: 14px minmax(0, 1fr) 232px 232px; column-gap: 8px; }
+.sur-cols { flex: 1 1 0; min-height: 0; display: grid; grid-template-columns: 14px minmax(0, 1fr) 232px; column-gap: 8px; }
 .sur-units { display: flex; flex-direction: column; justify-content: flex-end; font-size: 10px; line-height: 24px; color: var(--text-secondary); }
 .sur-units>i { font-style: normal; height: 24px; margin-top: 4px; }
 .sur-card>.set-row>select { max-width: 64%; }
@@ -186,7 +186,9 @@ html, body { overflow: hidden; }
 .sur-title { display: flex; align-items: center; gap: 8px; }
 .sur-card>.set-row { min-height: 26px; flex-shrink: 0; }
 /* The meters are one picture below the strips, as high as the part that a strip leaves for them. */
-.sur-board { position: relative; min-width: 0; min-height: 200px; }
+.sur-board { position: relative; min-width: 0; min-height: 200px; overflow-x: auto; isolation: isolate; }
+/* A strip is never narrower than its speaker's direction: many of them are scrolled sideways. */
+.sur-lanes { position: relative; height: 100%; min-width: calc(var(--n, 12) * 49px); }
 #surroundMeters { position: absolute; left: 0; right: 0; top: 36px; bottom: 90px; width: 100%; height: calc(100% - 126px); }
 #surroundStrips { position: relative; display: grid; grid-template-columns: repeat(var(--n, 12), minmax(0, 1fr)); height: 100%; }
 .sur-ch { display: grid; grid-template-rows: 18px 14px minmax(0, 1fr) 24px 24px 24px; gap: 4px; justify-items: center; min-width: 0; padding: 0 3px; border-right: 1px solid var(--line); }
@@ -204,17 +206,17 @@ html, body { overflow: hidden; }
 .sur-ch>input { width: 100%; min-width: 0; padding: 2px 3px 2px 5px; font-size: 11px; }
 /* By the window's width: containers are not asked for theirs here. */
 @media (max-width: 1559px) {
-  .sur-cols { grid-template-columns: 14px minmax(0, 1fr) minmax(0, 1fr); row-gap: 8px; flex: none; }
-  .sur-board { grid-column: 2 / -1; height: 250px; }
-  .sur-cols>.sur-card { grid-column: 1 / 3; }
-  .sur-cols>.sur-card:last-child { grid-column: 3; }
+  .sur-cols { grid-template-columns: 14px minmax(0, 1fr); row-gap: 8px; flex: none; }
+  .sur-board { height: 250px; }
+  .sur-cols>.sur-card { grid-column: 1 / -1; }
   .sur-units { padding-bottom: 2px; }
   #surroundPanel:not([hidden]) { height: auto; }
 }
+/* Spatial's Details has two cards here, without the web app's levels. */
+.spatial-details { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 /* The web app asks its container (700px): that is the window without rail and side drawer, or all of it. */
 @media (max-width: 740px), (min-width: 1024px) and (max-width: 1196px) {
   .spatial-details { grid-template-columns: minmax(0, 1fr); height: auto; }
-  .spatial-levels { flex: none; height: 230px; }
 }
 /* In narrow windows the rail is a row: settings and logo in it, too. */
 @media (max-width: 1023px) {
