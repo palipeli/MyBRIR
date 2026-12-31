@@ -34,6 +34,8 @@ brought nothing (then revert it). **This section wins over all older text below*
 - The flat effects template is the default of a first start; "Michelle's RED tuning" stays in the preset library. Saved setups are not touched.
 - "Heads" downloads ASH's ready-made set (71 MB); SOFA listeners by dataset (SADIE, ARI, ...), with licence and credits shown.
 - No feature and no appearance is given up for speed. If a target cannot be met without that, the figure is reported as missed.
+- **30 MB is a suggestion, not a limit** (owner, 2027-01-01): as low as it goes without any loss of quality. Stop where the next MB would cost
+  quality, stability or a lot of complexity, and write down what was left and why.
 
 The look may now leave the web app's: `tests/mac-page-logic.py` still guards curves, presets and values, no longer places and sizes.
 
@@ -41,7 +43,7 @@ The look may now leave the web app's: `tests/mac-page-logic.py` still guards cur
 
 | | Target | 0.2.1a |
 |---|---|---|
-| Memory, live, everything opened once | below 30 MB | 82 simulated, 98-116 real (owner's run after 1 h: 116 + 2.7 guard) |
+| Memory, live, everything opened once | as low as possible, 30 MB as a guide | 82 simulated, 98-116 real (owner's run after 1 h: 116 + 2.7 guard) |
 | Memory while a BRIR is generated, at most | 40 MB | 72 before, peak not measured |
 | Memory, Spatial track with visualizer | below 40 MB | 139-150 |
 | CPU hidden / in the background | below 0.4% | 0.9% |
