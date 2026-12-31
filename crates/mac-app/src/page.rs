@@ -63,6 +63,25 @@ fn smaller(bytes: &[u8]) -> Option<Vec<u8>> {
     })
 }
 
+/// `pixels`: red, green, blue, alpha.
+pub fn write_png(path: &str, w: usize, h: usize, pixels: &[u8]) {
+    use objc2::AnyThread;
+    use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep};
+    use objc2_core_graphics::*;
+    let mut own = pixels.to_vec();
+    // SAFETY: the memory is as large as said, and outlives the context.
+    let image = unsafe {
+        let space = CGColorSpace::with_name(Some(kCGColorSpaceSRGB));
+        CGBitmapContextCreate(own.as_mut_ptr().cast(), w, h, 8, 4 * w, space.as_deref(), CGImageAlphaInfo::PremultipliedLast.0).and_then(|c| CGBitmapContextCreateImage(Some(&c)))
+    };
+    let Some(image) = image else { return };
+    let rep = NSBitmapImageRep::initWithCGImage(NSBitmapImageRep::alloc(), &image);
+    // SAFETY: no properties are given.
+    if let Some(png) = unsafe { rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &objc2_foundation::NSDictionary::new()) } {
+        let _ = std::fs::write(path, png.to_vec());
+    }
+}
+
 fn unescaped(s: &str) -> Vec<u8> {
     let (b, mut out, mut i) = (s.as_bytes(), Vec::new(), 0);
     while i < b.len() {

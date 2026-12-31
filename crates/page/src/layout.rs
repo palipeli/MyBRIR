@@ -71,10 +71,6 @@ fn restore_drawers(saved: Saved, narrow: bool) -> Drawers {
     drawers[0][0].get_or_insert_with(|| "files".into());
     drawers[0][1].get_or_insert_with(|| "peq".into());
     drawers[3][0].get_or_insert_with(|| "playlist".into());
-    // The web app's upmix, which was here once and had its panel in this place.
-    if drawers[0][1].as_deref() == Some("surround") {
-        drawers[0][1] = Some("peq".into());
-    }
     if drawers[2][1].as_deref() == Some("results") {
         drawers[2][1] = None;
     }
@@ -631,11 +627,11 @@ mod tests {
         );
 
         // A saved tab replaces its defaults, but drawers that stay open are never
-        // restored closed; Results is not restored, and the upmix's panel is gone.
+        // restored closed; Results is not restored.
         let saved = [Some([None, id("surround")]), Some([None, None]), Some([None, id("results")]), Some([None, None])];
         let restored = restore_drawers(saved.clone(), false);
         assert_eq!(open_id(&restored, "analyze", "side"), id("files"));
-        assert_eq!(open_id(&restored, "analyze", "bottom"), id("peq"));
+        assert_eq!(open_id(&restored, "analyze", "bottom"), id("surround"));
         assert_eq!(open_id(&restored, "mushra", "bottom"), None);
         assert_eq!(open_id(&restored, "spatial", "side"), id("playlist"));
         assert_eq!(open_id(&restored, "spatial", "bottom"), None);

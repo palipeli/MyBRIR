@@ -1,0 +1,525 @@
+//! The settings page: how the app looks, what the sound engine does after the effects, licence and contributing.
+//! Two entries of localStorage: `mybrirLook` and `mybrirOutput`.
+
+use std::cell::RefCell;
+
+use mac_core::sound::{Limit, Output};
+use serde::{Deserialize, Serialize};
+
+use super::{engine, files, persist};
+use crate::{args, graph_render::{self, Colours}, js::*};
+
+const LOOK: &str = "mybrirLook";
+const OUTPUT: &str = "mybrirOutput";
+const ACCENT: &str = "#ff45fc";
+/// The page's own colour, light and dark.
+const PLAIN: [&str; 2] = ["#f6f5f4", "#121212"];
+const THEMES: [(&str, &str); 2] = [("light", "Light"), ("dark", "Dark")];
+
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Look {
+    /// "system", "light" or "dark".
+    theme: String,
+    accent: String,
+    /// Opacity of the panels, percent.
+    glass: f64,
+    /// Light and dark: "own", "file" or "none"; the picture's strength in percent; the colour below it.
+    picture: [String; 2],
+    strength: [f64; 2],
+    colour: [String; 2],
+    /// A colourway's name, or "own" for `lines`: left, right, target, net EQ.
+    graph: String,
+    lines: [String; 4],
+}
+
+impl Default for Look {
+    fn default() -> Look {
+        Look {
+            theme: "system".into(),
+            accent: ACCENT.into(),
+            glass: 82.0,
+            picture: ["own".into(), "own".into()],
+            strength: [100.0; 2],
+            colour: PLAIN.map(Into::into),
+            graph: "classic".into(),
+            lines: ["#22d3ee", "#fb923c", "#34d399", "#c084fc"].map(Into::into),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct Saved {
+    headroom: f64,
+    mono: bool,
+    swap: bool,
+    invert: [bool; 2],
+    delay: [f64; 2],
+    threshold: f64,
+    ratio: f64,
+    attack: f64,
+    release: f64,
+    make_up: bool,
+}
+
+impl Default for Saved {
+    fn default() -> Saved {
+        let (o, l) = (Output::default(), Limit::default());
+        Saved { headroom: o.headroom_db, mono: o.mono, swap: o.swap, invert: o.invert, delay: o.delay_ms, threshold: l.threshold_db, ratio: l.ratio, attack: l.attack_ms, release: l.release_ms, make_up: l.make_up }
+    }
+}
+
+thread_local! {
+    static NOW: RefCell<Look> = RefCell::default();
+    static SOUND: RefCell<Saved> = RefCell::default();
+    /// The user's pictures, light and dark.
+    static FILES: RefCell<[Option<J>; 2]> = const { RefCell::new([None, None]) };
+}
+
+/// `#rrggbb`, in small letters; `None`: it is none.
+pub fn hex(s: &str) -> Option<String> {
+    let s = s.trim().trim_start_matches('#').to_lowercase();
+    let full = if s.len() == 3 { s.chars().flat_map(|c| [c, c]).collect() } else { s };
+    (full.len() == 6 && full.chars().all(|c| c.is_ascii_hexdigit())).then(|| format!("#{full}"))
+}
+
+/// Red, green and blue of a colour that `hex` has seen.
+pub fn rgb(s: &str) -> [u8; 3] {
+    let n = u32::from_str_radix(s.trim_start_matches('#'), 16).unwrap_or(0);
+    [(n >> 16) as u8, (n >> 8) as u8, n as u8]
+}
+
+/// Between two colours.
+fn mix(a: &str, b: &str, share: f64) -> String {
+    let (a, b) = (rgb(a), rgb(b));
+    let [r, g, b] = std::array::from_fn(|i| (a[i] as f64 + (b[i] as f64 - a[i] as f64) * share).round() as u8);
+    format!("#{r:02x}{g:02x}{b:02x}")
+}
+
+/// Left, right, target and net EQ, and the ground from top to bottom: for the light theme and the dark one.
+fn colourway(name: &str) -> Option<[([&'static str; 4], [&'static str; 3]); 2]> {
+    Some(match name {
+        "ocean" => [(["#0369a1", "#7c3aed", "#0f766e", "#be185d"], ["#ffffff", "#f2f9fb", "#e4f1f5"]), (["#38bdf8", "#a78bfa", "#2dd4bf", "#f472b6"], ["#06202b", "#04141d", "#020b11"])],
+        "ember" => [(["#b45309", "#b91c1c", "#4d7c0f", "#7e22ce"], ["#ffffff", "#fdf8f3", "#f8ede2"]), (["#fbbf24", "#f87171", "#a3e635", "#d8b4fe"], ["#241208", "#170a05", "#0d0502"])],
+        "forest" => [(["#15803d", "#a16207", "#0e7490", "#6d28d9"], ["#ffffff", "#f5faf6", "#e8f3eb"]), (["#86efac", "#fde047", "#67e8f9", "#c4b5fd"], ["#0a1f14", "#06140d", "#030b07"])],
+        "mono" => [(["#111827", "#6b7280", "#9ca3af", "#374151"], ["#ffffff", "#fafafa", "#f0f0f0"]), (["#ffffff", "#9ca3af", "#6b7280", "#d1d5db"], ["#161616", "#0d0d0d", "#060606"])],
+        // Okabe and Ito's colours, which stay apart with every kind of colour vision.
+        "safe" => [(["#0072b2", "#d55e00", "#00795a", "#aa4499"], ["#ffffff", "#f8fafc", "#eef2f6"]), (["#56b4e9", "#e69f00", "#f0e442", "#cc79a7"], ["#0a1224", "#050916", "#03060f"])],
+        _ => return None,
+    })
+}
+
+fn dark() -> bool {
+    win().call("matchMedia", args!["(prefers-color-scheme: dark)"]).bool("matches")
+}
+
+/// All of it to the page and the window.
+fn apply(look: &Look, pictures: bool) {
+    let root = doc().get("documentElement").get("style");
+    let var = |name: &str, value: String| {
+        root.call("setProperty", args![name, value]);
+    };
+    let is_dark = dark();
+    var("--accent-pink", look.accent.clone());
+    var("--accent-pink-hover", mix(&look.accent, "#000000", 0.14));
+    let glass = look.glass / 100.0;
+    // As the styles have it, if nothing was chosen.
+    let plain = Look::default();
+    let var = |name: &str, value: String, own: bool| if own { var(name, value) } else {
+        root.call("removeProperty", args![name]);
+    };
+    var("--surface-bg", if is_dark { format!("rgba(22, 22, 22, {glass})") } else { format!("rgba(242, 240, 239, {glass})") }, look.glass != plain.glass);
+    let i = is_dark as usize;
+    var("--bg-dark", look.colour[i].clone(), look.colour[i] != plain.colour[i]);
+    // The graph, in both themes at once: the switch between them comes from outside.
+    let own = |lines: [&str; 4], ground: Option<[&str; 3]>| Colours { lines: lines.map(Into::into), ground: ground.map(|g| g.map(Into::into)) };
+    let of = |dark: usize| match look.graph.as_str() {
+        "own" => Some(own(std::array::from_fn(|i| look.lines[i].as_str()), None)),
+        name => colourway(name).map(|w| own(w[dark].0, Some(w[dark].1))),
+    };
+    let ways = [of(0), of(1)];
+    // The legend has the lines' colours.
+    for (i, curve) in ["leftFinal", "rightFinal", "speakerTarget", "netEqCurve"].into_iter().enumerate() {
+        let mark = doc().find(&format!("[data-curve=\"{curve}\"] > span")).get("style");
+        let colour = ways[is_dark as usize].as_ref().map_or(String::new(), |c| c.lines[i].clone());
+        mark.set(if curve == "speakerTarget" { "borderColor" } else { "backgroundColor" }, colour.as_str());
+        if curve != "speakerTarget" {
+            mark.set("boxShadow", if colour.is_empty() { "" } else { "none" });
+        }
+    }
+    graph_render::set_colours(ways);
+    win().call("renderCanvas", &[]);
+    if pictures {
+        win().call("setNativeTheme", args![look.theme.as_str()]);
+        for (i, (theme, _)) in THEMES.into_iter().enumerate() {
+            let file = FILES.with_borrow(|f| f[i].clone());
+            let kind: J = match (look.picture[i].as_str(), file) {
+                ("own", _) => "own".into(),
+                ("file", Some(f)) => f,
+                _ => "none".into(),
+            };
+            let [r, g, b] = rgb(&look.colour[i]).map(|x| x as f64 / 255.0);
+            win().call("setBackdrop", args![theme, kind, look.strength[i] / 100.0, r, g, b]);
+        }
+    }
+}
+
+/// The system's theme or the chosen one is another now (`theme.rs`).
+pub fn themed() {
+    NOW.with_borrow(|l| apply(l, false));
+}
+
+fn store(key: &str, value: &impl Serialize) {
+    if let Ok(text) = serde_json::to_string(value) {
+        win().get("localStorage").call("setItem", args![key, text]);
+    }
+}
+
+fn read<T: for<'a> Deserialize<'a> + Default>(key: &str) -> T {
+    let text = win().get("localStorage").call("getItem", args![key]).text();
+    serde_json::from_str(&text).unwrap_or_default()
+}
+
+fn edit(change: impl FnOnce(&mut Look)) {
+    let look = NOW.with_borrow_mut(|l| {
+        change(l);
+        l.clone()
+    });
+    store(LOOK, &look);
+    apply(&look, true);
+    show_look();
+}
+
+fn pressed(kind: &str, value: &str) {
+    for b in doc().all(&format!("#settingsPanel [data-set=\"{kind}\"]")) {
+        let on = b.at("dataset.value").text() == value;
+        b.call("setAttribute", args!["aria-pressed", if on { "true" } else { "false" }]);
+        b.class("text-white", on);
+        if on && b.at("className").text().contains("lg-seg-btn") {
+            let holder = b.get("parentElement").str("id");
+            super::controls::segmented_thumb(&holder, &b, "purple");
+        }
+    }
+}
+
+fn colour_field(name: &str, colour: &str) {
+    let field = id(name);
+    if doc().get("activeElement").str("id") != name {
+        field.set("value", colour);
+    }
+    id(&format!("{name}Dot")).get("style").set("backgroundColor", colour);
+}
+
+fn percent(name: &str, value: f64) {
+    id(name).set("value", value);
+    text_of(&format!("{name}Val"), &format!("{value:.0} %"));
+}
+
+fn show_look() {
+    let look = NOW.with_borrow(Clone::clone);
+    pressed("theme", &look.theme);
+    pressed("accent", &look.accent);
+    pressed("graph", &look.graph);
+    colour_field("settingsAccent", &look.accent);
+    percent("settingsGlass", look.glass);
+    id("settingsGraphOwn").class("hidden", look.graph != "own");
+    for (name, colour) in ["Left", "Right", "Target", "Net"].iter().zip(&look.lines) {
+        colour_field(&format!("settingsGraph{name}"), colour);
+    }
+    for (mark, colour) in doc().all("#settingsGraph .mine").into_iter().zip(&look.lines) {
+        mark.get("style").set("backgroundColor", colour.as_str());
+    }
+    for (i, (theme, name)) in THEMES.into_iter().enumerate() {
+        pressed(&format!("picture-{theme}"), &look.picture[i]);
+        percent(&format!("settings{name}Strength"), look.strength[i]);
+        colour_field(&format!("settings{name}Colour"), &look.colour[i]);
+        let preview = id(&format!("settings{name}Preview")).get("style");
+        preview.set("backgroundColor", look.colour[i].as_str());
+        preview.set("color", if i == 0 { "#2e3436" } else { "#ffffff" });
+    }
+}
+
+// ---- the sound engine ----
+
+/// What follows the effects.
+pub fn output() -> Output {
+    let s = SOUND.with_borrow(|s| *s);
+    Output {
+        headroom_db: s.headroom, mono: s.mono, swap: s.swap, invert: s.invert, delay_ms: s.delay,
+        limit: Limit { threshold_db: s.threshold, ratio: s.ratio, attack_ms: s.attack, release_ms: s.release, make_up: s.make_up },
+    }
+}
+
+/// The number fields: their limits are those of the markup.
+fn numbers(s: &mut Saved) -> [(&'static str, &mut f64); 7] {
+    let [left, right] = &mut s.delay;
+    [
+        ("settingsCeiling", &mut s.threshold), ("settingsRatio", &mut s.ratio), ("settingsAttack", &mut s.attack), ("settingsRelease", &mut s.release),
+        ("settingsHeadroom", &mut s.headroom), ("settingsDelayL", left), ("settingsDelayR", right),
+    ]
+}
+
+fn checks(s: &mut Saved) -> [(&'static str, &mut bool); 5] {
+    let [left, right] = &mut s.invert;
+    [("settingsMono", &mut s.mono), ("settingsSwap", &mut s.swap), ("settingsInvertL", left), ("settingsInvertR", right), ("settingsMakeUp", &mut s.make_up)]
+}
+
+fn read_sound() {
+    let mut s = SOUND.with_borrow(|s| *s);
+    for (name, value) in numbers(&mut s) {
+        let el = id(name);
+        let v = parse_float(&el.str("value"));
+        if v.is_finite() {
+            *value = v.clamp(parse_float(&el.str("min")), parse_float(&el.str("max")));
+        }
+    }
+    for (name, value) in checks(&mut s) {
+        *value = checked(name);
+    }
+    keep_sound(s);
+}
+
+fn keep_sound(s: Saved) {
+    SOUND.set(s);
+    store(OUTPUT, &s);
+    engine::schedule();
+    show_sound();
+}
+
+/// The same choice as in another place of the page.
+const MIRRORS: [(&str, &str); 3] = [("settingsIrLatency", "liveIrLatencySelect"), ("settingsBlock", "liveLatencyHintSelect"), ("settingsWindow", "brirTimeWindow")];
+
+fn show_sound() {
+    let mut s = SOUND.with_borrow(|s| *s);
+    for (name, value) in numbers(&mut s) {
+        if doc().get("activeElement").str("id") != name {
+            id(name).set("value", num_text(*value));
+        }
+    }
+    for (name, value) in checks(&mut s) {
+        id(name).set("checked", *value);
+    }
+    id("settingsLimiter").set("checked", engine().bool("limiterEnabled"));
+    for (ours, theirs) in MIRRORS {
+        let (ours, theirs) = (id(ours), id(theirs));
+        if ours.get("options").len() != theirs.get("options").len() {
+            ours.set("textContent", "");
+            for o in theirs.get("options").iter() {
+                if let Ok(copy) = win().get("Option").construct(args![o.str("textContent").trim(), o.str("value")]) {
+                    ours.call("appendChild", args![copy]);
+                }
+            }
+        }
+        ours.set("value", theirs.get("value"));
+    }
+    text_of("settingsEngine", &format!("Now: {} · {}", id("liveLatencyReadout").str("textContent").trim(), id("audioCtxRateBadge").str("textContent").trim()));
+}
+
+fn page(which: &str) {
+    for (name, el) in [("look", "settingsLook"), ("sound", "settingsSound"), ("about", "settingsAbout")] {
+        id(el).set("hidden", name != which);
+    }
+    pressed("page", which);
+}
+
+/// Over the page, which stays as it is behind it.
+fn open(on: bool) {
+    let layer = id("settingsSection");
+    if layer.get("classList").call("contains", args!["hidden"]).truthy() != on {
+        return;
+    }
+    layer.class("hidden", !on);
+    id("settingsBtn").call("setAttribute", args!["aria-expanded", if on { "true" } else { "false" }]);
+    if on {
+        shown();
+    } else {
+        // A number that is still being written counts.
+        doc().get("activeElement").call("blur", &[]);
+    }
+}
+
+/// Its marks have a size now, and choices made elsewhere are to be seen.
+fn shown() {
+    // After its first layout.
+    after(60, || {
+        show_look();
+        show_sound();
+        let open = [("look", "settingsLook"), ("sound", "settingsSound"), ("about", "settingsAbout")].into_iter().find(|(_, el)| !id(el).bool("hidden"));
+        page(open.map_or("look", |o| o.0));
+    });
+}
+
+fn chosen(kind: &str, value: &str) {
+    match kind {
+        "page" => {
+            page(value);
+            show_look();
+            show_sound();
+        }
+        "theme" => edit(|l| l.theme = value.into()),
+        "accent" => edit(|l| l.accent = value.into()),
+        "graph" => edit(|l| {
+            // Your own begin with what was there.
+            if let ("own", Some(w)) = (value, colourway(&l.graph)) {
+                l.lines = w[dark() as usize].0.map(Into::into);
+            }
+            l.graph = value.into();
+        }),
+        "picture-light" | "picture-dark" => {
+            let i = (kind == "picture-dark") as usize;
+            if value == "file" && FILES.with_borrow(|f| f[i].is_none()) {
+                id(&format!("settings{}File", THEMES[i].1)).call("click", &[]);
+                return;
+            }
+            edit(|l| l.picture[i] = value.into());
+        }
+        _ => {}
+    }
+}
+
+fn key_of(i: usize) -> String {
+    format!("background:{}", THEMES[i].0)
+}
+
+fn use_picture(i: usize, file: J) {
+    FILES.with_borrow_mut(|f| f[i] = Some(file.clone()));
+    win().call("persistIdbPut", args!["files", key_of(i), file]);
+    edit(|l| l.picture[i] = "file".into());
+}
+
+/// Before the first picture of the page: nothing is to change its colour after it.
+pub fn begin() {
+    NOW.set(read(LOOK));
+    SOUND.set(read(OUTPUT));
+    let look = NOW.with_borrow(Clone::clone);
+    apply(&look, look != Look::default());
+    if look.picture.iter().any(|p| p == "file") {
+        spawn(async move {
+            for i in 0..2 {
+                let file = win().ask("persistIdbGet", args!["files", key_of(i)]).await.unwrap_or(NULL);
+                FILES.with_borrow_mut(|f| f[i] = file.truthy().then_some(file));
+            }
+            NOW.with_borrow(|l| apply(l, true));
+        });
+    }
+}
+
+pub fn init() {
+    let section = id("settingsSection");
+    id("settingsBtn").on("click", |_| open(true));
+    id("settingsClose").on("click", |_| open(false));
+    doc().on("keydown", |e| if e.str("key") == "Escape" {
+        open(false);
+    });
+    section.on("click", |e| {
+        // Beside the panel.
+        if e.at("target.id").text() == "settingsSection" {
+            return open(false);
+        }
+        let b = e.get("target").call("closest", args!["[data-set]"]);
+        if b.truthy() {
+            chosen(&b.at("dataset.set").text(), &b.at("dataset.value").text());
+        }
+    });
+    for (name, set) in [
+        ("settingsAccent", (|l, c| l.accent = c) as fn(&mut Look, String)),
+        ("settingsGraphLeft", |l, c| l.lines[0] = c),
+        ("settingsGraphRight", |l, c| l.lines[1] = c),
+        ("settingsGraphTarget", |l, c| l.lines[2] = c),
+        ("settingsGraphNet", |l, c| l.lines[3] = c),
+        ("settingsLightColour", |l, c| l.colour[0] = c),
+        ("settingsDarkColour", |l, c| l.colour[1] = c),
+    ] {
+        id(name).on("change", move |_| match hex(&value_of(name)) {
+            Some(c) => {
+                edit(|l| set(l, c));
+                show_look();
+            }
+            None => {
+                toast("A colour is written as #rrggbb, for example #38bdf8.", "warn");
+                show_look();
+            }
+        });
+    }
+    for (name, set) in [
+        ("settingsGlass", (|l, v| l.glass = v) as fn(&mut Look, f64)),
+        ("settingsLightStrength", |l, v| l.strength[0] = v),
+        ("settingsDarkStrength", |l, v| l.strength[1] = v),
+    ] {
+        id(name).on("input", move |_| {
+            let v = parse_float(&value_of(name));
+            if v.is_finite() {
+                edit(|l| set(l, v));
+            }
+        });
+    }
+    for (i, (_, name)) in THEMES.into_iter().enumerate() {
+        files::file_input(&format!("settings{name}File"), move |files| use_picture(i, files.idx(0)));
+    }
+    id("settingsLookReset").on("click", |_| edit(|l| *l = Look::default()));
+    // ---- sound
+    id("settingsSound").on("change", |e| {
+        let name = e.at("target.id").text();
+        if name == "settingsLimiter" {
+            id("audioLimiterBtn").call("click", &[]);
+            return show_sound();
+        }
+        if let Some((ours, theirs)) = MIRRORS.into_iter().find(|m| m.0 == name) {
+            let el = id(theirs);
+            el.set("value", value_of(ours));
+            persist::announce(&el);
+            return show_sound();
+        }
+        read_sound();
+    });
+    id("settingsSoundReset").on("click", |_| keep_sound(Saved::default()));
+    // ---- about
+    id("settingsLicence").on("click", |_| {
+        let (button, text) = (id("settingsLicence"), id("settingsLicenceText"));
+        let open = button.call("getAttribute", args!["aria-expanded"]).text() != "true";
+        button.call("setAttribute", args!["aria-expanded", if open { "true" } else { "false" }]);
+        button.set("textContent", if open { "Hide the licence" } else { "Read the licence" });
+        text.class("hidden", !open);
+        if open && text.str("textContent").is_empty() {
+            spawn(async move {
+                let answer = win().ask("fetch", args!["LICENSE"]).await;
+                let body = match answer {
+                    Ok(r) if r.bool("ok") => r.ask("text", &[]).await.map(|t| t.text()).unwrap_or_default(),
+                    _ => "The licence's text is not in this copy of the app. It is at https://www.gnu.org/licenses/agpl-3.0.html".into(),
+                };
+                text.set("textContent", body);
+            });
+        }
+    });
+    id("settingsOthers").on("click", |_| {
+        win().call("openLink", args!["own:THIRD-PARTY-LICENSES.txt"]);
+    });
+    text_of("settingsVersion", &doc().find(".rail-logo").at("dataset.name").text());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn colours_are_read_as_people_write_them() {
+        assert_eq!(hex(" #38BDF8 ").as_deref(), Some("#38bdf8"));
+        assert_eq!(hex("fa0").as_deref(), Some("#ffaa00"));
+        assert!(hex("#12345").is_none() && hex("blue").is_none() && hex("").is_none());
+        assert_eq!((rgb("#38bdf8"), mix("#000000", "#ffffff", 0.5).as_str()), ([0x38, 0xbd, 0xf8], "#808080"));
+        for name in ["ocean", "ember", "forest", "mono", "safe"] {
+            let ways = colourway(name).unwrap();
+            assert!(ways.iter().flat_map(|w| w.0.iter().chain(&w.1)).all(|c| hex(c).as_deref() == Some(c)), "{name}");
+        }
+        assert!(colourway("classic").is_none());
+    }
+
+    #[test]
+    fn what_was_saved_before_a_field_existed_still_counts() {
+        let look: Look = serde_json::from_str(r##"{"accent":"#38bdf8"}"##).unwrap();
+        assert_eq!(look, Look { accent: "#38bdf8".into(), ..Look::default() });
+        let s: Saved = serde_json::from_str(r#"{"mono":true}"#).unwrap();
+        assert_eq!(s, Saved { mono: true, ..Saved::default() });
+    }
+}

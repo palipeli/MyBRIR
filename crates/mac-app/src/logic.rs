@@ -121,6 +121,43 @@ fn ask(text: &str, field: Option<&str>) -> Option<String> {
     (alert.runModal() == NSAlertFirstButtonReturn).then(|| input.map(|t| t.stringValue().to_string()).unwrap_or_default())
 }
 
+/// A page in the browser, or a file of the app's own in the program for its kind.
+fn open(what: &str) {
+    if CAUGHT.with_borrow(Option::is_some) {
+        return println!("opened: {what}");
+    }
+    let url = match what.strip_prefix("own:") {
+        Some(name) => crate::places::file(name).map(|p| NSURL::fileURLWithPath(&NSString::from_str(&p.to_string_lossy()))),
+        None if what.starts_with("https://") => NSURL::URLWithString(&NSString::from_str(what)),
+        None => None,
+    };
+    if !url.is_some_and(|u| NSWorkspace::sharedWorkspace().openURL(&u)) {
+        ask(&format!("This could not be opened: {what}"), None);
+    }
+}
+
+/// The window follows, and tells the page (`fit`).
+fn set_theme(theme: &str) {
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    // SAFETY: constants of the framework.
+    let name = match theme {
+        "light" => Some(unsafe { NSAppearanceNameAqua }),
+        "dark" => Some(unsafe { NSAppearanceNameDarkAqua }),
+        _ => None,
+    };
+    NSApplication::sharedApplication(mtm).setAppearance(name.and_then(NSAppearance::appearanceNamed).as_deref());
+}
+
+fn set_backdrop(view: &PageView, b: dom::Backdrop) {
+    use crate::window::{Backdrop, Picture};
+    let picture = match &b.picture {
+        dom::Picture::None => Picture::None,
+        dom::Picture::File(f) => f.host_ref::<files::File>().map_or(Picture::None, |f| Picture::Bytes(f.bytes().to_vec())),
+        dom::Picture::Own => crate::places::own().map_or(Picture::None, |(ui, _)| Picture::File(ui.join(if b.dark { "media/bg-dark.webp" } else { "media/bg-light.webp" }).to_string_lossy().into_owned())),
+    };
+    view.state().set_backdrop(b.dark, Backdrop { picture, strength: b.strength, colour: b.colour });
+}
+
 /// Says something in a dialog.
 pub fn tell(text: &str) {
     eprintln!("{text}");
@@ -234,6 +271,25 @@ impl Page {
             }));
             w.set("alert", method(move |_, a| Ok(dom::ask(text(a, 0), None))));
             w.set("prompt", method(move |_, a| Ok(dom::ask(text(a, 0), Some(text(a, 1))))));
+            w.set("openLink", method(move |_, a| {
+                dom::wish(Wish::Open(text(a, 0)));
+                Ok(JsValue::Undefined)
+            }));
+            w.set("setNativeTheme", method(move |_, a| {
+                dom::wish(Wish::Theme(text(a, 0)));
+                Ok(JsValue::Undefined)
+            }));
+            // Theme, "own", "none" or a file, strength, red, green, blue.
+            w.set("setBackdrop", method(move |_, a| {
+                let n = |i: usize| a.get(i).map_or(0.0, JsValue::number);
+                let picture = match a.get(1) {
+                    Some(f) if f.host_ref::<files::File>().is_some() => dom::Picture::File(f.clone()),
+                    Some(k) if k.text() == "own" => dom::Picture::Own,
+                    _ => dom::Picture::None,
+                };
+                dom::wish(Wish::Backdrop(dom::Backdrop { dark: text(a, 0) == "dark", picture, strength: n(2), colour: [n(3), n(4), n(5)] }));
+                Ok(JsValue::Undefined)
+            }));
             let board = JsValue::new(webish::value::Kind::Plain);
             board.set("writeText", method(move |_, a| {
                 put_text(&text(a, 0));
@@ -377,6 +433,9 @@ impl Logic for Page {
                 match w {
                     Wish::Files(field) => open_files(view, field),
                     Wish::Save(name, file) => save(&name, &file),
+                    Wish::Open(what) => open(&what),
+                    Wish::Theme(theme) => set_theme(&theme),
+                    Wish::Backdrop(b) => set_backdrop(view, b),
                     Wish::Ask(text, field, answer) => {
                         promise::settle(&answer, Ok(ask(&text, field.as_deref()).map_or(JsValue::Null, Into::into)));
                         view.run();

@@ -78,7 +78,56 @@ fn node_colour(filter: &str, q: f64, is_light: bool) -> String {
     format!("hsl({hue}, {sat}%, {light:.0}%)")
 }
 
+/// Lines and ground of a colourway: left, right, target, net EQ; the ground from top to bottom.
+pub struct Colours {
+    pub lines: [String; 4],
+    pub ground: Option<[String; 3]>,
+}
+
+thread_local! {
+    /// The chosen ones, for the light theme and the dark one.
+    static CHOSEN: std::cell::RefCell<[Option<Palette>; 2]> = const { std::cell::RefCell::new([None, None]) };
+    /// Every colour that was ever chosen, once: the palette holds them for good.
+    static WORDS: std::cell::RefCell<std::collections::HashSet<&'static str>> = std::cell::RefCell::default();
+}
+
+fn word(s: String) -> &'static str {
+    WORDS.with_borrow_mut(|w| match w.get(s.as_str()) {
+        Some(known) => *known,
+        None => {
+            let new: &'static str = Box::leak(s.into_boxed_str());
+            w.insert(new);
+            new
+        }
+    })
+}
+
+/// `None`: the page's own colours.
+pub fn set_colours(ways: [Option<Colours>; 2]) {
+    let [light, dark] = ways;
+    let made = |c: Option<Colours>, is_light: bool| c.map(|c| {
+        let with = |i: usize, alpha: f64| {
+            let [r, g, b] = crate::app::settings::rgb(&c.lines[i]);
+            word(format!("rgba({r}, {g}, {b}, {alpha})"))
+        };
+        let mut p = own_palette(is_light);
+        (p.final_l, p.final_l_glow, p.dot_l) = (with(0, 1.0), with(0, 0.18), with(0, 1.0));
+        (p.final_r, p.final_r_glow, p.dot_r) = (with(1, 1.0), with(1, 0.18), with(1, 1.0));
+        (p.target, p.bounds_fill, p.bounds_stroke) = (with(2, 0.9), with(2, 0.18), with(2, 0.45));
+        (p.net_l, p.net_r) = (with(3, 0.95), with(3, 0.65));
+        if let Some(g) = c.ground {
+            p.bg = g.map(word);
+        }
+        p
+    });
+    CHOSEN.set([made(light, true), made(dark, false)]);
+}
+
 fn palette(is_light: bool) -> Palette {
+    CHOSEN.with_borrow(|c| c[!is_light as usize].clone()).unwrap_or_else(|| own_palette(is_light))
+}
+
+fn own_palette(is_light: bool) -> Palette {
     if is_light {
         Palette {
             bg: ["#ffffff", "#f8fafc", "#eef2f6"],

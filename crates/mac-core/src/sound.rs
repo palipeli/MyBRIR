@@ -24,6 +24,81 @@ pub struct Settings {
     pub gain_db: f64,
     pub muted: bool,
     pub limiter: bool,
+    pub output: Output,
+}
+
+/// What comes after the effects and the gain, also with the effects off.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Output {
+    /// Decibels taken off before the limiter.
+    pub headroom_db: f64,
+    pub mono: bool,
+    pub swap: bool,
+    /// Left and right turned over.
+    pub invert: [bool; 2],
+    /// Milliseconds that left and right come later.
+    pub delay_ms: [f64; 2],
+    pub limit: Limit,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Limit {
+    pub threshold_db: f64,
+    pub ratio: f64,
+    pub attack_ms: f64,
+    pub release_ms: f64,
+    /// Gives back what it takes from a full signal, by six tenths of the decibels, as browsers do.
+    pub make_up: bool,
+}
+
+impl Limit {
+    fn made_up_db(&self) -> f64 {
+        -0.6 * self.threshold_db * (1.0 - 1.0 / self.ratio)
+    }
+}
+
+/// The web app's (`limiter` in ui-core `src/app/briq.rs`).
+impl Default for Limit {
+    fn default() -> Limit {
+        Limit { threshold_db: -0.5, ratio: 20.0, attack_ms: 1.0, release_ms: 60.0, make_up: true }
+    }
+}
+
+impl Default for Output {
+    fn default() -> Output {
+        Output { headroom_db: 0.0, mono: false, swap: false, invert: [false; 2], delay_ms: [0.0; 2], limit: Limit::default() }
+    }
+}
+
+impl Output {
+    /// Each part only if it does something: a chain that is empty costs nothing.
+    fn stages(&self, limiter: bool) -> Vec<Value> {
+        let mut out = Vec::new();
+        let mut add = |id: &str, kind: &str, channel: &str, parameters: Value| out.push(json!({ "id": id, "type": kind, "channel": channel, "parameters": parameters }));
+        if self.headroom_db != 0.0 {
+            add("out-headroom", "Volume", "all", json!({ "volume": -self.headroom_db.abs() }));
+        }
+        // Sides added up, or their difference turned over, which is the sides exchanged.
+        if self.mono || self.swap {
+            add("out-sides", "StereoBlend", "all", json!({ "stereo": if self.mono { 0 } else { -100 } }));
+        }
+        for (side, (on, ms)) in ["left", "right"].into_iter().zip(self.invert.into_iter().zip(self.delay_ms)) {
+            if on {
+                add(&format!("out-polarity-{side}"), "PolarityInversion", side, json!({}));
+            }
+            if ms > 0.0 {
+                add(&format!("out-delay-{side}"), "TimeAlignment", side, json!({ "delay": ms }));
+            }
+        }
+        if limiter {
+            let l = &self.limit;
+            add("limiter", "Limiter", "all", json!({ "threshold": l.threshold_db, "ratio": l.ratio, "attack": l.attack_ms / 1e3, "release": l.release_ms / 1e3 }));
+            if !l.make_up {
+                add("out-level", "Volume", "all", json!({ "volume": -l.made_up_db() }));
+            }
+        }
+        out
+    }
 }
 
 impl Settings {
@@ -45,6 +120,7 @@ impl Default for Settings {
             gain_db: 0.0,
             muted: false,
             limiter: true,
+            output: Output::default(),
         }
     }
 }
@@ -107,14 +183,13 @@ impl Program {
         Program::new(chain.stages, impulse, rate, block).map(Some)
     }
 
-    /// The limiter, after effects and gain. `None`: it is off.
+    /// What follows effects and gain, with the limiter at the end. `None`: nothing does.
     pub fn output(s: &Settings, rate: f64, block: usize) -> Result<Option<Program>, String> {
-        if !s.limiter {
+        let stages = s.output.stages(s.limiter);
+        if stages.is_empty() {
             return Ok(None);
         }
-        // The web app's (`limiter` in ui-core `src/app/briq.rs`).
-        let stage = json!({ "id": "limiter", "type": "Limiter", "channel": "all", "parameters": { "threshold": -0.5, "ratio": 20, "attack": 0.001, "release": 0.06 } });
-        Program::new(vec![stage], None, rate, block).map(Some)
+        Program::new(stages, None, rate, block).map(Some)
     }
 
     pub fn engine(&self) -> Result<Box<Engine>, String> {

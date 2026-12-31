@@ -26,6 +26,112 @@
   <div id="toastContainer" class="fixed bottom-20 right-5 z-50 flex flex-col gap-2.5 pointer-events-none"></div>
 
   
+  <div id="settingsSection" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4">
+    <div id="settingsPanel" class="lg-panel lg-modal-card" role="dialog" aria-modal="true" aria-label="Settings">
+      <div class="bar">
+        <h2 class="ws-title">Settings</h2>
+        <div id="settingsPages" class="lg-trough lg-segmented inline-flex items-center gap-1 p-1"><div class="lg-seg-thumb" data-tint="purple"></div><button type="button" class="lg-seg-btn px-3 py-1 text-xs font-medium text-slate-300 hover:text-white" data-set="page" data-value="look" aria-pressed="false">Appearance</button><button type="button" class="lg-seg-btn px-3 py-1 text-xs font-medium text-slate-300 hover:text-white" data-set="page" data-value="sound" aria-pressed="false">Sound engine</button><button type="button" class="lg-seg-btn px-3 py-1 text-xs font-medium text-slate-300 hover:text-white" data-set="page" data-value="about" aria-pressed="false">Licence and contributing</button></div>
+        <button id="settingsClose" type="button" class="lg-btn px-3 py-1.5 text-xs font-semibold" title="Close (Esc)">Close</button>
+      </div>
+      <div class="set-body">
+      <div id="settingsLook" class="set-grid">
+        <div class="lg-subcard p-4 space-y-3">
+          <h3 class="flex items-center gap-2 text-sm font-semibold text-white"><span class="fold-dot bg-pink-400"></span>Theme and colours</h3>
+          <div class="set-row"><span>Theme</span><div id="settingsTheme" class="lg-trough lg-segmented inline-flex items-center gap-1 p-1"><div class="lg-seg-thumb" data-tint="purple"></div><button type="button" class="lg-seg-btn px-3 py-1 text-xs font-medium text-slate-300 hover:text-white" data-set="theme" data-value="system" aria-pressed="false">System</button><button type="button" class="lg-seg-btn px-3 py-1 text-xs font-medium text-slate-300 hover:text-white" data-set="theme" data-value="light" aria-pressed="false">Light</button><button type="button" class="lg-seg-btn px-3 py-1 text-xs font-medium text-slate-300 hover:text-white" data-set="theme" data-value="dark" aria-pressed="false">Dark</button></div></div>
+          <div class="set-row"><span>Accent</span><span class="flex flex-wrap items-center gap-1.5"><button type="button" class="swatch" data-set="accent" data-value="#ff45fc" title="MyBRIR pink" aria-pressed="false"><span style="background:#ff45fc"></span></button><button type="button" class="swatch" data-set="accent" data-value="#a78bfa" title="Violet" aria-pressed="false"><span style="background:#a78bfa"></span></button><button type="button" class="swatch" data-set="accent" data-value="#38bdf8" title="Sky" aria-pressed="false"><span style="background:#38bdf8"></span></button><button type="button" class="swatch" data-set="accent" data-value="#2dd4bf" title="Teal" aria-pressed="false"><span style="background:#2dd4bf"></span></button><button type="button" class="swatch" data-set="accent" data-value="#34d399" title="Green" aria-pressed="false"><span style="background:#34d399"></span></button><button type="button" class="swatch" data-set="accent" data-value="#fbbf24" title="Amber" aria-pressed="false"><span style="background:#fbbf24"></span></button><button type="button" class="swatch" data-set="accent" data-value="#fb7185" title="Rose" aria-pressed="false"><span style="background:#fb7185"></span></button><button type="button" class="swatch" data-set="accent" data-value="#94a3b8" title="Graphite" aria-pressed="false"><span style="background:#94a3b8"></span></button></span></div>
+          <label class="set-row"><span class="flex items-center gap-2"><b id="settingsAccentDot" class="set-dot"></b>Your own accent</span><input id="settingsAccent" type="text" maxlength="7" spellcheck="false" class="lg-input w-24 px-2 py-1 text-xs font-mono" placeholder="#rrggbb" /></label>
+          <div class="set-range"><div class="flex justify-between text-[11px] text-slate-300 mb-1"><span>Panel opacity</span><span id="settingsGlassVal" class="font-mono tabular-nums"></span></div><input id="settingsGlass" aria-label="Panel opacity" type="range" min="20" max="100" step="1" value="82" class="lg-range w-full" /></div>
+        </div>
+        <div class="lg-subcard p-4 space-y-3">
+          <h3 class="flex items-center gap-2 text-sm font-semibold text-white"><span class="fold-dot bg-sky-400"></span>Graph colours</h3>
+          <div id="settingsGraph" class="flex flex-wrap gap-1.5"><button type="button" class="set-way lg-btn" data-set="graph" data-value="classic" aria-pressed="false"><span class="set-lines"><i style="background:#38bdf8"></i><i style="background:#fb923c"></i><i style="background:#34d399"></i></span>MyBRIR</button><button type="button" class="set-way lg-btn" data-set="graph" data-value="ocean" aria-pressed="false"><span class="set-lines"><i style="background:#38bdf8"></i><i style="background:#a78bfa"></i><i style="background:#2dd4bf"></i></span>Ocean</button><button type="button" class="set-way lg-btn" data-set="graph" data-value="ember" aria-pressed="false"><span class="set-lines"><i style="background:#fbbf24"></i><i style="background:#f87171"></i><i style="background:#a3e635"></i></span>Ember</button><button type="button" class="set-way lg-btn" data-set="graph" data-value="forest" aria-pressed="false"><span class="set-lines"><i style="background:#86efac"></i><i style="background:#fde047"></i><i style="background:#67e8f9"></i></span>Forest</button><button type="button" class="set-way lg-btn" data-set="graph" data-value="mono" aria-pressed="false"><span class="set-lines"><i style="background:#ffffff"></i><i style="background:#9ca3af"></i><i style="background:#6b7280"></i></span>Mono</button><button type="button" class="set-way lg-btn" data-set="graph" data-value="safe" aria-pressed="false"><span class="set-lines"><i style="background:#56b4e9"></i><i style="background:#e69f00"></i><i style="background:#f0e442"></i></span>Colour-blind safe</button><button type="button" class="set-way lg-btn" data-set="graph" data-value="own" aria-pressed="false"><span class="set-lines"><i class="mine"></i><i class="mine"></i><i class="mine"></i></span>Your own</button></div>
+          <div id="settingsGraphOwn" class="hidden space-y-2">
+            <label class="set-row"><span class="flex items-center gap-2"><b id="settingsGraphLeftDot" class="set-dot"></b>Left</span><input id="settingsGraphLeft" type="text" maxlength="7" spellcheck="false" class="lg-input w-24 px-2 py-1 text-xs font-mono" placeholder="#rrggbb" /></label>
+            <label class="set-row"><span class="flex items-center gap-2"><b id="settingsGraphRightDot" class="set-dot"></b>Right</span><input id="settingsGraphRight" type="text" maxlength="7" spellcheck="false" class="lg-input w-24 px-2 py-1 text-xs font-mono" placeholder="#rrggbb" /></label>
+            <label class="set-row"><span class="flex items-center gap-2"><b id="settingsGraphTargetDot" class="set-dot"></b>Target</span><input id="settingsGraphTarget" type="text" maxlength="7" spellcheck="false" class="lg-input w-24 px-2 py-1 text-xs font-mono" placeholder="#rrggbb" /></label>
+            <label class="set-row"><span class="flex items-center gap-2"><b id="settingsGraphNetDot" class="set-dot"></b>Net EQ</span><input id="settingsGraphNet" type="text" maxlength="7" spellcheck="false" class="lg-input w-24 px-2 py-1 text-xs font-mono" placeholder="#rrggbb" /></label>
+          </div>
+          <p class="text-[11px] text-slate-400">The nodes keep their colours: they show the kind of filter.</p>
+        </div>
+        <div class="lg-subcard p-4 space-y-3" data-wide>
+          <h3 class="flex items-center gap-2 text-sm font-semibold text-white"><span class="fold-dot bg-amber-400"></span>Background</h3>
+          <div class="set-themes">
+          <div class="set-theme">
+            <div id="settingsDarkPreview" class="set-preview" data-theme-of="dark"><span>Dark</span></div>
+            <div id="settingsDarkPicture" class="lg-trough lg-segmented inline-flex items-center gap-1 p-1"><div class="lg-seg-thumb" data-tint="purple"></div><button type="button" class="lg-seg-btn px-3 py-1 text-xs font-medium text-slate-300 hover:text-white" data-set="picture-dark" data-value="own" aria-pressed="false">MyBRIR</button><button type="button" class="lg-seg-btn px-3 py-1 text-xs font-medium text-slate-300 hover:text-white" data-set="picture-dark" data-value="file" aria-pressed="false">Your picture</button><button type="button" class="lg-seg-btn px-3 py-1 text-xs font-medium text-slate-300 hover:text-white" data-set="picture-dark" data-value="none" aria-pressed="false">Plain</button></div>
+            <label class="lg-btn px-2.5 py-1.5 text-xs font-semibold cursor-pointer"><input id="settingsDarkFile" type="file" accept="image/*,.png,.jpg,.jpeg,.webp,.heic,.tif,.tiff" class="hidden" />Choose picture…</label>
+            <div class="set-range"><div class="flex justify-between text-[11px] text-slate-300 mb-1"><span>Picture strength</span><span id="settingsDarkStrengthVal" class="font-mono tabular-nums"></span></div><input id="settingsDarkStrength" aria-label="Picture strength" type="range" min="0" max="100" step="1" value="100" class="lg-range w-full" /></div>
+            <label class="set-row"><span class="flex items-center gap-2"><b id="settingsDarkColourDot" class="set-dot"></b>Colour behind it</span><input id="settingsDarkColour" type="text" maxlength="7" spellcheck="false" class="lg-input w-24 px-2 py-1 text-xs font-mono" placeholder="#rrggbb" /></label>
+          </div>
+          <div class="set-theme">
+            <div id="settingsLightPreview" class="set-preview" data-theme-of="light"><span>Light</span></div>
+            <div id="settingsLightPicture" class="lg-trough lg-segmented inline-flex items-center gap-1 p-1"><div class="lg-seg-thumb" data-tint="purple"></div><button type="button" class="lg-seg-btn px-3 py-1 text-xs font-medium text-slate-300 hover:text-white" data-set="picture-light" data-value="own" aria-pressed="false">MyBRIR</button><button type="button" class="lg-seg-btn px-3 py-1 text-xs font-medium text-slate-300 hover:text-white" data-set="picture-light" data-value="file" aria-pressed="false">Your picture</button><button type="button" class="lg-seg-btn px-3 py-1 text-xs font-medium text-slate-300 hover:text-white" data-set="picture-light" data-value="none" aria-pressed="false">Plain</button></div>
+            <label class="lg-btn px-2.5 py-1.5 text-xs font-semibold cursor-pointer"><input id="settingsLightFile" type="file" accept="image/*,.png,.jpg,.jpeg,.webp,.heic,.tif,.tiff" class="hidden" />Choose picture…</label>
+            <div class="set-range"><div class="flex justify-between text-[11px] text-slate-300 mb-1"><span>Picture strength</span><span id="settingsLightStrengthVal" class="font-mono tabular-nums"></span></div><input id="settingsLightStrength" aria-label="Picture strength" type="range" min="0" max="100" step="1" value="100" class="lg-range w-full" /></div>
+            <label class="set-row"><span class="flex items-center gap-2"><b id="settingsLightColourDot" class="set-dot"></b>Colour behind it</span><input id="settingsLightColour" type="text" maxlength="7" spellcheck="false" class="lg-input w-24 px-2 py-1 text-xs font-mono" placeholder="#rrggbb" /></label>
+          </div>
+          </div>
+        </div>
+        <div class="set-end"><button id="settingsLookReset" type="button" class="lg-btn px-3 py-1.5 text-xs font-semibold">Reset appearance</button></div>
+      </div>
+      <div id="settingsSound" class="set-grid" hidden>
+        <div class="lg-subcard p-4 space-y-3">
+          <h3 class="flex items-center gap-2 text-sm font-semibold text-white"><span class="fold-dot bg-rose-400"></span>Limiter</h3>
+          <label class="set-row cursor-pointer"><span title="The same as the Limiter button">Limiter on</span><input id="settingsLimiter" type="checkbox" class="w-3.5 h-3.5 rounded accent-purple-400 cursor-pointer" /></label>
+          <label class="set-row"><span title="Where it begins to hold the level">Threshold</span><span class="set-field"><input id="settingsCeiling" type="number" min="-24" max="0" step="0.1" value="-0.5" class="lg-input w-20 px-2 py-1 text-xs font-mono text-right" title="Where it begins to hold the level" /><i>dB</i></span></label>
+          <label class="set-row"><span title="How firmly it holds it; 20 is a wall">Ratio</span><span class="set-field"><input id="settingsRatio" type="number" min="1" max="20" step="0.5" value="20" class="lg-input w-20 px-2 py-1 text-xs font-mono text-right" title="How firmly it holds it; 20 is a wall" /><i>: 1</i></span></label>
+          <label class="set-row"><span title="">Attack</span><span class="set-field"><input id="settingsAttack" type="number" min="0" max="100" step="0.1" value="1" class="lg-input w-20 px-2 py-1 text-xs font-mono text-right" title="" /><i>ms</i></span></label>
+          <label class="set-row"><span title="">Release</span><span class="set-field"><input id="settingsRelease" type="number" min="1" max="1000" step="1" value="60" class="lg-input w-20 px-2 py-1 text-xs font-mono text-right" title="" /><i>ms</i></span></label>
+          <label class="set-row cursor-pointer"><span title="As browsers do it: a lower threshold is then louder, not quieter">Make up the loudness it takes</span><input id="settingsMakeUp" type="checkbox" class="w-3.5 h-3.5 rounded accent-purple-400 cursor-pointer" /></label>
+          <p class="text-[11px] text-slate-400">It looks 6 ms ahead and adds that much delay while it is on.</p>
+        </div>
+        <div class="lg-subcard p-4 space-y-3">
+          <h3 class="flex items-center gap-2 text-sm font-semibold text-white"><span class="fold-dot bg-emerald-400"></span>Output</h3>
+          <label class="set-row"><span title="Taken off before the limiter">Headroom</span><span class="set-field"><input id="settingsHeadroom" type="number" min="0" max="24" step="0.5" value="0" class="lg-input w-20 px-2 py-1 text-xs font-mono text-right" title="Taken off before the limiter" /><i>dB</i></span></label>
+          <label class="set-row cursor-pointer"><span title="Both sides added up">Mono</span><input id="settingsMono" type="checkbox" class="w-3.5 h-3.5 rounded accent-purple-400 cursor-pointer" /></label>
+          <label class="set-row cursor-pointer"><span title="">Swap left and right</span><input id="settingsSwap" type="checkbox" class="w-3.5 h-3.5 rounded accent-purple-400 cursor-pointer" /></label>
+          <label class="set-row cursor-pointer"><span title="">Turn left over (polarity)</span><input id="settingsInvertL" type="checkbox" class="w-3.5 h-3.5 rounded accent-purple-400 cursor-pointer" /></label>
+          <label class="set-row cursor-pointer"><span title="">Turn right over (polarity)</span><input id="settingsInvertR" type="checkbox" class="w-3.5 h-3.5 rounded accent-purple-400 cursor-pointer" /></label>
+          <label class="set-row"><span title="A millisecond is 34 cm">Delay left</span><span class="set-field"><input id="settingsDelayL" type="number" min="0" max="50" step="0.01" value="0" class="lg-input w-20 px-2 py-1 text-xs font-mono text-right" title="A millisecond is 34 cm" /><i>ms</i></span></label>
+          <label class="set-row"><span title="A millisecond is 34 cm">Delay right</span><span class="set-field"><input id="settingsDelayR" type="number" min="0" max="50" step="0.01" value="0" class="lg-input w-20 px-2 py-1 text-xs font-mono text-right" title="A millisecond is 34 cm" /><i>ms</i></span></label>
+          <p class="text-[11px] text-slate-400">After the effects, and also while DSP is off.</p>
+        </div>
+        <div class="lg-subcard p-4 space-y-3">
+          <h3 class="flex items-center gap-2 text-sm font-semibold text-white"><span class="fold-dot bg-purple-400"></span>Room convolution and delay</h3>
+          <label class="set-row"><span title="Smaller blocks: less delay, more CPU">Convolution block</span><select id="settingsIrLatency" class="lg-input px-2 py-1 text-xs"></select></label>
+          <label class="set-row"><span title="How much sound is handed over at once">Playback buffer</span><select id="settingsBlock" class="lg-input px-2 py-1 text-xs"></select></label>
+          <label class="set-row"><span>Used part of the room</span><select id="settingsWindow" class="lg-input px-2 py-1 text-xs"></select></label>
+          <p id="settingsEngine" class="text-[11px] font-mono text-slate-400"></p>
+          <p class="text-[11px] text-slate-400">Wet and dry level, pre-delay, decay and the cut of the response belong to the IR Reverb effect: Effects menu on the Graph page.</p>
+        </div>
+        <div class="set-end"><button id="settingsSoundReset" type="button" class="lg-btn px-3 py-1.5 text-xs font-semibold">Reset sound engine</button></div>
+      </div>
+      <div id="settingsAbout" class="set-grid" hidden>
+        <div class="lg-subcard p-4 space-y-3">
+          <h3 class="flex items-center gap-2 text-sm font-semibold text-white"><span class="fold-dot bg-sky-400"></span>Licence</h3>
+          <p class="text-xs text-slate-200">MyBRIR is free software under the GNU Affero General Public License, version 3. You may use, study, share and change it. If you pass on a changed version, or let others use it over a network, you have to give them its source under the same licence. There is no warranty.</p>
+          <div class="flex flex-wrap gap-1.5">
+            <button id="settingsLicence" type="button" class="lg-btn px-3 py-1.5 text-xs font-semibold" aria-expanded="false">Read the licence</button>
+            <button id="settingsOthers" type="button" class="lg-btn px-3 py-1.5 text-xs font-semibold" title="Opens as a text file">Licences of included parts</button>
+          </div>
+          <pre id="settingsLicenceText" class="hidden"></pre>
+        </div>
+        <div class="lg-subcard p-4 space-y-3">
+          <h3 class="flex items-center gap-2 text-sm font-semibold text-white"><span class="fold-dot bg-purple-400"></span>Contributing</h3>
+          <p class="text-xs text-slate-200">Reports, ideas and code are welcome. A good report says what you did, what you expected and what happened, with your macOS version and your headphones or speakers.</p>
+          <ul class="set-list text-xs text-slate-200"><li>Code: Rust only, small commits, and the checks in <span class="font-mono">AGENTS.md</span> have to pass.</li><li>Sound: a change needs a measurement. The numeric limits are never relaxed.</li><li>What you contribute is under the same licence.</li></ul>
+          <div class="flex flex-wrap gap-1.5">
+            <a class="lg-btn px-3 py-1.5 text-xs font-semibold" href="https://github.com/palipeli/MyBRIR">Source code</a>
+            <a class="lg-btn px-3 py-1.5 text-xs font-semibold" href="https://github.com/palipeli/MyBRIR/issues">Report a problem</a>
+            <a class="lg-btn px-3 py-1.5 text-xs font-semibold" href="https://github.com/palipeli/MyBRIR/blob/main/CONTRIBUTING.md">How to contribute</a>
+          </div>
+          <p id="settingsVersion" class="text-[11px] font-mono text-slate-400"></p>
+        </div>
+      </div>
+      </div>
+    </div>
+  </div>
+
   <div id="pasteModal" class="hidden fixed inset-0 z-50 bg-slate-950/80 flex items-center justify-center p-4">
     <div class="lg-panel lg-modal-card max-w-2xl w-full p-6 space-y-4">
       <div class="flex items-center justify-between border-b border-white/10 pb-3.5">
@@ -67,6 +173,11 @@
   <div id="app" data-tab="analyze">
     <header id="rail">
       <div class="rail-top">
+        <button type="button" id="settingsBtn" class="rail-btn" aria-haspopup="dialog" aria-controls="settingsSection" data-name="Settings" data-desc="Appearance, sound engine, licence"
+          aria-description="Appearance, sound engine, licence"><svg class="rail-icon" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M12 15.2a3.2 3.2 0 1 0 0-6.4 3.2 3.2 0 0 0 0 6.4z" />
+            <path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.9 2.9l-.1-.1a1.7 1.7 0 0 0-2.8 1.2v.1a2 2 0 1 1-4 0V21a1.7 1.7 0 0 0-2.9-1.2l-.1.1a2 2 0 1 1-2.9-2.9l.1-.1A1.7 1.7 0 0 0 3 14H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.2-2.9l-.1-.1a2 2 0 1 1 2.9-2.9l.1.1A1.7 1.7 0 0 0 10 3V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 2.9 1.2l.1-.1a2 2 0 1 1 2.9 2.9l-.1.1A1.7 1.7 0 0 0 21 10h.1a2 2 0 1 1 0 4H21a1.7 1.7 0 0 0-1.6 1z" />
+          </svg><span class="rail-label">Settings</span></button>
         <div class="rail-logo" data-name="MyBRIR 0.1.0a" data-desc="For macOS"><img
             src="media/favicon.png" alt="MyBRIR" width="40" height="40"></div>
       </div>

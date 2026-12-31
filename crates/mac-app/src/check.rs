@@ -89,6 +89,166 @@ pub fn shot(view: &PageView, path: &str) {
     }
 }
 
+/// The settings page: each choice does what it says, in the page, behind it and in the sound.
+fn settings(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated, check: &dyn Fn(bool, String)) {
+    use NSEventType as E;
+    let press = |name: &str| {
+        page(view, || id(name).call("click", &[])).ok();
+        view.run();
+        wait(app, 0.3);
+    };
+    let choose = |kind: &str, value: &str| {
+        page(view, || webish::dom::document().call("querySelector", &[format!("#settingsPanel [data-set=\"{kind}\"][data-value=\"{value}\"]").into()]).unwrap_or_default().call("click", &[])).ok();
+        view.run();
+        wait(app, 0.3);
+    };
+    let set = |name: &str, value: &str, kind: &str| {
+        page(view, || {
+            id(name).set("value", value);
+            id(name).call("dispatchEvent", &[webish::dom::event(kind, true)])
+        }).ok();
+        view.run();
+        wait(app, 0.2);
+    };
+    let root = |k: &str| page(view, || webish::dom::document().get("documentElement").get("style").call("getPropertyValue", &[k.into()]).unwrap_or_default().text().trim().to_string());
+    let theme = || page(view, || webish::dom::document().get("documentElement").call("getAttribute", &["data-theme".into()]).unwrap_or_default().text());
+    let at = |x: f64, y: f64| pixels(view).map(|(w, h, p)| {
+        let i = 4 * ((y * h as f64) as usize * w + (x * w as f64) as usize);
+        [p[i], p[i + 1], p[i + 2]]
+    }).unwrap_or_default();
+    // A real click on the button, which stands above the logo.
+    let (x, y) = place(view, "settingsBtn", 0.5, 0.5);
+    for kind in [E::MouseMoved, E::LeftMouseDown, E::LeftMouseUp] {
+        real(view, kind, (x, y));
+    }
+    wait(app, 0.6);
+    let logo = page(view, || webish::dom::document().call("querySelector", &[".rail-logo".into()]).unwrap_or_default().call("getBoundingClientRect", &[]).unwrap_or_default().get("top").number());
+    let shown = |name: &str| page(view, || id(name).call("getBoundingClientRect", &[]).unwrap_or_default().get("height").number()) > 0.0;
+    check(shown("settingsPanel") && y < logo && logo - y < 60.0 && shown("frCanvas"), format!("its button is above the logo ({y:.0} above {logo:.0}) and opens the panel over the page"));
+    shot(view, &format!("{dir}/settings-look.png"));
+    choose("accent", "#38bdf8");
+    check(root("--accent-pink") == "#38bdf8", format!("another accent: {}", root("--accent-pink")));
+    set("settingsAccent", "nonsense", "change");
+    check(root("--accent-pink") == "#38bdf8", "what is no colour changes nothing".into());
+    choose("theme", "light");
+    wait(app, 0.6);
+    press("settingsClose");
+    let light = at(0.15, 0.9);
+    press("settingsBtn");
+    check(theme() == "light" && light[0] > 150, format!("the light theme: {} {light:?}", theme()));
+    shot(view, &format!("{dir}/settings-light.png"));
+    choose("theme", "dark");
+    wait(app, 0.6);
+    check(theme() == "dark", format!("the dark theme: {}", theme()));
+    choose("picture-dark", "none");
+    set("settingsDarkColour", "#204060", "change");
+    wait(app, 0.4);
+    press("settingsClose");
+    let plain = at(0.15, 0.9);
+    press("settingsBtn");
+    // Seen through the panels, of which a fifth lets it through.
+    check(plain[2] > plain[0] + 8, format!("a plain colour behind the page: {plain:?}"));
+    // A picture of one's own: red above, green below, larger than any screen.
+    let file = format!("{dir}/own.png");
+    let red = crate::screen::picture(3000, 2000, &Default::default(), |s| {
+        use anyrender::PaintScene;
+        for (c, y) in [(peniko::Color::from_rgb8(220, 20, 20), 0.0), (peniko::Color::from_rgb8(20, 200, 20), 1000.0)] {
+            s.fill(peniko::Fill::NonZero, kurbo::Affine::IDENTITY, c, None, &kurbo::Rect::new(0.0, y, 3000.0, y + 1000.0), anyrender::AntiAliasing::Enabled);
+        }
+    });
+    crate::page::write_png(&file, 3000, 2000, &red);
+    let bytes = std::fs::read(&file).unwrap_or_default();
+    page(view, || {
+        let field = id("settingsDarkFile");
+        let f = webish::files::file("own.png", "image/png", bytes);
+        let n = webish::dom::node_of(&field).unwrap();
+        webish::dom::give_files(n, vec![f]);
+    });
+    view.run();
+    wait(app, 1.0);
+    press("settingsClose");
+    let own = at(0.15, 0.9);
+    press("settingsBtn");
+    check(own[1] > own[0] + 20 && own[1] > own[2] + 20, format!("a picture of one's own behind the page: {own:?}"));
+    shot(view, &format!("{dir}/settings-picture.png"));
+    set("settingsDarkStrength", "0", "input");
+    wait(app, 0.3);
+    press("settingsClose");
+    let faint = at(0.15, 0.9);
+    press("settingsBtn");
+    check(faint[2] > faint[1], format!("without any strength its colour is seen: {faint:?}"));
+    choose("graph", "ocean");
+    // A click beside the panel closes it.
+    let beside = (6.0, page(view, || webish::dom::window().get("innerHeight").number()) * 0.5);
+    for kind in [E::MouseMoved, E::LeftMouseDown, E::LeftMouseUp] {
+        real(view, kind, beside);
+    }
+    wait(app, 0.4);
+    check(!shown("settingsPanel"), "a click beside it closes it".into());
+    page(view, || id("libFactoryBtn").call("click", &[])).ok();
+    view.run();
+    wait(app, 1.0);
+    shot(view, &format!("{dir}/ocean.png"));
+    press("settingsBtn");
+    press("settingsLookReset");
+    check(root("--accent-pink") == "#ff45fc" && theme() == if view.state().size.get().dark { "dark" } else { "light" }, "all of it back".into());
+    // ---- the sound: a sine of -12 dB on both sides, without effects.
+    choose("page", "sound");
+    let same = |a: &str, b: &str| page(view, || (id(a).get("value").text(), id(b).get("value").text(), webish::object::length(&id(a).get("options"))));
+    let block = same("settingsIrLatency", "liveIrLatencySelect");
+    check(block.0 == block.1 && block.2 == 6, format!("the convolution's block is the Live page's: {block:?}"));
+    shot(view, &format!("{dir}/settings-sound.png"));
+    page(view, || ::page::listen(true));
+    let level = |right: bool| page(view, || {
+        let mut x = [0f32; 1024];
+        ::page::levels(right, &mut x);
+        x.iter().fold(0f32, |m, x| m.max(x.abs()))
+    });
+    press("audioDspToggleBtn");
+    other.plays.store(true, Relaxed);
+    press("liveInputToggleBtn");
+    wait(app, 3.0);
+    let bare = level(false);
+    set("settingsHeadroom", "6", "change");
+    wait(app, 0.5);
+    let less = level(false);
+    check((20.0 * (less / bare).log10() + 6.0).abs() < 0.05, format!("6 dB of headroom: {:.2} dB", 20.0 * (less / bare).log10()));
+    set("settingsHeadroom", "0", "change");
+    page(view, || {
+        if !webish::dom::window().get("audioEngine").get("limiterEnabled").is_truthy() {
+            let _ = id("settingsLimiter").call("click", &[]);
+        }
+    });
+    view.run();
+    set("settingsCeiling", "-20", "change");
+    page(view, || {
+        id("settingsMakeUp").set("checked", false);
+        id("settingsMakeUp").call("dispatchEvent", &[webish::dom::event("change", true)])
+    }).ok();
+    view.run();
+    wait(app, 0.6);
+    let held = level(false);
+    check((20.0 * held.log10() + 20.0).abs() < 1.0, format!("the limiter holds it at -20 dB: {:.1} dB", 20.0 * held.log10()));
+    shot(view, &format!("{dir}/settings-sound-set.png"));
+    press("settingsSoundReset");
+    wait(app, 0.6);
+    // The limiter is still on, with the little it makes up by itself: 0.29 dB.
+    let again = 20.0 * (level(false) / bare).log10();
+    check((again - 0.285).abs() < 0.03, format!("the sound engine as it was, with its limiter: {again:.2} dB"));
+    press("liveInputToggleBtn");
+    other.plays.store(false, Relaxed);
+    page(view, || ::page::listen(false));
+    choose("page", "about");
+    press("settingsLicence");
+    wait(app, 0.5);
+    let licence = page(view, || id("settingsLicenceText").get("textContent").text());
+    check(licence.contains("GNU AFFERO GENERAL PUBLIC LICENSE") && licence.len() > 30000, format!("the licence can be read: {} characters", licence.len()));
+    shot(view, &format!("{dir}/settings-about.png"));
+    crate::logic::catch_saved();
+    press("settingsOthers");
+    crate::logic::stop_catching();
+}
+
 /// Tones of a third of a second on one channel after the other, as a CAF file: their level at the start, and the layout's tag.
 fn one_by_one(path: &str, channels: u32, tag: u32, level: f32) -> std::io::Result<()> {
     let mut b = b"caff\0\x01\0\0desc".to_vec();
@@ -562,6 +722,9 @@ pub fn run(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated) {
     }
     if std::env::var("MYBRIR_PART").as_deref() == Ok("drawn") {
         return drawn(app, view, dir, other, &check);
+    }
+    if std::env::var("MYBRIR_PART").as_deref() == Ok("settings") {
+        return settings(app, view, dir, other, &check);
     }
     // The target's own case and nothing before it: live sound, graph and meters shown.
     if std::env::var("MYBRIR_PART").as_deref() == Ok("live") {

@@ -548,7 +548,15 @@ sound, graph and meters shown. The window server is reported beside it.
    2. The surround page: control of room and head for 7.1.4, with a meter, mute and solo and the rest for each channel.
 3. **Release as 0.2.0**, with the blind test's track.
 
-State: nothing of it is built yet. Each step is committed when its checks pass.
+Each step is committed when its checks pass. State:
+
+- **Settings** (`crates/page/src/app/settings.rs`, markup in `tools/parts/settings.html`): a panel over the page (owner: "a new page on top of
+  main MyBRIR"), its button above the logo. Kept in localStorage: `mybrirLook`, `mybrirOutput`; the user's pictures in the `files` store.
+  Theme and pictures go to the window as wishes (`Wish::Theme`, `Wish::Backdrop`), links to the browser (`Wish::Open`).
+- `sound::Output`: headroom, mono, swap, polarity and delay of each side, limiter; after the effects and also with DSP off. The limiter makes up
+  loudness as browsers do, so a lower threshold is louder unless that is switched off.
+- **The core's delay was broken** (also in the web app): fixed in `crates/briq` here.
+- `MYBRIR_PART=settings`.
 
 ### Next steps, written 2026-12-31 for a new session
 

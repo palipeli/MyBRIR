@@ -92,6 +92,17 @@ def upmix(html):
     return re.sub(r'  <meta (?:name="(?:description|twitter:[^"]*)"|property="og:[^"]*")[^>]*>\n', "", html)
 
 
+def ours(html):
+    """What only the Mac app has: `tools/parts`."""
+    part = lambda name: open(f"{ROOT}/tools/parts/{name}.html").read()
+    at = html.index('<div class="rail-logo"')
+    at = html.rindex("\n", 0, at) + 1
+    html = html[:at] + part("settings-button") + html[at:]
+    # Over everything, like the page's own dialogs, which come first.
+    at = html.rindex("\n", 0, html.index('<div id="pasteModal"')) + 1
+    return html[:at] + part("settings") + html[at:]
+
+
 def version(html):
     """Our own, not the web app's."""
     ours = open(f"{ROOT}/VERSION").read().strip()
@@ -104,7 +115,7 @@ def main():
     css += "\n".join(re.findall(r"<style[^>]*>(.*?)</style>", page, re.S))
     html = re.sub(r"<script\b.*?</script>|<style\b.*?</style>|<link\b[^>]*>|<!--.*?-->|<noscript\b.*?</noscript>", "", page, flags=re.S)
     os.makedirs(f"{OUT}/media", exist_ok=True); os.makedirs(f"{OUT}/fonts", exist_ok=True)
-    open(f"{OUT}/index.html", "w").write(version(upmix(meters(sources(direct(players(icons(html))))))))
+    open(f"{OUT}/index.html", "w").write(ours(version(upmix(meters(sources(direct(players(icons(html)))))))))
     open(f"{OUT}/style.css", "w").write(styles(css))
     for name in ("bg-dark.webp", "bg-light.webp"):
         shutil.copy(f"{WEB}/media/{name}", f"{OUT}/media/")

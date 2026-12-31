@@ -10,7 +10,7 @@ use objc2::{define_class, msg_send, AnyThread, rc::Retained, runtime::{AnyObject
 use objc2_app_kit::*;
 use objc2_core_foundation::{CFRetained, CGPoint, CGRect, CGSize};
 use objc2_foundation::*;
-use objc2_quartz_core::CADisplayLink;
+use objc2_quartz_core::{CADisplayLink, CATransaction};
 
 use crate::{frame::Frame, live::Lives, metal::Painter, page::Size, screen::Resources, tiles::Tiles};
 
@@ -81,7 +81,9 @@ pub struct State {
     link: RefCell<Option<Retained<CADisplayLink>>>,
     /// The view behind the page, and its pictures for the light and the dark theme.
     behind: Retained<NSView>,
-    pictures: [String; 2],
+    backdrops: RefCell<[Backdrop; 2]>,
+    /// Shows the picture, below the page.
+    picture: Retained<objc2_quartz_core::CALayer>,
     /// Time spent on frames, for measurements.
     pub spent: Cell<(u32, f64)>,
     /// The tooltip shown now.
@@ -591,6 +593,10 @@ impl PageView {
             doc.mutate().set_attribute(root, crate::page::name("data-theme"), if dark { "dark" } else { "light" });
             s.logic.borrow_mut().resized(&mut doc);
         }
+        CATransaction::begin();
+        CATransaction::setDisableActions(true);
+        s.picture.setFrame(CGRect { origin: CGPoint { x: 0.0, y: 0.0 }, size: f });
+        CATransaction::commit();
         if s.shown.replace(Some(dark)) != Some(dark) {
             s.backdrop(dark);
         }
@@ -674,16 +680,68 @@ impl State {
         objc2::rc::autoreleasepool(|_| self.put_backdrop(&layer, dark));
     }
 
+    /// Another one for a theme.
+    pub fn set_backdrop(&self, dark: bool, b: Backdrop) {
+        self.backdrops.borrow_mut()[dark as usize] = b;
+        if self.shown.get() == Some(dark) {
+            self.backdrop(dark);
+        }
+    }
+
     fn put_backdrop(&self, layer: &objc2_quartz_core::CALayer, dark: bool) {
-        let picture = NSImage::initWithContentsOfFile(NSImage::alloc(), &NSString::from_str(&self.pictures[dark as usize]));
+        let b = &self.backdrops.borrow()[dark as usize];
+        let picture = match &b.picture {
+            Picture::File(path) => NSImage::initWithContentsOfFile(NSImage::alloc(), &NSString::from_str(path)),
+            Picture::Bytes(bytes) => NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(bytes)),
+            Picture::None => None,
+        };
         // SAFETY: no proposed area, context or hints are given; a layer takes an image as its contents.
         let image = picture.and_then(|p| unsafe { p.CGImageForProposedRect_context_hints(std::ptr::null_mut(), None, None) });
-        let plain = image.as_deref().and_then(grey);
-        let image = plain.as_deref().or(image.as_deref());
+        let small = image.as_deref().and_then(fitted);
+        let plain = small.as_deref().and_then(grey);
+        let image = plain.as_deref().or(small.as_deref());
+        let [r, g, bl] = b.colour;
+        CATransaction::begin();
+        CATransaction::setDisableActions(true);
+        layer.setBackgroundColor(Some(&objc2_core_graphics::CGColor::new_srgb(r, g, bl, 1.0)));
+        layer.setMasksToBounds(true);
+        let layer = &self.picture;
+        layer.setOpacity(b.strength as f32);
         unsafe { layer.setContents(image.map(|i| &*(i as *const objc2_core_graphics::CGImage as *const AnyObject))) };
         // SAFETY: a constant of the framework.
         layer.setContentsGravity(unsafe { objc2_quartz_core::kCAGravityResizeAspectFill });
         layer.setMasksToBounds(true);
+        CATransaction::commit();
+    }
+}
+
+/// What lies behind the page in one theme.
+pub struct Backdrop {
+    pub picture: Picture,
+    /// Of the picture over the colour.
+    pub strength: f64,
+    pub colour: [f64; 3],
+}
+
+pub enum Picture {
+    File(String),
+    Bytes(Vec<u8>),
+    None,
+}
+
+/// No more pixels than 1,920 a side: a photograph would take 50 MB and more. It lies behind everything, and softly.
+fn fitted(image: &objc2_core_graphics::CGImage) -> Option<CFRetained<objc2_core_graphics::CGImage>> {
+    use objc2_core_graphics::*;
+    let (w, h) = (CGImage::width(Some(image)) as f64, CGImage::height(Some(image)) as f64);
+    let k = (1920.0 / w.max(h)).min(1.0);
+    let (w, h) = ((w * k).round().max(1.0), (h * k).round().max(1.0));
+    // SAFETY: the context has memory of its own; the name is a constant of the framework.
+    unsafe {
+        let space = CGColorSpace::with_name(Some(kCGColorSpaceSRGB));
+        let c = CGBitmapContextCreate(std::ptr::null_mut(), w as usize, h as usize, 8, 0, space.as_deref(), CGImageAlphaInfo::NoneSkipLast.0)?;
+        CGContext::set_interpolation_quality(Some(&c), CGInterpolationQuality::High);
+        CGContext::draw_image(Some(&c), CGRect { origin: CGPoint { x: 0.0, y: 0.0 }, size: CGSize { width: w, height: h } }, Some(image));
+        CGBitmapContextCreateImage(Some(&c))
     }
 }
 
@@ -786,8 +844,17 @@ pub fn open(mtm: MainThreadMarker, doc: BaseDocument, logic: Box<dyn Logic>, tit
     window.setContentMinSize(CGSize { width: 480.0, height: 480.0 });
     let behind = NSView::initWithFrame(NSView::alloc(mtm), frame);
     behind.setWantsLayer(true);
+    let picture = objc2_quartz_core::CALayer::new();
+    // Below the page, which is a layer above it.
+    picture.setZPosition(-1.0);
+    if let Some(l) = behind.layer() {
+        l.addSublayer(&picture);
+    }
+    // The page's own colour of each theme (`--bg-dark`).
+    let [light, dark] = pictures.map(Picture::File);
+    let backdrops = RefCell::new([Backdrop { picture: light, strength: 1.0, colour: [0.965, 0.961, 0.957] }, Backdrop { picture: dark, strength: 1.0, colour: [0.071; 3] }]);
     let state = State {
-        behind: behind.clone(), pictures, shown: Cell::new(None),
+        behind: behind.clone(), picture: picture.clone(), backdrops, shown: Cell::new(None),
         doc: RefCell::new(doc), logic: RefCell::new(logic), frame: RefCell::default(), res: RefCell::default(), tiles: RefCell::default(), lives: RefCell::default(), painter: RefCell::default(),
         sized: Cell::new(Instant::now()), size: Cell::new(Size { width: 0.0, height: 0.0, scale: 2.0, dark: true }), buttons: Cell::new(MouseEventButtons::None), begun: Instant::now(), link: RefCell::default(), spent: Cell::default(), hint: RefCell::default(),
     };

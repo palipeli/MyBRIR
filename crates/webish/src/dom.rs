@@ -644,6 +644,33 @@ pub enum Wish {
     Save(String, JsValue),
     /// A question, a text to edit with it, and the promise for the answer: the text, or null when cancelled.
     Ask(String, Option<String>, JsValue),
+    /// A web address for the browser, or `own:NAME` for a file that comes with the app.
+    Open(String),
+    /// "light" or "dark"; anything else follows the system.
+    Theme(String),
+    Backdrop(Backdrop),
+}
+
+/// What lies behind the page in one theme.
+pub struct Backdrop {
+    pub dark: bool,
+    pub picture: Picture,
+    /// Of the picture over the colour, 0 to 1.
+    pub strength: f64,
+    /// Red, green and blue, 0 to 1.
+    pub colour: [f64; 3],
+}
+
+pub enum Picture {
+    /// The app's.
+    Own,
+    None,
+    File(JsValue),
+}
+
+/// For the window, once the page logic has finished its turn.
+pub fn wish(w: Wish) {
+    WISHES.with_borrow_mut(|l| l.push(w));
 }
 thread_local!(static WISHES: RefCell<Vec<Wish>> = const { RefCell::new(Vec::new()) });
 
@@ -661,6 +688,10 @@ pub fn wishes() -> Vec<Wish> {
 /// A click on a field for files, a label of one or a link to a download. True: that was all.
 pub fn asks_window(id: NodeId) -> bool {
     let find = |s: &str| with(|d| d.closest(id, s).ok().flatten()).flatten();
+    if let Some(href) = find("a[href]:not([download])").and_then(|l| attr(l, "href")).filter(|h| h.starts_with("https://")) {
+        wish(Wish::Open(href));
+        return true;
+    }
     if let Some(link) = find("a[download]") {
         let href = attr(link, "href").unwrap_or_default();
         if let Ok(file) = window().call(" blobs", &[href.into()]) {

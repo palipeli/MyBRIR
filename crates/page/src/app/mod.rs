@@ -27,6 +27,7 @@ pub mod quick;
 pub mod simd;
 pub(crate) mod sound;
 mod state;
+pub(crate) mod settings;
 pub mod toast;
 pub(crate) mod undo;
 
@@ -59,11 +60,13 @@ pub fn init() {
     ash_data::init();
     ash_synth::init();
     mushra::init();
+    settings::init();
     undo::init();
 }
 
 /// After the islands.
 pub fn begin() {
+    settings::begin();
     files::refresh_all();
     live::begin();
     spawn(undo::restore());

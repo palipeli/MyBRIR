@@ -162,6 +162,7 @@ pub fn settings() -> Heard {
         gain_db,
         muted,
         limiter: e.bool("limiterEnabled"),
+        output: super::settings::output(),
     };
     let volume = Settings { gain_db: e.f64_or("outputGainDb", 0.0), muted: e.bool("muted"), ..live.clone() };
     let spatial = Settings { brir: None, gain_db: volume.gain_db + crate::spatial::preamp_db(), ..volume.clone() };

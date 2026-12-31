@@ -27,6 +27,8 @@ ARRANGE = """css => { const s = document.createElement('style'); s.textContent =
   $('canvasWrapper').before(row); row.append($('canvasWrapper'), by); by.append(box); $('undoBtn').before(dsp);
   // Nor is there the upmix.
   for (const e of [$('sumSurroundInfo'), $('upmix71LiveToggleBtn'), ...document.querySelectorAll('[data-curve=surroundDf], [data-drawer=surround], [data-drawer-panel=surround]')]) e.remove();
+  // The settings' button above the logo.
+  const set = document.createElement('button'); set.id = 'settingsBtn'; set.className = 'rail-btn'; document.querySelector('.rail-logo').before(set);
   dispatchEvent(new Event('resize')); }"""
 
 
@@ -81,12 +83,14 @@ for k, v in a["computed"].items():
     check(d < 1e-6, f"curve {k}: within {d:.1e} dB")
 check(far(a["preset"], b["preset"]) == 0, "the preset is the same")
 # Two players only (owner, 2026-12-31): no switch, no second list of tracks, and the bar shows the player of its page.
+# The web page's upmix.
+UPMIX = lambda k: k.startswith(("upmix71", "sumSurround"))
 GONE = {"playerSourceSeg", "playerSourceTracksBtn", "playerSourceTracksDot", "playerSourceSpatialBtn", "playerSourceSpatialDot", "trackListInput", "trackList", "advCorsProxy"}
 BAR = {"audioPlayPauseBtn", "iconPlay", "iconPause", "audioRestartBtn", "audioLoopBtn", "audioFileInput", "audioTrackDot", "audioTrackName", "audioTrackSelect", "unloadAudioBtn",
        "audioCurrentTime", "audioScrubFill", "audioScrubber", "audioDuration", "audioMuteBtn", "iconVolOn", "iconVolMute", "audioOutputVolSlider", "audioOutputVolLabel",
        "playerMeters", "audioClipLed", "audioDspToggleBtn", "audioDspToggleDot", "audioDspToggleLabel", "audioLimiterBtn"}
 check(not GONE & set(b["shown"]), "the player switch, the list of tracks and the proxy are gone")
-missing = [k for k in a["shown"] if k not in b["shown"] and k not in GONE]; more = [k for k in b["shown"] if k not in a["shown"] and k not in {"spatialSourceSeg", "spatialFilesBtn", "spatialSystemBtn"}]
+missing = [k for k in a["shown"] if k not in b["shown"] and k not in GONE]; more = [k for k in b["shown"] if k not in a["shown"] and k not in {"spatialSourceSeg", "spatialFilesBtn", "spatialSystemBtn"} and not k.startswith("settings")]
 check(not missing, f"elements missing here: {len(missing)} {missing[:12]}"); check(not more, f"elements only here: {len(more)} {more[:12]}")
 both = [k for k in a["shown"] if k in b["shown"]]
 for i, what in ((0, "text or value"), (1, "classes"), (2, "disabled")):

@@ -3,7 +3,7 @@
 use std::{alloc::{GlobalAlloc, Layout, System}, cell::Cell, path::Path, sync::Arc};
 
 
-use mac_core::{chain, brir::{resample, Brir}, mixer::mixer, sound::{load_apo, load_preset, Settings}};
+use mac_core::{chain, brir::{resample, Brir}, mixer::mixer, sound::{load_apo, load_preset, Limit, Output, Settings}};
 use serde_json::{json, Value};
 
 thread_local!(static COUNTED: Cell<Option<usize>> = const { Cell::new(None) });
@@ -217,4 +217,39 @@ fn a_rendered_track_is_what_plays() {
     }
     let worst = a.iter().zip(&x).chain(b.iter().zip(&y)).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
     assert!(a.len() == l.len() && worst < 1e-5, "{worst}");
+}
+
+/// What follows the effects: sides, polarity, delays, headroom, also with the effects off.
+#[test]
+fn what_follows_the_effects() {
+    const N: usize = 4096;
+    let [l, r] = noise(N);
+    let through = |output: Output, limiter: bool| {
+        let s = Settings { limiter, on: false, output, ..Default::default() };
+        let (mut m, _desk) = mixer(&s, 48000.0, 512, None).unwrap();
+        let (mut a, mut b) = (l.clone(), r.clone());
+        for (a, b) in a.chunks_mut(512).zip(b.chunks_mut(512)) {
+            m.process(a, b);
+        }
+        [a, b]
+    };
+    let far = |x: &[f32], want: &dyn Fn(usize) -> f32| x.iter().enumerate().skip(2400).fold(0f32, |m, (i, x)| m.max((x - want(i)).abs()));
+    let plain = Output::default();
+    let [a, b] = through(plain, false);
+    assert!(a == l && b == r, "nothing chosen changes nothing");
+    let [a, b] = through(Output { swap: true, ..plain }, false);
+    assert!(far(&a, &|i| r[i]) < 1e-6 && far(&b, &|i| l[i]) < 1e-6, "swapped");
+    let [a, b] = through(Output { mono: true, swap: true, ..plain }, false);
+    assert!(far(&a, &|i| (l[i] + r[i]) / 2.0) < 1e-6 && a[2400..] == b[2400..], "mono");
+    let [a, b] = through(Output { invert: [false, true], headroom_db: 6.0, ..plain }, false);
+    let half = 10f32.powf(-0.3);
+    assert!(far(&a, &|i| half * l[i]) < 1e-6 && far(&b, &|i| -half * r[i]) < 1e-6, "headroom, and right turned over");
+    // 10 ms are 480 frames.
+    let [a, b] = through(Output { delay_ms: [10.0, 0.0], ..plain }, false);
+    assert!(far(&a, &|i| l[i - 480]) < 1e-6 && far(&b, &|i| r[i]) < 1e-6, "left later");
+    // A threshold far below holds the level only without what is made up for it.
+    let peak = |x: &[f32]| x[2400..].iter().fold(0f32, |m, x| m.max(x.abs()));
+    let limit = |make_up| Output { limit: Limit { threshold_db: -30.0, make_up, ..Limit::default() }, ..plain };
+    let (held, made_up) = (peak(&through(limit(false), true)[0]), peak(&through(limit(true), true)[0]));
+    assert!(held < 0.06 && (20.0 * (made_up / held).log10() - 17.1).abs() < 0.1, "{held} {made_up}");
 }

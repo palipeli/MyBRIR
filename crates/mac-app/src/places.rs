@@ -21,3 +21,10 @@ pub fn own() -> Result<(PathBuf, PathBuf), String> {
         None => Err("The app's own files are missing. Please install MyBRIR again.".into()),
     }
 }
+
+/// A file that comes with the app, by its name.
+pub fn file(name: &str) -> Option<PathBuf> {
+    let (_, others) = own().ok()?;
+    let path = others.join(name);
+    path.is_file().then_some(path)
+}

@@ -2474,12 +2474,13 @@ impl DelayOp {
             let ch = &mut audio[c * MAX_FRAMES..c * MAX_FRAMES + frames];
             for f in 0..frames {
                 let input = ch[f];
-                self.buffer[c * max + self.pos] = input;
+                let pos = (self.pos + f) % max;
+                self.buffer[c * max + pos] = input;
                 let d = self.delay.value(f);
                 let lower = d as usize;
                 let frac = d - lower as f64;
                 let read = |back: usize| -> f64 {
-                    let idx = if self.pos >= back { self.pos - back } else { self.pos + max - back };
+                    let idx = if pos >= back { pos - back } else { pos + max - back };
                     self.buffer[c * max + idx] as f64
                 };
                 let out = if frac == 0.0 {
