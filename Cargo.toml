@@ -66,6 +66,12 @@ ash-gen = { opt-level = 2 }
 rustfft = { opt-level = 2 }
 realfft = { opt-level = 2 }
 simd = { opt-level = 2 }
+spatial = { opt-level = 2 }
+openjoc-eac3 = { opt-level = 2 }
+openjoc-joc = { opt-level = 2 }
+openjoc-qmf = { opt-level = 2 }
+openjoc-render = { opt-level = 2 }
+openjoc-scene = { opt-level = 2 }
 
 # For trying things out: builds in seconds. Never for measurements or the shipped app.
 [profile.quick]

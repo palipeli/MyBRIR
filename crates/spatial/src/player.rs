@@ -154,6 +154,12 @@ impl<D: Decoder> Player<D> {
         }
     }
 
+    /// The rate given out from the next `seek` on.
+    pub fn set_output_rate(&mut self, rate: u32) {
+        self.output_rate = rate;
+        self.resampler = (self.rate != rate).then(|| Resampler::new(self.rate, rate));
+    }
+
     pub fn set_gains(&mut self, gains: &[f32]) {
         if gains.len() == self.channels {
             self.gains.copy_from_slice(gains);

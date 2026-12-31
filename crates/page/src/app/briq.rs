@@ -34,7 +34,7 @@ pub async fn render_offline(track: &J, preset: Option<J>, source: Option<Source>
     let channel = |i: u32| track.call("getChannelData", args![i]).f32s();
     let second = (track.f64("numberOfChannels") > 1.0) as u32;
     let (left, right) = (channel(0), channel(second));
-    let now = sound::settings().0;
+    let now = sound::settings().live;
     let settings = mac_core::sound::Settings { on: true, ..sound::variant(now, &preset.unwrap_or_else(|| state().get("preset")), source.as_ref()) };
     // Not on this thread: the window would stand still.
     let (tell, done) = futures_channel::oneshot::channel();

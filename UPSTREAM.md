@@ -17,3 +17,9 @@ git -C ../pubicBRIReq diff a898024..main -- native/briq | git apply --3way --dir
 
 Then run the checks in `AGENTS.md` and write the new commit here. For the look:
 `git -C ../pubicBRIReq log a898024..main -- index.html native/ui-core/src`.
+
+`crates/openjoc` is the E-AC-3 JOC decoder: OpenJOC (`github.com/chyinan/OpenJOC`, Apache-2.0) at commit
+`7047e3830ec5ba65055dbecccbec295c6dd850ad` with the web app's `native/openjoc/openjoc.patch`, only the crates that the
+speaker renderer needs, without their tests. `tests/joc/*.ec3` are its test streams. To take over a later patch, apply
+the difference to the same paths. In `crates/spatial`, `Player::set_output_rate` was added; its `web.rs` is not used here.
+In `crates/briq-surround`, `Fold` may move between threads.

@@ -135,7 +135,7 @@ fn fetched(assets: &[PathBuf], url: &str) -> JsValue {
     let b = body.clone();
     r.set("blob", method(move |_, _| Ok(promise::resolved(b.clone()))));
     r.set("json", method(move |_, _| {
-        let text = body.host_ref::<files::File>().map(|f| f.bytes.borrow().clone()).unwrap_or_default();
+        let text = body.host_ref::<files::File>().map(|f| f.bytes().to_vec()).unwrap_or_default();
         Ok(match serde_json::from_slice(&text) {
             Ok(v) => promise::resolved(crate::object::from_json(&v)),
             Err(e) => crate::js::Promise::reject(&error(&e.to_string())).into(),

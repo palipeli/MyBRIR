@@ -3,7 +3,7 @@
 //! sound of other apps.
 
 use std::{
-    sync::{atomic::{AtomicBool, AtomicU64, Ordering::{Acquire, Relaxed, Release}}, mpsc::{channel, RecvTimeoutError, Sender}, Arc},
+    sync::{atomic::{AtomicBool, AtomicU64, Ordering::{Acquire, Relaxed, Release}}, mpsc::{channel, RecvTimeoutError, Sender}, Arc, Mutex},
     time::Duration,
 };
 
@@ -17,6 +17,35 @@ const AHEAD: f64 = 0.5;
 /// Seconds from silence to full level and back, so that nothing clicks.
 const RAMP: f64 = 0.008;
 
+/// What a deck plays: stereo, at any rate, from any place.
+pub trait Track: Send {
+    fn seconds(&self) -> f64;
+    /// The rate of what `read` gives from now on.
+    fn set_rate(&mut self, rate: f64) -> Result<(), String>;
+    fn seek(&mut self, seconds: f64) -> Result<(), String>;
+    /// Frames, interleaved, into `to`; 0 at the end.
+    fn read(&mut self, to: &mut [f32]) -> Result<usize, String>;
+    /// Nothing waits for sound now: time to work ahead.
+    fn idle(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+impl Track for Decoder {
+    fn seconds(&self) -> f64 {
+        Decoder::seconds(self)
+    }
+    fn set_rate(&mut self, rate: f64) -> Result<(), String> {
+        Decoder::set_rate(self, rate).map_err(|e| e.to_string())
+    }
+    fn seek(&mut self, seconds: f64) -> Result<(), String> {
+        Decoder::seek(self, seconds).map_err(|e| e.to_string())
+    }
+    fn read(&mut self, to: &mut [f32]) -> Result<usize, String> {
+        Decoder::read(self, to).map_err(|e| e.to_string())
+    }
+}
+
 #[derive(Default)]
 struct Shared {
     playing: AtomicBool,
@@ -26,11 +55,20 @@ struct Shared {
     length: AtomicU64,
     ended: AtomicBool,
     again: AtomicBool,
+    /// How often there was nothing to play although it should.
+    late: AtomicU64,
+    /// Why the track stopped before its end.
+    error: Mutex<Option<String>>,
 }
 
 impl Shared {
     fn set_at(&self, seconds: f64) {
         self.at.store(seconds.to_bits(), Relaxed);
+    }
+
+    /// Not from the audio thread.
+    fn fail(&self, error: Option<String>) {
+        *self.error.lock().unwrap() = error;
     }
 }
 
@@ -43,7 +81,7 @@ struct Pipe {
 }
 
 enum Order {
-    Load(Option<Box<Decoder>>),
+    Load(Option<Box<dyn Track>>),
     Seek(f64),
     /// An output has been opened: its rate, and where its pipes go to.
     Open(f64, Producer<Pipe>),
@@ -83,7 +121,7 @@ impl Deck {
         let shared = Arc::<Shared>::default();
         let s = shared.clone();
         let made = std::thread::Builder::new().name("decoder".into()).spawn(move || {
-            let (mut decoder, mut to, mut rate, mut pipe) = (None::<Box<Decoder>>, None::<Producer<Pipe>>, 0.0, None::<(Producer<f32>, Arc<AtomicBool>)>);
+            let (mut decoder, mut to, mut rate, mut pipe) = (None::<Box<dyn Track>>, None::<Producer<Pipe>>, 0.0, None::<(Producer<f32>, Arc<AtomicBool>)>);
             let mut part = vec![0f32; 2 * 2048];
             loop {
                 // Full, at the end or paused: only an order changes that, or time while it plays.
@@ -114,7 +152,10 @@ impl Deck {
                 };
                 if let Some(start) = start {
                     pipe = None;
-                    let ready = decoder.as_mut().is_some_and(|d| rate > 0.0 && d.set_rate(rate).is_ok() && d.seek(start).is_ok());
+                    let ready = match decoder.as_mut().filter(|_| rate > 0.0) {
+                        Some(d) => d.set_rate(rate).and_then(|_| d.seek(start)).map_err(|e| s.fail(Some(e))).is_ok(),
+                        None => false,
+                    };
                     if let (true, Some(to)) = (ready, &mut to) {
                         let (samples, queue) = RingBuffer::new(2 * (rate * AHEAD) as usize);
                         let done = Arc::<AtomicBool>::default();
@@ -126,16 +167,25 @@ impl Deck {
                 }
                 let (Some(d), Some((samples, done))) = (&mut decoder, &mut pipe) else { continue };
                 while !done.load(Relaxed) && samples.slots() >= part.len() {
-                    let n = d.read(&mut part).unwrap_or(0);
+                    let n = d.read(&mut part).unwrap_or_else(|e| {
+                        s.fail(Some(e));
+                        0
+                    });
                     if n == 0 {
                         // From the beginning again, without a gap. An empty track has none.
-                        if s.again.load(Relaxed) && d.seconds() > 0.0 && d.seek(0.0).is_ok() {
+                        if s.again.load(Relaxed) && s.error.lock().unwrap().is_none() && d.seconds() > 0.0 && d.seek(0.0).is_ok() {
                             continue;
                         }
                         done.store(true, Release);
                     }
                     if let Ok(chunk) = samples.write_chunk_uninit(2 * n) {
                         chunk.fill_from_iter(part[..2 * n].iter().copied());
+                    }
+                }
+                if !done.load(Relaxed) {
+                    if let Err(e) = d.idle() {
+                        s.fail(Some(e));
+                        done.store(true, Release);
                     }
                 }
             }
@@ -152,12 +202,19 @@ impl Deck {
     /// Takes a track and stops at its beginning. Returns its length in seconds.
     pub fn load(&self, bytes: Arc<dyn AsRef<[u8]> + Send + Sync>, name: &str) -> Result<f64, String> {
         self.shared.playing.store(false, Relaxed);
-        let decoder = Decoder::open(bytes, name, 0.0).map_err(|e| e.to_string())?;
-        let seconds = decoder.seconds();
+        self.put(Box::new(Decoder::open(bytes, name, 0.0).map_err(|e| e.to_string())?))
+    }
+
+    /// As `load`, for a track of any kind.
+    pub fn put(&self, track: Box<dyn Track>) -> Result<f64, String> {
+        self.shared.playing.store(false, Relaxed);
+        self.shared.fail(None);
+        self.shared.late.store(0, Relaxed);
+        let seconds = track.seconds();
         self.shared.length.store(seconds.to_bits(), Relaxed);
         self.shared.ended.store(false, Relaxed);
         self.shared.set_at(0.0);
-        self.orders.send(Order::Load(Some(Box::new(decoder)))).map_err(|_| "the decoder does not run")?;
+        self.orders.send(Order::Load(Some(track))).map_err(|_| "the decoder does not run")?;
         Ok(seconds)
     }
 
@@ -201,6 +258,16 @@ impl Deck {
         self.shared.ended.load(Relaxed)
     }
 
+    /// How often the decoder was too late since the track was loaded.
+    pub fn late(&self) -> u64 {
+        self.shared.late.load(Relaxed)
+    }
+
+    /// Why it stopped before its end, once.
+    pub fn error(&self) -> Option<String> {
+        self.shared.error.lock().unwrap().take()
+    }
+
     pub fn at(&self) -> f64 {
         f64::from_bits(self.shared.at.load(Relaxed))
     }
@@ -233,6 +300,11 @@ pub struct Feed {
 }
 
 impl Feed {
+    /// Whether there is enough for the next `frames`, or nothing more to come: for tests without a clock.
+    pub fn ready(&self, frames: usize) -> bool {
+        self.pipes.is_empty() && self.now.as_ref().is_some_and(|p| p.done.load(Acquire) || p.samples.slots() >= 2 * frames)
+    }
+
     pub fn play(&mut self, left: &mut [f32], right: &mut [f32]) {
         // A jump is taken when the old place has faded out, or was silent anyway.
         while self.level == 0.0 || self.now.is_none() {
@@ -275,6 +347,9 @@ impl Feed {
             if n == 0 {
                 // Nothing there: at the end, or the decoder is late.
                 self.level = 0.0;
+                if !done && wanted > 0.0 && self.taken > 0 {
+                    self.shared.late.fetch_add(1, Relaxed);
+                }
                 if done && wanted > 0.0 {
                     self.shared.playing.store(false, Relaxed);
                     self.shared.ended.store(true, Relaxed);

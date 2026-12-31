@@ -39,6 +39,7 @@ cargo test --workspace --exclude core-gates
 cargo build --release -p core-gates
 for t in briq ash-core r2-oracle briq-compiler; do node --import ./tests/native-core.mjs tests/$t.mjs; done
 NATIVE_EVERY=2 node --import ./tests/native-core.mjs tests/briq-edits.mjs vendor/briq/briq-simd.wasm
+cargo build --release -p mac-core --example joc_dump && node tests/joc-native.mjs   # the JOC decoder
 cargo build --profile quick -p mac-app && tests/ash-golden.sh   # rooms against golden/, through the page
 python3.15 tests/ash-sofa.py   # listeners from SOFA files, against the web app
 ```
@@ -411,6 +412,21 @@ clipping of the graph's legend, sizes in narrow windows.
 - **No proxy and no relays** (owner, 2026-12-31): CORS binds web pages only. All 1,164 SOFA addresses of the catalog answered
   200 to a direct request on 2026-12-31, the other 7 listeners are files of ASH-Toolset, so no listener had to go. The
   setting, its code and its messages are gone (`tools/ui.py`: `direct`).
+
+### Phase 5, Spatial: state on 2026-12-31
+
+- **The file player works** (simulated output so far). A JOC file is a track of a deck like any other: `mac-core/src/joc.rs`
+  (OpenJOC, then `spatial`'s fold through the room) behind the trait `deck::Track`. No worker, no message ports, no audio
+  node. `page/src/spatial/output.rs` has a deck and a service of its own; EQ, effects and limiter are the usual ones, the
+  chain's own room is left out (`sound::settings`).
+- What changes while it plays (levels, another room) and what is shown (objects, speakers' levels) goes through `joc::Link`.
+- Decoder against the web app's WASM: the same bits, 12 cases (`tests/joc-native.mjs`), about 110 times real time.
+  Deck against direct convolution of the decoded speakers: below -90 dB (`mac-core/tests/joc.rs`). In the window:
+  `MYBRIR_PART=spatial mybrir --check DIR`, 12 steps.
+- An error while decoding is shown; the deck took it for the track's end before. `Deck::late` counts dropouts.
+- Files of 1 MB and more are mapped, not held in memory (`webish/src/files.rs`), also the blind test's tracks.
+- To optimize later: 155 MB and 15% CPU (`quick`) with the stage in view. Covers are not made smaller yet, as the web app does.
+- Not there: live surround (BlackHole 16ch), the recorder. **Needs the owner: a real JOC track, by ear.**
 
 ### Next target for CPU and memory (owner, 2026-12-31)
 

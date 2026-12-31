@@ -210,10 +210,11 @@ pub fn apply() {
     let Some(_) = ctx() else { return };
     let e = engine();
     e.set("rebuildSeq", e.f64_or("rebuildSeq", 0.0) + 1.0);
-    let (live, tracks) = sound::settings();
+    let sound::Heard { live, tracks, spatial } = sound::settings();
     show_summary(&summary(&live));
     sound::send(Event::Settings(Box::new(live)));
     player::apply(tracks);
+    crate::spatial::apply(spatial);
 }
 
 /// As `apply`, for callers that wait in the web app.

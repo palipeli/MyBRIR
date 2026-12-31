@@ -22,8 +22,8 @@ thread_local! {
     static START: RefCell<Option<Start>> = const { RefCell::new(None) };
     static SERVICE: RefCell<Option<Service>> = const { RefCell::new(None) };
     static TRACKS: RefCell<Option<StartTracks>> = const { RefCell::new(None) };
-    /// What the live input and the tracks play.
-    static SCOPES: [Arc<Scope>; 2] = Default::default();
+    /// What the live input, the tracks and Spatial play.
+    static SCOPES: [Arc<Scope>; 3] = Default::default();
     /// The room as the service takes it, and the page's channels and settings it was made from. The
     /// same one for the same room: the service prepares another one anew.
     static ROOM: RefCell<Option<(J, f64, Arc<Brir>)>> = const { RefCell::new(None) };
@@ -38,8 +38,8 @@ pub fn available() -> bool {
     START.with_borrow(Option::is_some)
 }
 
-/// Of the live input, and of the tracks.
-pub fn scopes() -> [Arc<Scope>; 2] {
+/// Of the live input, of the tracks and of Spatial.
+pub fn scopes() -> [Arc<Scope>; 3] {
     SCOPES.with(Clone::clone)
 }
 
@@ -61,6 +61,7 @@ pub fn send(event: Event) {
 /// What the system tells, to all that plays.
 pub fn system(event: Event) {
     super::player::system(event.clone());
+    crate::spatial::system(event.clone());
     send(event);
 }
 
@@ -70,7 +71,7 @@ pub fn begin() {
         return;
     }
     let (tell, mut reports) = mpsc::unbounded::<Report>();
-    let service = START.with_borrow(|s| s.as_ref().map(|start| start(settings().0, scopes()[0].clone(), to(tell))));
+    let service = START.with_borrow(|s| s.as_ref().map(|start| start(settings().live, scopes()[0].clone(), to(tell))));
     SERVICE.set(service);
     spawn(async move {
         while let Some(r) = reports.next().await {
@@ -86,15 +87,18 @@ fn to(tell: mpsc::UnboundedSender<Report>) -> Tell {
     })
 }
 
-/// The service for the tracks of a deck; `None`: this run has none.
-pub fn tracks(deck: Deck) -> Option<(Service, mpsc::UnboundedReceiver<Report>)> {
+/// The service for the tracks of a deck, Spatial's or the others; `None`: this run has none.
+pub fn tracks(deck: Deck, spatial: bool) -> Option<(Service, mpsc::UnboundedReceiver<Report>)> {
     let (tell, reports) = mpsc::unbounded();
-    TRACKS.with_borrow(|t| t.as_ref().map(|start| (start(deck, settings().1, scopes()[1].clone(), to(tell)), reports)))
+    let (all, scopes) = (settings(), scopes());
+    let (settings, scope) = if spatial { (all.spatial, scopes[2].clone()) } else { (all.tracks, scopes[1].clone()) };
+    TRACKS.with_borrow(|t| t.as_ref().map(|start| (start(deck, settings, scope, to(tell)), reports)))
 }
 
 /// Before the app ends: the others get their sound back, and this waits for it.
 pub fn end() {
     super::player::end();
+    crate::spatial::end();
     drop(SERVICE.take());
 }
 
@@ -121,9 +125,15 @@ fn brir(raw: J, rate: f64, name: String) -> Option<Arc<Brir>> {
     Some(room)
 }
 
-/// What is to be heard by the page's state: of the live input, and of the tracks. While the blind test
-/// lets one of its variants be heard, the tracks play that.
-pub fn settings() -> (Settings, Settings) {
+pub struct Heard {
+    pub live: Settings,
+    pub tracks: Settings,
+    pub spatial: Settings,
+}
+
+/// What is to be heard by the page's state. While the blind test lets one of its variants be heard, the
+/// tracks play that. Spatial has the room in its speakers already.
+pub fn settings() -> Heard {
     let (s, e) = (state(), engine());
     let (gain_db, muted) = live::gain();
     let live = Settings {
@@ -138,11 +148,12 @@ pub fn settings() -> (Settings, Settings) {
         limiter: e.bool("limiterEnabled"),
     };
     let volume = Settings { gain_db: e.f64_or("outputGainDb", 0.0), muted: e.bool("muted"), ..live.clone() };
+    let spatial = Settings { brir: None, gain_db: volume.gain_db + crate::spatial::preamp_db(), ..volume.clone() };
     let tracks = match super::mushra::audition() {
         Some(a) => Settings { gain_db: volume.gain_db + a.gain_db, ..variant(volume, &a.preset, a.source.as_ref()) },
         None => volume,
     };
-    (live, tracks)
+    Heard { live, tracks, spatial }
 }
 
 /// `s` with another preset, and with another room if one is given.

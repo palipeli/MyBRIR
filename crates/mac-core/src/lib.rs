@@ -5,6 +5,8 @@ pub mod chain;
 #[cfg(target_os = "macos")]
 pub mod deck;
 pub mod follow;
+#[cfg(target_os = "macos")]
+pub mod joc;
 pub mod mixer;
 #[cfg(target_os = "macos")]
 mod real;

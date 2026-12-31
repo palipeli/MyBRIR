@@ -77,7 +77,7 @@ both = [k for k in a["shown"] if k in b["shown"]]
 for i, what in ((0, "text or value"), (1, "classes"), (2, "disabled")):
     norm = (lambda x: sorted(x.split())) if i == 1 else (lambda x: x)
     d = [k for k in both if norm(a["shown"][k][i]) != norm(b["shown"][k][i])]
-    d = [k for k in d if k not in {"liveLatencyReadout", "audioDspChainSummary", "audioCtxRateBadge", "liveDspChainSummary"}]  # from the audio engine, which page-run has not
+    d = [k for k in d if k not in {"liveLatencyReadout", "audioDspChainSummary", "audioCtxRateBadge", "liveDspChainSummary", "spatialStorageLine"}]  # from the audio engine, which page-run has not; not a browser
     check(not d, f"{what}: {len(both) - len(d)} of {len(both)} the same")
     for k in d[:14]: print(f"       {k}: {str(a['shown'][k][i])[:90]!r} here {str(b['shown'][k][i])[:90]!r}")
 d = [(max(abs(x - y) for x, y in zip(a["shown"][k][3], b["shown"][k][3])), k) for k in both if k not in BAR]

@@ -1,9 +1,9 @@
 //! Files, and what survives the end of the app: settings (`localStorage`) and tables of values
 //! (IndexedDB in the browser). Kept in a folder; without one, in memory only.
 
-use std::{cell::RefCell, collections::BTreeMap, path::PathBuf, rc::Rc};
+use std::{cell::RefCell, collections::BTreeMap, path::PathBuf, rc::Rc, sync::Arc};
 
-use crate::{dom, object::{self, method}, promise, value::{error, Bytes, Host, Kind, Ty}, JsValue};
+use crate::{dom, object::{self, method}, promise, value::{error, Host, Kind, Ty}, JsValue};
 
 thread_local! {
     static FOLDER: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
@@ -98,7 +98,7 @@ pub fn pack(v: &JsValue, out: &mut Vec<u8>) {
                 for t in [&f.name, &f.kind] {
                     put_bytes(out, t.as_bytes());
                 }
-                put_bytes(out, &f.bytes.borrow());
+                put_bytes(out, f.bytes());
             }
             Kind::Date(t) => {
                 out.push(3);
@@ -118,7 +118,8 @@ pub fn pack(v: &JsValue, out: &mut Vec<u8>) {
     }
 }
 
-pub fn unpack(b: &mut &[u8]) -> Option<JsValue> {
+/// `from`: the mapped file that all of `b` lies in. Large files within it stay there.
+pub fn unpack(b: &mut &[u8], from: Option<&Arc<memmap2::Mmap>>) -> Option<JsValue> {
     fn take<'a>(b: &mut &'a [u8], n: usize) -> Option<&'a [u8]> {
         let (x, rest) = b.split_at_checked(n)?;
         *b = rest;
@@ -142,13 +143,13 @@ pub fn unpack(b: &mut &[u8]) -> Option<JsValue> {
         4 => text(b)?.into(),
         5 => {
             let n = size(b)?;
-            JsValue::array((0..n).map(|_| unpack(b)).collect::<Option<_>>()?)
+            JsValue::array((0..n).map(|_| unpack(b, from)).collect::<Option<_>>()?)
         }
         6 => {
             let o = JsValue::new(Kind::Plain);
             for _ in 0..size(b)? {
                 let k = text(b)?;
-                o.set(&k, unpack(b)?);
+                o.set(&k, unpack(b, from)?);
             }
             o
         }
@@ -161,7 +162,14 @@ pub fn unpack(b: &mut &[u8]) -> Option<JsValue> {
         }
         9 => {
             let (name, kind) = (text(b)?, text(b)?);
-            file(&name, &kind, part(b)?.to_vec())
+            let bytes = part(b)?;
+            match from.filter(|_| bytes.len() >= LARGE) {
+                Some(m) => {
+                    let at = bytes.as_ptr() as usize - m.as_ptr() as usize;
+                    of_shared(&name, &kind, Arc::new(Part(m.clone(), at..at + bytes.len())))
+                }
+                None => file(&name, &kind, bytes.to_vec()),
+            }
         }
         _ => return None,
     })
@@ -197,7 +205,12 @@ fn table(db: &str, name: &str) -> Option<PathBuf> {
 
 pub fn get(db: &str, name: &str, key: &str) -> Option<JsValue> {
     match table(db, name) {
-        Some(t) => unpack(&mut std::fs::read(t.join(file_name(key))).ok()?.as_slice()),
+        Some(t) => {
+            let file = std::fs::File::open(t.join(file_name(key))).ok()?;
+            // SAFETY: `write` never changes a file, it puts a new one in its place.
+            let map = Arc::new(unsafe { memmap2::Mmap::map(&file).ok()? });
+            unpack(&mut &map[..], Some(&map))
+        }
         None => TABLES.with_borrow(|t| t.get(&format!("{db}/{name}/{key}")).cloned()),
     }
 }
@@ -209,7 +222,7 @@ pub fn put(db: &str, name: &str, key: &str, v: &JsValue) -> Result<(), JsValue> 
     match table(db, name) {
         Some(t) => write(&t.join(file_name(key)), &bytes).map_err(|e| error(&format!("{key}: {e}"))),
         None => {
-            let copy = unpack(&mut bytes.as_slice()).unwrap_or_default();
+            let copy = unpack(&mut bytes.as_slice(), None).unwrap_or_default();
             TABLES.with_borrow_mut(|t| t.insert(format!("{db}/{name}/{key}"), copy));
             Ok(())
         }
@@ -238,10 +251,54 @@ pub fn keys(db: &str, name: &str) -> Vec<String> {
 
 // ---------------- Blob and File ----------------
 
+/// Bytes that never change, in memory or mapped from a file.
+pub type Shared = Arc<dyn AsRef<[u8]> + Send + Sync>;
+
+/// From this size on, a file is not held in memory: macOS can take a mapped one back at any time.
+const LARGE: usize = 1 << 20;
+
+/// A part of something shared.
+struct Part(Arc<memmap2::Mmap>, std::ops::Range<usize>);
+
+impl AsRef<[u8]> for Part {
+    fn as_ref(&self) -> &[u8] {
+        &self.0[self.1.clone()]
+    }
+}
+
+/// The bytes in a file without a name, mapped; it is gone with the last use, also after a crash.
+fn set_aside(bytes: &[u8]) -> std::io::Result<Shared> {
+    use std::io::Write;
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let path = std::env::temp_dir().join(format!("mybrir-file-{}-{n}", std::process::id()));
+    let mut file = std::fs::File::options().read(true).write(true).create_new(true).open(&path)?;
+    std::fs::remove_file(&path)?;
+    file.write_all(bytes)?;
+    // SAFETY: nobody else can open the file any more, and it is never written to again.
+    Ok(Arc::new(unsafe { memmap2::Mmap::map(&file)? }))
+}
+
 pub struct File {
     pub name: String,
     pub kind: String,
-    pub bytes: Bytes,
+    data: Shared,
+}
+
+impl File {
+    pub fn bytes(&self) -> &[u8] {
+        (*self.data).as_ref()
+    }
+
+    /// The same bytes for another thread, not copied.
+    pub fn shared(&self) -> Shared {
+        self.data.clone()
+    }
+}
+
+/// Of a `Blob` or `File`.
+pub fn shared(v: &JsValue) -> Option<Shared> {
+    v.host_ref::<File>().map(File::shared)
 }
 
 impl Host for File {
@@ -252,13 +309,13 @@ impl Host for File {
         Some(match key {
             "name" => self.name.as_str().into(),
             "type" => self.kind.as_str().into(),
-            "size" => self.bytes.borrow().len().into(),
+            "size" => self.bytes().len().into(),
             "lastModified" => 0.into(),
-            "arrayBuffer" => method(|t, _| of(t, |f| JsValue::new(Kind::Buffer(Rc::new(f.bytes.borrow().clone().into()))))),
-            "text" => method(|t, _| of(t, |f| String::from_utf8_lossy(&f.bytes.borrow()).as_ref().into())),
+            "arrayBuffer" => method(|t, _| of(t, |f| JsValue::new(Kind::Buffer(Rc::new(f.bytes().to_vec().into()))))),
+            "text" => method(|t, _| of(t, |f| String::from_utf8_lossy(f.bytes()).as_ref().into())),
             "slice" => method(|t, a| {
                 let f = t.host_ref::<File>().ok_or_else(|| error("not a file"))?;
-                let b = f.bytes.borrow();
+                let b = f.bytes();
                 let at = |i: usize, d: usize| a.get(i).map_or(d, |v| (v.number() as usize).min(b.len()));
                 let (i, j) = (at(0, 0), at(1, b.len()));
                 Ok(file("", &f.kind, b[i.min(j)..j].to_vec()))
@@ -272,7 +329,13 @@ impl Host for File {
 }
 
 pub fn file(name: &str, kind: &str, bytes: Vec<u8>) -> JsValue {
-    JsValue::host(File { name: name.into(), kind: kind.into(), bytes: Rc::new(bytes.into()) })
+    // Without room on the disk it stays in memory.
+    let data = if bytes.len() < LARGE { None } else { set_aside(&bytes).ok() };
+    of_shared(name, kind, data.unwrap_or_else(|| Arc::new(bytes)))
+}
+
+fn of_shared(name: &str, kind: &str, data: Shared) -> JsValue {
+    JsValue::host(File { name: name.into(), kind: kind.into(), data })
 }
 
 fn joined(parts: &JsValue) -> Vec<u8> {
@@ -281,7 +344,7 @@ fn joined(parts: &JsValue) -> Vec<u8> {
             Some(Kind::Buffer(b)) => out.extend_from_slice(&b.borrow()),
             Some(Kind::Typed { ty, bytes, at, len }) => out.extend_from_slice(&bytes.borrow()[*at..at + len * ty.size()]),
             _ => match p.host_ref::<File>() {
-                Some(f) => out.extend_from_slice(&f.bytes.borrow()),
+                Some(f) => out.extend_from_slice(f.bytes()),
                 None => out.extend_from_slice(p.text().as_bytes()),
             },
         }

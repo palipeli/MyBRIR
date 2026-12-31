@@ -205,7 +205,7 @@ impl Tracks {
             self.call("selectAudioTrack", &[i.into(), false.into()]);
         }
         if missing > 0 {
-            let text = format!("{missing} saved track(s) are no longer in the browser's storage.");
+            let text = format!("{missing} saved track(s) are no longer in the app's storage.");
             self.call("showToast", &[text.into(), "warn".into()]);
         }
         self.ready.set(true);

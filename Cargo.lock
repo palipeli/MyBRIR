@@ -441,6 +441,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "cpufeatures"
+version = "0.2.17"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "59ed5838eebb26a2bb2e58f6d5b5316989ae9d08bab10e0e6d103e656d1b0280"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "crc"
 version = "3.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1342,9 +1351,12 @@ dependencies = [
  "briq",
  "mac-audio",
  "memmap2",
+ "openjoc-api",
+ "openjoc-wasm",
  "realfft",
  "rtrb",
  "serde_json",
+ "spatial",
 ]
 
 [[package]]
@@ -1724,6 +1736,101 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
+name = "openjoc-api"
+version = "0.22.1"
+dependencies = [
+ "openjoc-eac3",
+ "openjoc-emdf",
+ "openjoc-joc",
+ "openjoc-oamd",
+ "openjoc-render",
+ "openjoc-scene",
+ "openjoc-sofa",
+ "sha2",
+]
+
+[[package]]
+name = "openjoc-bitio"
+version = "0.22.1"
+
+[[package]]
+name = "openjoc-eac3"
+version = "0.22.1"
+dependencies = [
+ "openjoc-bitio",
+ "openjoc-emdf",
+ "openjoc-qmf",
+ "serde",
+]
+
+[[package]]
+name = "openjoc-emdf"
+version = "0.22.1"
+dependencies = [
+ "openjoc-bitio",
+]
+
+[[package]]
+name = "openjoc-joc"
+version = "0.22.1"
+dependencies = [
+ "num-complex",
+ "openjoc-bitio",
+ "openjoc-qmf",
+ "serde",
+]
+
+[[package]]
+name = "openjoc-oamd"
+version = "0.22.1"
+dependencies = [
+ "openjoc-bitio",
+ "serde",
+ "sha2",
+]
+
+[[package]]
+name = "openjoc-qmf"
+version = "0.22.1"
+dependencies = [
+ "num-complex",
+]
+
+[[package]]
+name = "openjoc-render"
+version = "0.22.1"
+dependencies = [
+ "rustfft",
+]
+
+[[package]]
+name = "openjoc-scene"
+version = "0.22.1"
+dependencies = [
+ "openjoc-joc",
+ "openjoc-oamd",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "openjoc-sofa"
+version = "0.22.1"
+dependencies = [
+ "hdf5-pure",
+ "openjoc-render",
+ "sha2",
+]
+
+[[package]]
+name = "openjoc-wasm"
+version = "0.22.1"
+dependencies = [
+ "openjoc-api",
+ "openjoc-eac3",
+]
+
+[[package]]
 name = "opus-pure"
 version = "0.2.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1744,6 +1851,7 @@ dependencies = [
  "mac-core",
  "serde",
  "serde_json",
+ "spatial",
  "stand-in-gloo-events",
  "stand-in-gloo-timers",
  "stand-in-js-sys",
@@ -2353,6 +2461,17 @@ checksum = "826e62d583cf9fb7bdd724d1ec07db694839b807a20cf343fe3a7fb9b1fdfe82"
 dependencies = [
  "serde",
  "stable_deref_trait",
+]
+
+[[package]]
+name = "sha2"
+version = "0.10.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a7507d819769d01a365ab707794a4084392c824f54a7a6a7862f8c3d0892b283"
+dependencies = [
+ "cfg-if",
+ "cpufeatures",
+ "digest",
 ]
 
 [[package]]
@@ -3190,6 +3309,7 @@ dependencies = [
  "indexmap",
  "keyboard-types",
  "kurbo",
+ "memmap2",
  "parley",
  "peniko",
  "serde",

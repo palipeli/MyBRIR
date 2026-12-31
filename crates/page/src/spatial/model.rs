@@ -202,6 +202,23 @@ impl Settings {
     }
 }
 
+/// What a file says about itself, in the fields of `Tags`.
+pub fn found(m: &spatial::media::Media) -> Value {
+    let mut all = serde_json::json!({
+        "container": m.container, "codec": m.codec, "sampleRate": m.rate, "channels": m.channels,
+        "bitrate": m.bitrate, "nominalBitrate": m.nominal, "durationSec": m.seconds, "trackNo": m.tags.track,
+    });
+    let t = &m.tags;
+    for (key, value) in [
+        ("title", &t.title), ("artist", &t.artist), ("album", &t.album), ("genre", &t.genre), ("year", &t.year), ("composer", &t.composer),
+    ] {
+        if !value.is_empty() {
+            all[key] = value.as_str().into();
+        }
+    }
+    all
+}
+
 pub fn gain(db: f64) -> f64 {
     10f64.powf(db / 20.0)
 }

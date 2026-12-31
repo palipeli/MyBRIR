@@ -9,6 +9,7 @@ bench = false
 
 [dependencies]
 indexmap = "2"
+memmap2 = "0.9"
 serde.workspace = true
 serde_json.workspace = true
 blitz-dom = { version = "=0.3.0-beta.8", default-features = false, features = ["svg", "system-fonts", "file-input", "custom-widget", "text-transform-icu"] }

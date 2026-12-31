@@ -169,7 +169,7 @@ fn save(name: &str, file: &JsValue) {
         return;
     }
     let Some(path) = panel.URL().and_then(|u| u.path()) else { return };
-    if let Err(e) = std::fs::write(path.to_string(), &*f.bytes.borrow()) {
+    if let Err(e) = std::fs::write(path.to_string(), f.bytes()) {
         ask(&format!("Not saved: {e}"), None);
     }
 }

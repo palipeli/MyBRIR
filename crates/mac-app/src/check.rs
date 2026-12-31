@@ -42,6 +42,19 @@ pub fn usage() -> (f64, f64) {
     ((u[2] + u[3]) as f64 * base[0] as f64 / base[1] as f64 / 1e9, u[9] as f64 / 1048576.0)
 }
 
+const TOOLSET: &str = "https://raw.githubusercontent.com/ShanonPearce/ASH-Toolset/";
+
+/// `fetch` from a local copy of ASH-Toolset's `data/`, for checks without a network.
+pub fn local(data: &str, url: &str) -> webish::net::Parts {
+    let (tx, rx) = futures_channel::mpsc::unbounded();
+    let file = url.strip_prefix(TOOLSET).and_then(|p| p.split_once("/data/")).map(|(_, p)| format!("{data}/{p}"));
+    let _ = match file.map(std::fs::read) {
+        Some(Ok(b)) => tx.unbounded_send(webish::net::Part::Head { status: 200, length: Some(b.len() as u64) }).and_then(|_| tx.unbounded_send(webish::net::Part::Bytes(b))),
+        _ => tx.unbounded_send(webish::net::Part::Failed(format!("not here: {url}"))),
+    };
+    rx
+}
+
 /// Our own window as the window server shows it: no permission needed for that.
 /// `MYBRIR_NO_PICTURES`: none, for they add 20 MB each to what is measured.
 pub fn shot(view: &PageView, path: &str) {
@@ -152,6 +165,9 @@ pub fn run(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated) {
     if std::env::var("MYBRIR_PART").as_deref() == Ok("tracks") {
         return tracks(app, view, dir, &part, &check);
     }
+    if std::env::var("MYBRIR_PART").as_deref() == Ok("spatial") {
+        return spatial(app, view, dir, &part, &check);
+    }
     if std::env::var("MYBRIR_PART").as_deref() == Ok("window") {
         return top_row(app, view, dir, &check);
     }
@@ -247,6 +263,7 @@ pub fn run(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated) {
     }
     sound(app, view, dir, other, &part, &check);
     tracks(app, view, dir, &part, &check);
+    spatial(app, view, dir, &part, &check);
     // For `vmmap` and `sample` from outside.
     if let Some(s) = std::env::var("MYBRIR_HOLD").ok().and_then(|s| s.parse().ok()) {
         println!("holding");
@@ -538,4 +555,109 @@ fn tracks(app: &NSApplication, view: &PageView, dir: &str, part: &dyn Fn(&str, f
     page(view, || ::page::listen(false));
     wait(app, 4.0);
     part("after the track", 2.0);
+}
+
+/// Spatial with a track of 20 s: the decoder's own test stream, five times. Datasets are read from
+/// where `tests/ash-golden.sh` puts them.
+fn spatial(app: &NSApplication, view: &PageView, dir: &str, part: &dyn Fn(&str, f64), check: &dyn Fn(bool, String)) {
+    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+    let data = format!("{root}/target/ash-data/8e36665b24880e4abd73f6dd924f1d839a2aab0e/data");
+    if !std::path::Path::new(&data).exists() {
+        return check(false, "Spatial needs the datasets: run tests/ash-golden.sh once".into());
+    }
+    let press = |name: &str| {
+        page(view, || id(name).call("click", &[])).ok();
+        view.run();
+    };
+    let slide = |name: &str, value: &str| {
+        page(view, || {
+            id(name).set("value", value);
+            for kind in ["input", "change"] {
+                id(name).call("dispatchEvent", &[webish::dom::event(kind, true)])?;
+            }
+            Ok::<_, JsValue>(())
+        }).ok();
+        view.run();
+    };
+    let text = |name: &str| page(view, || id(name).get("textContent").text().trim().to_string());
+    let hidden = |name: &str| page(view, || id(name).get("className").text().split(' ').any(|c| c == "hidden"));
+    let playing = || !hidden("spatialPauseIcon");
+    // "0:07"
+    let clock = |name: &str| text(name).split(':').filter_map(|p| p.parse::<f64>().ok()).fold(0.0, |t, p| t * 60.0 + p);
+    let level = |seconds: f64| {
+        let end = Instant::now() + Duration::from_secs_f64(seconds);
+        let mut most = 0f32;
+        while Instant::now() < end {
+            wait(app, 0.04);
+            most = page(view, || {
+                let mut x = [0f32; 2048];
+                ::page::levels(false, &mut x);
+                x.iter().fold(most, |m, x| m.max(x.abs()))
+            });
+        }
+        most
+    };
+    let until = |seconds: f64, f: &dyn Fn() -> bool| {
+        let end = Instant::now() + Duration::from_secs_f64(seconds);
+        while Instant::now() < end && !f() {
+            wait(app, 0.02);
+        }
+        f()
+    };
+    let said = || page(view, || id("toastContainer").get("textContent").text());
+    let one = std::fs::read(format!("{root}/tests/joc/joc.lifecycle.ec3")).unwrap();
+    let song = format!("{dir}/spatial.ec3");
+    std::fs::write(&song, one.repeat(5)).unwrap();
+    page(view, || {
+        webish::net::set_network(move |url| local(&data, url));
+        ::page::listen(true);
+    });
+    slide("ashSpaceSelect", "AS-043");
+    press("uiTabBtn-spatial");
+    wait(app, 0.5);
+    let (x, y) = place(view, "spatialSpeakerStage", 0.5, 0.5);
+    view.files_at(Some(CGPoint { x, y }), Some(vec![song.into()]));
+    let named = until(3.0, &|| text("spatialTimeLabel").starts_with("0") && clock("spatialDurationLabel") >= 20.0);
+    check(named, format!("a file dropped on the stage: {}, {} {}", text("spatialBarTrackName"), text("spatialDurationLabel"), said()));
+
+    let begun = Instant::now();
+    press("spatialPlayPauseBtn");
+    let started = until(20.0, &|| playing() && clock("spatialTimeLabel") >= 1.0);
+    let took = begun.elapsed().as_secs_f64();
+    check(started, format!("it plays after {:.1} s with the room generated: {} {}", took - 1.0, text("spatialStatusLine"), said()));
+    let full = level(1.0);
+    check(full > 1e-3, format!("it is heard: {full}"));
+    let objects = text("spatialObjectsBtn");
+    check(objects.contains('·'), format!("the stage shows them: {objects}"));
+    shot(view, &format!("{dir}/spatial.png"));
+    slide("audioOutputVolSlider", "-60");
+    wait(app, 0.4);
+    check(level(0.4) < full * 0.02, "the volume works".into());
+    slide("audioOutputVolSlider", "0");
+
+    slide("spatialSeekRange", "10");
+    let jumped = until(3.0, &|| (10.0..12.0).contains(&clock("spatialTimeLabel")));
+    check(jumped && playing(), format!("a jump: at {}", text("spatialTimeLabel")));
+    part("Spatial plays, its stage in view", 4.0);
+    // Another room while it plays: no gap longer than a fade.
+    slide("ashSpaceSelect", "AS-006");
+    let other = until(8.0, &|| text("spatialStatusLine").contains("AS-006"));
+    check(other && playing() && level(0.5) > 1e-3, format!("another room while it plays: {} {}", text("spatialStatusLine"), said()));
+
+    press("spatialPlayPauseBtn");
+    wait(app, 0.6);
+    let at = text("spatialTimeLabel");
+    let rest = level(0.5);
+    check(!playing() && text("spatialTimeLabel") == at && rest < 1e-4, format!("paused at {at}, silent: {rest:e}"));
+    press("spatialPlayPauseBtn");
+    let on = until(3.0, &|| playing() && level(0.1) > 1e-3);
+    check(on, format!("goes on: {}", text("spatialTimeLabel")));
+    slide("spatialSeekRange", "19");
+    check(until(6.0, &|| !playing()), format!("stops by itself at the end {}", said()));
+    let late = said();
+    check(!late.contains("Spatial:"), format!("no errors were shown {late}"));
+    // The decoder and the speakers go again.
+    wait(app, 3.0);
+    part("after Spatial", 2.0);
+    page(view, || ::page::listen(false));
 }

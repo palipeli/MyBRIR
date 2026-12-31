@@ -607,6 +607,10 @@ pub struct Fold {
     terms: Vec<(*const f32, *const f32)>,
 }
 
+// SAFETY: `terms` is filled and used within one call of `process`, and points into memory that this
+// `Fold` owns; nothing else in it is bound to a thread.
+unsafe impl Send for Fold {}
+
 impl Fold {
     /// `irs` holds, per channel of the layout, `taps` samples for the left
     /// ear and then the right one. Each speaker's pair is scaled to unit

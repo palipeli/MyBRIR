@@ -7,24 +7,12 @@
 //! up to 20 s after a generation.
 use std::time::{Duration, Instant};
 
-use mac_app::page::{load, name, Size};
+use mac_app::{check::local, page::{load, name, Size}};
 use serde_json::Value;
 use webish::{dom, net, object, promise, JsValue};
 
-const TOOLSET: &str = "https://raw.githubusercontent.com/ShanonPearce/ASH-Toolset/";
 /// Largest error against upstream, as its RMS against the BRIR's.
 const LIMIT_DB: f64 = -80.0;
-
-/// The listener's file at its web address, for those that are not in the toolset.
-fn local(data: &str, url: &str) -> net::Parts {
-    let (tx, rx) = futures_channel::mpsc::unbounded();
-    let file = url.strip_prefix(TOOLSET).and_then(|p| p.split_once("/data/")).map(|(_, p)| format!("{data}/{p}"));
-    let _ = match file.map(std::fs::read) {
-        Some(Ok(b)) => tx.unbounded_send(net::Part::Head { status: 200, length: Some(b.len() as u64) }).and_then(|_| tx.unbounded_send(net::Part::Bytes(b))),
-        _ => tx.unbounded_send(net::Part::Failed(format!("not here: {url}"))),
-    };
-    rx
-}
 
 fn id(name: &str) -> JsValue {
     let e = dom::document().call("getElementById", &[name.into()]).unwrap();
@@ -225,7 +213,7 @@ fn check(data: &str, key: &str, exp: &Value, sofa: Option<(&str, &str)>) -> bool
             file = dom::enter(&mut doc, || {
                 promise::run_ready();
                 dom::wishes().into_iter().find_map(|w| match w {
-                    dom::Wish::Save(name, f) => Some((name, f.host_ref::<webish::files::File>().unwrap().bytes.borrow().to_vec())),
+                    dom::Wish::Save(name, f) => Some((name, f.host_ref::<webish::files::File>().unwrap().bytes().to_vec())),
                     _ => None,
                 })
             });

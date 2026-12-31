@@ -16,6 +16,7 @@ ash-core = { path = "../ash-core", default-features = false }
 ash-gen = { path = "../ash-gen" }
 mac-audio = { path = "../mac-audio" }
 mac-core = { path = "../mac-core" }
+spatial = { path = "../spatial" }
 webish = { path = "../webish" }
 js-sys = { package = "stand-in-js-sys", path = "../stand-ins/js-sys" }
 web-sys = { package = "stand-in-web-sys", path = "../stand-ins/web-sys" }

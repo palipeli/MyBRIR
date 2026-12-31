@@ -1,15 +1,17 @@
-//! Spatial player: playlists, transport and the speaker space. Decoding and the
-//! binaural fold run in a worker (`native/spatial`) that exists only while a
-//! track is loaded; a small audio worklet plays its blocks into the EffeTune
-//! chain, whose own BRIR stages are bypassed meanwhile (`__spatialPlaying`,
-//! app/engine.rs).
+//! Spatial player: playlists, transport and the speaker space. A track is decoded and folded to two
+//! ears by `mac_core::joc` on the deck's thread; `output` lets it be heard. The chain's own room is
+//! left out for it (`app/sound.rs`).
 
 mod model;
+mod output;
 mod scene;
 
+pub use output::{apply, end, system};
+
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use js_sys::{Array, Float32Array, Object};
 use wasm_bindgen::{prelude::*, JsCast};
@@ -17,6 +19,9 @@ use wasm_bindgen_futures::{spawn_local, JsFuture};
 use web_sys::{Document, Element, HtmlElement, Window};
 
 use briq_surround::layouts::Layout;
+use futures_channel::{mpsc, oneshot};
+use futures_util::StreamExt;
+use mac_core::joc::{self, Config, Frame, Joc, Link, SpeakerSet, Stats};
 
 use crate::app::{ash_data, ash_synth, undo};
 use crate::dom::{self, call_method, on_event, on_simple, reflect_get, reflect_set};
@@ -25,7 +30,7 @@ use scene::{Dot, Scene, View};
 
 const LIBRARY_KEY: &str = "spatialLibraryV1";
 const ROOM_KEY: &str = "spatialBrirV2";
-/// Streams are 48 kHz in practice; the worker refuses a set at another rate.
+/// Streams are 48 kHz in practice; the fold refuses a set at another rate.
 const RATE: f64 = 48000.0;
 /// A paused player gives its memory back after this long (or at once when the tab is hidden).
 const IDLE_MS: i32 = 15_000;
@@ -60,11 +65,7 @@ struct Stream {
 
 struct Run {
     key: String,
-    node: JsValue,
-    gain: JsValue,
-    ctx: JsValue,
-    /// The worker answered `opened`.
-    opened: bool,
+    link: Link,
 }
 
 struct Spatial {
@@ -78,20 +79,16 @@ struct Spatial {
     phase: Cell<Phase>,
     /// Counts starts, stops and seeks away, so a slow start can tell it is late.
     session: Cell<u32>,
-    worker: RefCell<Option<JsValue>>,
     run: RefCell<Option<Run>>,
     stream: Cell<Stream>,
     position: Cell<f64>,
     duration: Cell<f64>,
     /// The seek bar is being dragged.
     seeking: Cell<bool>,
-    /// Moments of the block being heard: when to show them (page clock, ms).
-    moments: RefCell<VecDeque<(f64, Vec<f32>)>>,
     scene: RefCell<Option<Scene>>,
     selected: Cell<usize>,
     visible: Cell<bool>,
     shown_objects: Cell<Option<usize>>,
-    underruns: Cell<u32>,
     generating: Cell<bool>,
     /// Key of the set read last.
     set_used: RefCell<String>,
@@ -103,15 +100,6 @@ struct Spatial {
     /// The bar shows a download that the next set waited for.
     downloaded: Cell<bool>,
     render_ms: Cell<f64>,
-    /// Being recorded.
-    tape: RefCell<Option<Recorded>>,
-}
-
-/// A recording of the player; the worker stays until it ends.
-struct Recorded {
-    /// For the worker, once there is one.
-    port: Option<JsValue>,
-    rate: f64,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -145,6 +133,15 @@ fn object(fields: &[(&str, JsValue)]) -> JsValue {
         reflect_set(&o, key, value);
     }
     o.into()
+}
+
+fn gains(s: &Settings) -> Vec<f32> {
+    s.gains().into_iter().map(|g| g as f32).collect()
+}
+
+fn config(s: &Settings) -> Config {
+    let [dialnorm, layout, drc, boost, cut, validation, trim] = s.decoder().map(|v| v as u32);
+    Config { dialnorm, layout, drc, boost, cut, validation, trim }
 }
 
 fn numbers(values: &[f64]) -> JsValue {
@@ -378,32 +375,19 @@ impl Spatial {
             return;
         }
         if !same_gains {
-            let gains = numbers(&self.settings.borrow().gains());
-            self.post(&[("cmd", "gains".into()), ("gains", gains)]);
+            if let Some(run) = self.run.borrow().as_ref() {
+                run.link.set_gains(gains(&self.settings.borrow()));
+            }
         }
         if !same_room && self.settings.borrow().brir_set_meta.is_some() {
             self.swap_set();
         }
     }
 
-    fn preamp(&self) -> f64 {
-        model::gain(self.settings.borrow().preamp_db)
-    }
-
+    /// The bar's volume and the player's preamp are part of what `sound::settings` gives.
     fn set_volume(&self) {
-        let (_, muted) = crate::app::controls::player_volume();
-        let level = if muted {
-            0.0
-        } else {
-            let s = self.settings.borrow();
-            model::gain(s.volume_db + s.preamp_db)
-        };
-        if let Some(run) = self.run.borrow().as_ref() {
-            let now = number(&run.ctx, "currentTime");
-            call_method(&reflect_get(&run.gain, "gain"), "setTargetAtTime", &[level.into(), now.into(), 0.03.into()]);
-        }
-        if self.tape.borrow().is_some() {
-            self.post(&[("cmd", "tape".into()), ("gain", self.preamp().into())]);
+        if self.loaded() {
+            crate::app::engine::schedule();
         }
     }
 
@@ -591,7 +575,7 @@ impl Spatial {
 
     /// Impulse responses for the fold, left and right ear of every channel
     /// of the current layout, in decoder order.
-    async fn speaker_set(self: &Rc<Self>) -> Result<JsValue, JsValue> {
+    async fn speaker_set(self: &Rc<Self>) -> Result<Arc<SpeakerSet>, JsValue> {
         let mut anew = false;
         for _ in 0..3 {
             let meta = self.ensure_set(anew).await?;
@@ -607,17 +591,18 @@ impl Spatial {
             match pairs.filter(|p| silent_in(p, layout.channels).is_empty()) {
                 Some(pairs) => {
                     self.set_used.replace(meta.key);
-                    return self.resampled(&pairs, number(&saved, "fs"), layout.channels.len()).await;
+                    let irs = self.resampled(&pairs, number(&saved, "fs"), layout.channels.len()).await?.to_vec();
+                    return Ok(Arc::new(SpeakerSet { rate: RATE as u32, irs }));
                 }
                 None => anew = true,
             }
         }
-        Err("The room set could not be kept in the browser's storage.".into())
+        Err("The room set could not be kept on this Mac.".into())
     }
 
-    async fn resampled(&self, set: &Float32Array, from: f64, count: usize) -> Result<JsValue, JsValue> {
+    async fn resampled(&self, set: &Float32Array, from: f64, count: usize) -> Result<Float32Array, JsValue> {
         if from == RATE {
-            return Ok(set.clone().into());
+            return Ok(set.clone());
         }
         self.wait("initAshMainCore", &[]).await?;
         let paths = 2 * count;
@@ -631,10 +616,10 @@ impl Spatial {
         };
         let all = Float32Array::new_with_length(first.length() * paths as u32);
         out.iter().enumerate().for_each(|(i, r)| all.set(r, i as u32 * first.length()));
-        Ok(all.into())
+        Ok(all)
     }
 
-    /// Another room while a track is open: the worker crossfades to it.
+    /// Another room while a track is open: the fold crossfades to it.
     fn swap_set(self: &Rc<Self>) {
         // One that is starting takes the latest set itself.
         if !self.loaded() || self.run.borrow().is_none() {
@@ -648,10 +633,8 @@ impl Spatial {
             }
             match set {
                 Ok(irs) => {
-                    let buffer = reflect_get(&irs, "buffer");
-                    let message = object(&[("cmd", "irs".into()), ("irs", irs), ("irRate", RATE.into())]);
-                    if let Some(worker) = a.worker.borrow().as_ref() {
-                        call_method(worker, "postMessage", &[message, Array::of1(&buffer).into()]);
+                    if let Some(run) = a.run.borrow().as_ref() {
+                        run.link.set_room(irs);
                     }
                     a.describe();
                 }
@@ -771,61 +754,6 @@ impl Spatial {
 // Transport --------------------------------------------------------------
 
 impl Spatial {
-    fn post(&self, fields: &[(&str, JsValue)]) {
-        if let Some(worker) = self.worker.borrow().as_ref() {
-            call_method(worker, "postMessage", &[object(fields)]);
-        }
-    }
-
-    fn node(&self, fields: &[(&str, JsValue)]) {
-        if let Some(run) = self.run.borrow().as_ref() {
-            call_method(&reflect_get(&run.node, "port"), "postMessage", &[object(fields)]);
-        }
-    }
-
-    fn new_worker(self: &Rc<Self>, on_message: impl Fn(&Rc<Self>, &JsValue, JsValue) + 'static) -> Result<JsValue, JsValue> {
-        let class: js_sys::Function = reflect_get(&self.js(), "Worker").dyn_into()?;
-        let worker = js_sys::Reflect::construct(&class, &Array::of2(&self.asset("js/worker.js").into(), &object(&[("name", "spatial".into())])))?;
-        let (a, w) = (self.clone(), worker.clone());
-        let on = Closure::<dyn FnMut(JsValue)>::new(move |e: JsValue| {
-            let data = reflect_get(&e, "data");
-            // An error event has a message instead of data.
-            on_message(&a, &w, if data.is_object() { data } else { object(&[("error", text(&e).into())]) });
-        })
-        .into_js_value();
-        reflect_set(&worker, "onmessage", &on);
-        reflect_set(&worker, "onerror", &on);
-        Ok(worker)
-    }
-
-    fn heard(self: &Rc<Self>, message: &JsValue) {
-        if let Ok(frames) = reflect_get(message, "frames").dyn_into::<Float32Array>() {
-            return self.receive(&frames.to_vec());
-        }
-        let has = |key: &str| !reflect_get(message, key).is_undefined();
-        if has("error") {
-            self.fail(&dom::str_prop(message, "error"));
-        } else if has("ended") {
-            self.ended();
-        } else if has("taped") {
-            self.taped();
-        } else if has("stats") {
-            self.render_stats(&reflect_get(message, "stats"));
-        } else if has("opened") {
-            if let Some(run) = self.run.borrow_mut().as_mut() {
-                run.opened = true;
-            }
-            self.duration.set(number(message, "seconds"));
-            self.stream.set(Stream {
-                objects: number(message, "objects"),
-                complexity: number(message, "complexity"),
-                latency: number(message, "latency"),
-            });
-            self.render_now();
-            self.render_transport();
-        }
-    }
-
     fn fail(self: &Rc<Self>, error: &str) {
         self.stop();
         self.status(error);
@@ -851,114 +779,94 @@ impl Spatial {
 
     async fn launch(self: &Rc<Self>, session: u32) -> Result<(), JsValue> {
         let Some((key, _)) = self.current() else { return Err("No track selected.".into()) };
-        // Before the first wait, so the click still counts.
-        let ctx = self.call("ensureAudioContextInitialized", &[]);
-        self.call("resumeAutoSuspendedContext", &[]);
-        if dom::str_prop(&ctx, "state") != "running" {
-            settle(call_method(&ctx, "resume", &[]).unwrap_or(JsValue::UNDEFINED)).await?;
-        }
+        self.call("ensureAudioContextInitialized", &[]);
         call_method(&self.bridge("getAudioEl", &[]), "pause", &[]);
         self.call("stopUpmix71McTransport", &[]);
-        let irs = self.speaker_set().await?;
-        crate::app::add_worklet(&crate::js::J(ctx.clone())).await?;
+        let set = self.speaker_set().await?;
         if session != self.session.get() {
             return Ok(());
         }
-        self.drop_run();
-        self.underruns.set(0);
-        self.stream.set(Stream::default());
-        if self.worker.borrow().is_none() {
-            let worker = self.new_worker(|a, w, message| {
-                // Not from a worker that was let go.
-                if a.worker.borrow().as_ref() == Some(w) {
-                    a.heard(&message);
-                }
-            })?;
-            self.worker.replace(Some(worker));
-            self.send_tape();
-        }
-        let class: js_sys::Function = reflect_get(&self.js(), "AudioWorkletNode").dyn_into()?;
-        let options = object(&[("numberOfInputs", 0.into()), ("outputChannelCount", numbers(&[2.0]))]);
-        let node = js_sys::Reflect::construct(&class, &Array::of3(&ctx, &"spatial-out".into(), &options))?;
-        let a = self.clone();
-        let on_empty = Closure::<dyn FnMut()>::new(move || {
-            // The queue also runs dry at the end of a track.
-            if a.phase.get() == Phase::Playing && a.position.get() + 0.3 < a.duration.get() {
-                a.underruns.set(a.underruns.get() + 1);
-            }
-        });
-        reflect_set(&reflect_get(&node, "port"), "onmessage", &on_empty.into_js_value());
-        let gain = call_method(&ctx, "createGain", &[]).ok_or("No audio context.")?;
-        call_method(&node, "connect", &[gain.clone()]);
-        let channel = web_sys::MessageChannel::new()?;
-        call_method(&reflect_get(&node, "port"), "postMessage", &[object(&[("port", channel.port1().into())]), Array::of1(&channel.port1()).into()]);
-
         let file = self.audio.borrow().get(&key).map(|t| t.file.clone()).ok_or("The track's audio is missing.")?;
-        let (config, gains) = {
-            let s = self.settings.borrow();
-            (numbers(&s.decoder()), numbers(&s.gains()))
-        };
-        // Handed over with the port, not copied.
-        let set = reflect_get(&irs, "buffer");
-        let message = object(&[
-            ("cmd", "open".into()),
-            ("file", file),
-            ("config", config),
-            ("gains", gains),
-            ("irs", irs),
-            ("irRate", RATE.into()),
-            ("rate", reflect_get(&ctx, "sampleRate")),
-            ("at", self.position.get().into()),
-            ("visible", self.visible.get().into()),
-            ("decoder", self.asset("vendor/openjoc/openjoc.wasm").into()),
-            ("port", channel.port2().into()),
-        ]);
-        let worker = self.worker.borrow().clone().unwrap_or(JsValue::NULL);
-        call_method(&worker, "postMessage", &[message, Array::of2(&channel.port2(), &set).into()]);
-        self.run.replace(Some(Run { key, node, gain, ctx, opened: false }));
+        let bytes = webish::files::shared(&file).ok_or("The track's audio is missing.")?;
+        let (config, gains, link) = (config(&self.settings.borrow()), gains(&self.settings.borrow()), Link::default());
+        // Preparing twelve speakers takes a moment.
+        let (tx, rx) = oneshot::channel();
+        let l = link.clone();
+        std::thread::spawn(move || drop(tx.send(Joc::open(bytes, &config, gains, &set, l))));
+        let joc = rx.await.map_err(|_| "The decoder stopped.")??;
+        if session != self.session.get() {
+            return Ok(());
+        }
+        self.stream.set(Stream::default());
+        let deck = output::deck();
+        self.duration.set(deck.put(Box::new(joc))?);
+        if self.position.get() > 0.0 {
+            deck.seek(self.position.get());
+        }
+        self.run.replace(Some(Run { key, link }));
         // Replaced since it was read?
         if self.settings.borrow().brir_set_meta.as_ref().is_some_and(|m| m.key != *self.set_used.borrow()) {
             self.swap_set();
         }
-        self.enter(session).await;
-        Ok(())
+        self.enter(session)
     }
 
-    /// Switch the chain to Spatial and let the sound in.
-    async fn enter(self: &Rc<Self>, session: u32) {
+    /// Let the sound in, and follow it.
+    fn enter(self: &Rc<Self>, session: u32) -> Result<(), JsValue> {
         self.cancel(FADE);
         reflect_set(&self.js(), "__spatialPlaying", &true.into());
-        let _ = self.wait("syncBinauralChain", &[]).await;
-        if session != self.session.get() {
-            return;
-        }
-        {
-            let run = self.run.borrow();
-            let Some(run) = run.as_ref() else { return };
-            // Back from silence: at the right level from the first sample (honouring shared player mute).
-            let (_, muted) = crate::app::controls::player_volume();
-            let s = self.settings.borrow();
-            let level = if muted { 0.0 } else { model::gain(s.volume_db + s.preamp_db) };
-            reflect_set(&reflect_get(&run.gain, "gain"), "value", &level.into());
-            call_method(&run.gain, "connect", &[reflect_get(&self.bridge("getAudioEngine", &[]), "binauralBus")]);
-        }
-        self.node(&[("play", true.into())]);
+        output::play()?;
         self.phase.set(Phase::Playing);
         self.call("wakeAudioMeterLoop", &[]);
         self.describe();
+        self.render_now();
         self.render_transport();
         self.media_session();
+        let a = self.clone();
+        spawn_local(async move {
+            loop {
+                crate::js::sleep(250).await;
+                if session != a.session.get() || !a.follow_deck() {
+                    return;
+                }
+            }
+        });
+        Ok(())
+    }
+
+    /// Where the deck is, what the decoder found out, and whether it is at the end. False: no more.
+    fn follow_deck(self: &Rc<Self>) -> bool {
+        let deck = output::deck();
+        if let Some(e) = deck.error() {
+            self.fail(&e);
+            return false;
+        }
+        let stats = self.run.borrow().as_ref().map(|r| r.link.stats()).unwrap_or_default();
+        if stats.units > 0 && self.stream.get().latency == 0.0 {
+            self.stream.set(Stream {
+                objects: stats.objects.map_or(0.0, f64::from),
+                complexity: stats.complexity.map_or(0.0, f64::from),
+                latency: stats.latency as f64,
+            });
+            self.render_now();
+        }
+        if deck.ended() {
+            self.ended();
+            // The same track again goes on with this session.
+            return self.playing() && output::deck().playing();
+        }
+        self.moved(deck.at());
+        true
     }
 
     /// Fade out, then hand the chain back.
     fn leave(self: &Rc<Self>) {
-        self.node(&[("play", false.into())]);
+        if let Some(deck) = output::known() {
+            deck.pause();
+        }
         self.timer(FADE, FADE_MS, |a| {
             if a.phase.get() == Phase::Stopped {
                 a.drop_run();
-                a.drop_worker();
-            } else if let Some(run) = a.run.borrow().as_ref() {
-                call_method(&run.gain, "disconnect", &[]);
             }
             a.hand_back();
         });
@@ -967,46 +875,13 @@ impl Spatial {
     fn hand_back(&self) {
         if dom::bool_prop(&self.js(), "__spatialPlaying") {
             reflect_set(&self.js(), "__spatialPlaying", &false.into());
-            self.call("syncBinauralChain", &[]);
         }
     }
 
+    /// The decoder and the fold go with the track.
     fn drop_run(&self) {
-        if let Some(run) = self.run.take() {
-            let port = reflect_get(&run.node, "port");
-            call_method(&port, "postMessage", &[object(&[("end", true.into())])]);
-            reflect_set(&port, "onmessage", &JsValue::NULL);
-            call_method(&run.node, "disconnect", &[]);
-            call_method(&run.gain, "disconnect", &[]);
-        }
-    }
-
-    fn drop_worker(&self) {
-        if self.tape.borrow().is_some() {
-            return;
-        }
-        if let Some(worker) = self.worker.take() {
-            reflect_set(&worker, "onmessage", &JsValue::NULL);
-            reflect_set(&worker, "onerror", &JsValue::NULL);
-            call_method(&worker, "terminate", &[]);
-        }
-    }
-
-    /// Let a waiting recording have the worker's blocks.
-    fn send_tape(&self) {
-        let (Some(worker), Some(tape)) = (self.worker.borrow().clone(), &mut *self.tape.borrow_mut()) else { return };
-        if let Some(port) = tape.port.take() {
-            let message = object(&[("cmd", "tape".into()), ("port", port.clone()), ("rate", tape.rate.into()), ("gain", self.preamp().into())]);
-            call_method(&worker, "postMessage", &[message, Array::of1(&port).into()]);
-        }
-    }
-
-    /// The recording has everything; free what only it kept.
-    fn taped(self: &Rc<Self>) {
-        match self.phase.get() {
-            Phase::Stopped => self.drop_worker(),
-            Phase::Paused => self.timer(IDLE, IDLE_MS, |a| a.release()),
-            _ => {}
+        if self.run.take().is_some() {
+            output::deck().unload();
         }
     }
 
@@ -1014,7 +889,6 @@ impl Spatial {
     fn release(&self) {
         self.session.set(self.session.get() + 1);
         self.drop_run();
-        self.drop_worker();
     }
 
     fn pause(self: &Rc<Self>) {
@@ -1033,8 +907,7 @@ impl Spatial {
 
     fn play(self: &Rc<Self>) {
         let Some((key, _)) = self.current() else { return };
-        let engine = reflect_get(&self.bridge("getAudioEngine", &[]), "ctx");
-        let ready = self.run.borrow().as_ref().is_some_and(|r| r.key == key && r.opened && r.ctx == engine);
+        let ready = self.run.borrow().as_ref().is_some_and(|r| r.key == key);
         if self.phase.get() != Phase::Paused || !ready {
             if !self.playing() {
                 self.start();
@@ -1044,12 +917,10 @@ impl Spatial {
         let session = self.session.get() + 1;
         self.session.set(session);
         self.cancel(IDLE);
-        self.phase.set(Phase::Playing);
-        self.call("resumeAutoSuspendedContext", &[]);
-        call_method(&engine, "resume", &[]);
         call_method(&self.bridge("getAudioEl", &[]), "pause", &[]);
-        let a = self.clone();
-        spawn_local(async move { a.enter(session).await });
+        if let Err(e) = self.enter(session) {
+            self.fail(&text(&e));
+        }
     }
 
     fn toggle(self: &Rc<Self>) {
@@ -1075,14 +946,15 @@ impl Spatial {
         }
         let at = seconds.clamp(0.0, self.length().unwrap_or(f64::MAX));
         self.position.set(at);
-        self.post(&[("cmd", "seek".into()), ("at", at.into())]);
+        if self.run.borrow().is_some() {
+            output::deck().seek(at);
+        }
         self.clear_scene();
         self.render_time();
     }
 
     fn length(&self) -> Option<f64> {
-        let opened = self.run.borrow().as_ref().is_some_and(|r| r.opened);
-        if opened { Some(self.duration.get()) } else { self.current()?.1.duration_sec }
+        if self.run.borrow().is_some() { Some(self.duration.get()) } else { self.current()?.1.duration_sec }
     }
 
     fn ended(self: &Rc<Self>) {
@@ -1090,7 +962,8 @@ impl Spatial {
             return;
         }
         if self.settings.borrow().repeat == "one" {
-            return self.seek(0.0);
+            self.seek(0.0);
+            return output::deck().play();
         }
         let next = self.library.borrow().after_end(&self.settings.borrow(), js_sys::Math::random());
         match next {
@@ -1128,7 +1001,9 @@ impl Spatial {
     /// Another track is current: nothing of the last one is shown.
     fn track_changed(&self) {
         self.position.set(0.0);
-        self.node(&[("play", false.into())]);
+        if let Some(deck) = output::known() {
+            deck.pause();
+        }
         self.clear_scene();
         self.render_list();
         self.render_now();
@@ -1145,36 +1020,12 @@ impl Spatial {
 // What the sound shows ---------------------------------------------------
 
 impl Spatial {
-    /// The moments of a block that starts now. They are drawn by `tick`, with
-    /// the meters: the page then wakes up and repaints once for both.
-    fn receive(&self, values: &[f32]) {
-        let (now, mut rest, mut first) = (self.now(), values, None);
-        let mut moments = self.moments.borrow_mut();
-        while let Some((&count, more)) = rest.split_first() {
-            let (frame, more) = more.split_at((count as usize).min(more.len()));
-            rest = more;
-            let Some(&seconds) = frame.first() else { continue };
-            let first = *first.get_or_insert(seconds);
-            moments.push_back((now + f64::from(seconds - first) * 1000.0, frame.to_vec()));
-        }
-        // Nobody draws while the page sleeps.
-        while moments.len() > 16 {
-            moments.pop_front();
-        }
-    }
-
-    fn now(&self) -> f64 {
-        call_method(&reflect_get(&self.js(), "performance"), "now", &[]).and_then(|v| v.as_f64()).unwrap_or(0.0)
-    }
-
     /// Show what is heard now; called at the rate of the meters.
     fn tick(&self) {
-        let (now, mut due) = (self.now(), Vec::new());
-        {
-            let mut moments = self.moments.borrow_mut();
-            while moments.front().is_some_and(|m| m.0 <= now) {
-                due.extend(moments.pop_front().map(|m| m.1));
-            }
+        let (Some(deck), false) = (output::known(), self.phase.get() != Phase::Playing) else { return };
+        let mut due = Vec::new();
+        if let Some(run) = self.run.borrow().as_ref() {
+            run.link.due(deck.at(), &mut due);
         }
         let last = due.len();
         for (i, frame) in due.iter().enumerate() {
@@ -1182,37 +1033,45 @@ impl Spatial {
         }
     }
 
-    /// Take over a moment, and draw it if it is the `latest`.
-    fn show(&self, frame: &[f32], latest: bool) {
-        let Some((seconds, rest)) = frame.split_first() else { return };
-        if self.phase.get() == Phase::Stopped {
+    fn now(&self) -> f64 {
+        call_method(&reflect_get(&self.js(), "performance"), "now", &[]).and_then(|v| v.as_f64()).unwrap_or(0.0)
+    }
+
+    /// The place in the track: time and details follow once a second.
+    fn moved(&self, seconds: f64) {
+        let before = self.position.replace(seconds);
+        if before.floor() == seconds.floor() {
             return;
         }
-        let seconds = f64::from(*seconds);
-        let before = self.position.replace(seconds);
-        if before.floor() != seconds.floor() {
-            self.render_time();
-            self.media_position();
-            let details = self.doc.query_selector("[data-dock=\"bottom\"]:not([hidden]) [data-drawer-panel=\"spatial-details\"]:not([hidden])");
-            if self.visible.get() && details.is_ok_and(|d| d.is_some()) {
-                self.post(&[("cmd", "stats".into())]);
+        self.render_time();
+        self.media_position();
+        let details = self.doc.query_selector("[data-dock=\"bottom\"]:not([hidden]) [data-drawer-panel=\"spatial-details\"]:not([hidden])");
+        if self.visible.get() && details.is_ok_and(|d| d.is_some()) {
+            let stats = self.run.borrow().as_ref().map(|r| r.link.stats());
+            if let Some(stats) = stats {
+                self.render_stats(&stats);
             }
         }
-        if rest.len() < SPEAKERS.len() || !self.visible.get() {
+    }
+
+    /// Take over a moment, and draw it if it is the `latest`.
+    fn show(&self, frame: &Frame, latest: bool) {
+        self.moved(frame.seconds);
+        if !self.visible.get() {
             return;
         }
-        let (levels, dots) = rest.split_at(SPEAKERS.len());
         let show = self.settings.borrow().show_objects;
-        let dots: Vec<Dot> = dots
-            .chunks_exact(5)
+        let dots: Vec<Dot> = frame
+            .dots
+            .iter()
             .filter(|_| show)
-            .map(|d| Dot { object: d[0] as u32, at: [d[1], d[2], d[3]].map(f64::from), size: f64::from(d[4]) })
+            .map(|d| Dot { object: d.object, at: d.at.map(f64::from), size: f64::from(d.size) })
             .collect();
         if latest {
             self.count_objects(show.then_some(dots.len()));
         }
         if let Some(scene) = self.scene.borrow_mut().as_mut() {
-            scene.sound(seconds, levels, dots);
+            scene.sound(frame.seconds, &frame.speakers, dots);
             if latest {
                 scene.draw_sound();
             }
@@ -1230,7 +1089,6 @@ impl Spatial {
     }
 
     fn clear_scene(&self) {
-        self.moments.borrow_mut().clear();
         self.count_objects(None);
         if let Some(scene) = self.scene.borrow_mut().as_mut() {
             scene.clear();
@@ -1367,24 +1225,16 @@ impl Spatial {
         }
     }
 
-    fn render_stats(&self, stats: &JsValue) {
-        if self.phase.get() == Phase::Stopped {
-            return;
-        }
-        let n = |key: &str| number(stats, key);
-        let known = |key: &str| if n(key) == f64::from(u32::MAX) { String::new() } else { format!("{:.0}", n(key)) };
-        let times = |of: &str| {
-            format!("{:.2} / {:.2} / {:.2} ms", n(&format!("{of}_mean_ms")), n(&format!("{of}_p95_ms")), n(&format!("{of}_max_ms")))
-        };
+    fn render_stats(&self, stats: &Stats) {
+        let times = |[mean, p95, max]: [f64; 3]| format!("{mean:.2} / {p95:.2} / {max:.2} ms");
         self.render_rows("spatialDecoderStats", &[
-            ("Profile", dom::str_prop(stats, "profile")),
-            ("Downmix", known("downmix_index")),
-            ("Frames decoded", known("decoded_access_units")),
-            ("Decode mean/p95/max", times("decode")),
-            ("Render mean/p95/max", times("render")),
-            ("Total mean/p95/max", times("total")),
-            ("Faster than real time", format!("{:.0}×", n("realtime_factor"))),
-            ("Dropouts", self.underruns.get().to_string()),
+            ("Profile", stats.profile.clone()),
+            ("Frames decoded", stats.units.to_string()),
+            ("Decode mean/p95/max", times(stats.decode)),
+            ("Render mean/p95/max", times(stats.render)),
+            ("Total mean/p95/max", times(stats.total)),
+            ("Faster than real time", format!("{:.0}×", stats.times_real_time)),
+            ("Dropouts", output::known().map_or(0, |d| d.late()).to_string()),
         ]);
     }
 
@@ -1454,9 +1304,9 @@ impl Spatial {
         self.set_text("spatialPlaylistMeta", &format!("{} · {}", count(n), model::time(library.seconds())));
         let size: f64 = library.tracks.values().map(|t| t.size_bytes).sum();
         self.set_text("spatialStorageLine", &if library.tracks.is_empty() {
-            "Tracks stay in this browser after a reload.".into()
+            "Tracks stay on this Mac.".into()
         } else {
-            format!("{} · {} saved in this browser", count(library.tracks.len()), model::bytes(size))
+            format!("{} · {} saved on this Mac", count(library.tracks.len()), model::bytes(size))
         });
         let Some(list) = self.el("spatialPlaylistTracks") else { return };
         list.set_text_content(None);
@@ -1652,31 +1502,29 @@ impl Spatial {
         }
     }
 
-    /// Read the tags in a worker of its own, so playback never waits for it.
+    /// Read the tags on a thread of its own, so nothing waits for it.
     fn probe(self: &Rc<Self>, files: Vec<(String, JsValue)>) {
-        let left = Cell::new(files.len());
-        let worker = self.new_worker(move |a, worker, message| {
-            let error = reflect_get(&message, "error").as_string();
-            if let Some(error) = &error {
-                a.toast(&format!("Spatial: {error}"), "error");
-            } else {
-                a.probed(&dom::str_prop(&message, "probe"), &reflect_get(&message, "found"));
-            }
-            left.set(left.get() - 1);
-            if left.get() == 0 || error.is_some() {
-                call_method(worker, "terminate", &[]);
-                a.save();
+        let files: Vec<_> = files.into_iter().map(|(key, f)| (key, webish::files::shared(&f))).collect();
+        let (tx, mut found) = mpsc::unbounded();
+        std::thread::spawn(move || {
+            for (key, bytes) in files {
+                let media = bytes.ok_or("The file cannot be read.".to_string()).and_then(joc::probe);
+                let _ = tx.unbounded_send((key, media));
             }
         });
-        let Ok(worker) = worker else { return self.toast("The Spatial worker did not start.", "error") };
-        for (key, file) in files {
-            call_method(&worker, "postMessage", &[object(&[("cmd", "probe".into()), ("key", key.into()), ("file", file)])]);
-        }
+        let a = self.clone();
+        spawn_local(async move {
+            while let Some((key, media)) = found.next().await {
+                a.probed(&key, media);
+            }
+            a.save();
+        });
     }
 
-    fn probed(self: &Rc<Self>, key: &str, found: &JsValue) {
-        let error = dom::str_prop(found, "probeError");
-        if !error.is_empty() {
+    fn probed(self: &Rc<Self>, key: &str, found: Result<spatial::media::Media, String>) {
+        let found = match found {
+            Ok(found) => found,
+            Err(error) => {
             let name = self.library.borrow().tracks.get(key).map(|t| t.name.clone()).unwrap_or_default();
             self.toast(&format!("{name}: {error}"), "error");
             // Not a file this player can open: do not keep it.
@@ -1688,16 +1536,14 @@ impl Spatial {
                     l.current_key = l.active().track_keys.first().cloned();
                 }
             });
-        }
-        let art = reflect_get(found, "art");
-        reflect_set(found, "art", &JsValue::UNDEFINED);
-        if let Some(track) = self.audio.borrow_mut().get_mut(key) {
-            track.art = if art.is_object() { artwork(&art, "") } else { None };
-        }
-        if let Some(json) = js_sys::JSON::stringify(found).ok().and_then(|s| s.as_string()) {
-            if let Some(tags) = self.library.borrow_mut().tracks.get_mut(key) {
-                tags.merge(&json);
             }
+        };
+        let art = &found.tags.art;
+        if let Some(track) = self.audio.borrow_mut().get_mut(key) {
+            track.art = if art.is_empty() { None } else { artwork(&js_sys::Uint8Array::from(&art[..]).into(), "") };
+        }
+        if let Some(tags) = self.library.borrow_mut().tracks.get_mut(key) {
+            tags.merge(&model::found(&found).to_string());
         }
         self.render_list();
         if self.library.borrow().current_key.as_deref() == Some(key) {
@@ -1729,7 +1575,6 @@ impl Spatial {
     fn update_visible(self: &Rc<Self>) {
         let on = self.window_tab() == "spatial" && !self.doc.hidden();
         if self.visible.replace(on) != on {
-            self.post(&[("cmd", "visible".into()), ("on", on.into())]);
             if on {
                 self.render_time();
                 self.draw_scene();
@@ -2173,36 +2018,22 @@ pub fn room_changed(new_data: bool) {
     }
 }
 
-/// Record the player: the port that gets its sound (planar blocks, null at the
-/// end) and the sample rate. It may start before or during playback, and gets
-/// nothing while the player is silent.
+/// Record the player: the port that gets its sound and the sample rate.
 pub fn start_tape() -> Result<(JsValue, f64), JsValue> {
-    let player = PLAYER.with_borrow(Clone::clone).ok_or("The Spatial player is not available.")?;
-    let ctx = player.call("ensureAudioContextInitialized", &[]);
-    let rate = number(&ctx, "sampleRate");
-    if rate <= 0.0 {
-        return Err("There is no audio output.".into());
-    }
-    let channel = web_sys::MessageChannel::new()?;
-    player.tape.replace(Some(Recorded { port: Some(channel.port1().into()), rate }));
-    player.send_tape();
-    Ok((channel.port2().into(), rate))
+    Err("Recording is not part of this version yet".into())
 }
 
-pub fn end_tape() {
-    let Some(player) = PLAYER.with_borrow(Clone::clone) else { return };
-    let Some(tape) = player.tape.take() else { return };
-    match tape.port {
-        // It never played.
-        Some(port) => drop(call_method(&port, "postMessage", &[JsValue::NULL])),
-        None => player.post(&[("cmd", "untape".into())]),
-    }
+pub fn end_tape() {}
+
+/// Of the player's own gain, in dB.
+pub fn preamp_db() -> f64 {
+    PLAYER.with_borrow(|p| p.as_ref().map_or(0.0, |p| p.settings.borrow().preamp_db))
 }
 
-/// Immediately discard a paused Spatial worker when the tab is hidden to reclaim 40-60 MB.
+/// A paused track's decoder and speakers go at once when the window is hidden.
 pub fn on_hidden() {
     let Some(player) = PLAYER.with_borrow(Clone::clone) else { return };
-    if player.phase.get() == Phase::Paused && player.tape.borrow().is_none() {
+    if player.phase.get() == Phase::Paused {
         player.cancel(IDLE);
         player.release();
     }
@@ -2221,18 +2052,15 @@ pub fn init(window: &Window) {
         restore: Cell::new(Restore::Waiting),
         phase: Cell::new(Phase::Stopped),
         session: Cell::new(0),
-        worker: RefCell::default(),
         run: RefCell::default(),
         stream: Cell::default(),
         position: Cell::new(0.0),
         duration: Cell::new(0.0),
         seeking: Cell::new(false),
-        moments: RefCell::default(),
         scene: RefCell::new(Scene::new(room, sound, bars)),
         selected: Cell::new(0),
         visible: Cell::new(false),
         shown_objects: Cell::new(None),
-        underruns: Cell::new(0),
         generating: Cell::new(false),
         set_used: RefCell::default(),
         fetched: Cell::new(0.0),
@@ -2240,7 +2068,6 @@ pub fn init(window: &Window) {
         render_ms: Cell::new(0.0),
         making: Default::default(),
         timers: Default::default(),
-        tape: RefCell::default(),
     });
     player.wire();
     player.sync();

@@ -1,0 +1,30 @@
+[package]
+name = "openjoc-sofa"
+version.workspace = true
+description = "Strict, read-only SimpleFreeFieldHRIR SOFA ingestion for OpenJOC"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+exclude = ["assets/*.ojhrtf"]
+
+[features]
+orientation-profile = []
+default = ["embedded-builtin-hrtf"]
+embedded-builtin-hrtf = [
+    "dep:openjoc-hrtf-sadie-ii-d1-ku100",
+    "dep:openjoc-hrtf-sadie-ii-d2-kemar",
+]
+
+[dependencies]
+openjoc-hrtf-sadie-ii-d1-ku100 = { version = "0.22.1", path = "../openjoc-hrtf-sadie-ii-d1-ku100", optional = true }
+openjoc-hrtf-sadie-ii-d2-kemar = { version = "0.22.1", path = "../openjoc-hrtf-sadie-ii-d2-kemar", optional = true }
+openjoc-render = { version = "0.22.1", path = "../openjoc-render" }
+hdf5-pure = "0.47.0"
+sha2 = "0.10"
+
+[dev-dependencies]
+openjoc-render = { version = "0.22.1", path = "../openjoc-render" }
+
+[lints]
+workspace = true

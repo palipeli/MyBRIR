@@ -49,6 +49,7 @@ def players(html):
 
 def direct(html):
     """No proxy for datasets (owner, 2026-12-31): only a web page needs one."""
+    html = html.replace("Tracks stay in this browser after a reload.", "Tracks stay on this Mac.")
     return without(html, html[html.rindex("<div>", 0, html.index('id="advCorsProxy"')):html.index('id="advCorsProxy"')], "div")
 
 

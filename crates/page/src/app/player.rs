@@ -4,7 +4,7 @@
 use std::{cell::{Cell, RefCell}, sync::Arc};
 
 use futures_util::StreamExt;
-use mac_core::{deck::{set_aside, Deck}, follow::{Event, Report, Status}, service::Service, sound::Settings};
+use mac_core::{deck::Deck, follow::{Event, Report, Status}, service::Service, sound::Settings};
 
 use super::{briq, engine::{self, audio_el}, live, sound};
 use crate::{args, js::*};
@@ -43,10 +43,11 @@ fn bytes_of(v: &J) -> Vec<u8> {
 }
 
 pub async fn load(file: &J, name: &str) -> R<()> {
-    let bytes = bytes_of(&file.ask("arrayBuffer", &[]).await?);
+    let held = match webish::files::shared(&file.0) {
+        Some(held) => held,
+        None => Arc::new(bytes_of(&file.ask("arrayBuffer", &[]).await?)),
+    };
     TURN.set(TURN.get() + 1);
-    let held = set_aside(&bytes).map_err(|e| error(&format!("{name}: {e}")))?;
-    drop(bytes);
     let seconds = deck().load(held, name).map_err(|e| error(&format!("{name}: {e}")))?;
     let el = audio_el();
     for (k, v) in [("paused", true), ("ended", false)] {
@@ -97,7 +98,7 @@ fn play() -> R<()> {
     }
     let deck = deck();
     if SERVICE.with_borrow(Option::is_none) {
-        let Some((service, mut reports)) = sound::tracks(deck.clone()) else { return Err(error("there is no sound engine in this run")) };
+        let Some((service, mut reports)) = sound::tracks(deck.clone(), false) else { return Err(error("there is no sound engine in this run")) };
         SERVICE.set(Some(service));
         spawn(async move {
             while let Some(r) = reports.next().await {
@@ -124,6 +125,9 @@ fn play() -> R<()> {
             }
             let el = audio_el();
             el.set("currentTime", deck.at());
+            if let Some(e) = deck.error() {
+                super::toast::show(&format!("Playback: {e}"), "error", Some("playerErrorToast"));
+            }
             if deck.ended() {
                 el.set("paused", true);
                 el.set("ended", true);
