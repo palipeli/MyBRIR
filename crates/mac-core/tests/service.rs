@@ -90,7 +90,9 @@ impl System for Noisy {
     fn pulse(&mut self, _: &mut ()) -> Pulse {
         Pulse { calls: self.0.outputs.load(Relaxed) as u64 + Instant::now().elapsed().subsec_nanos() as u64 + 1, peak: 1.0, ..Default::default() }
     }
-    fn guard(&mut self, _: Option<&str>) {}
+    fn guard(&mut self, _: Option<&str>) -> Result<(), String> {
+        Ok(())
+    }
     fn refresh(&mut self) {
         self.0.refreshes.fetch_add(1, Relaxed);
         self.costly();

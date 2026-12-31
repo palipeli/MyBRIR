@@ -1068,11 +1068,15 @@ pub fn run(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated) {
         let server = window_server();
         let (cpu, _) = usage();
         spent();
+        let threads = std::env::var_os("MYBRIR_THREADS").map(|_| crate::threads::Threads::now());
         wait(app, seconds);
         let (after, memory) = usage();
+        if let Some(before) = threads {
+            println!("  {}", crate::threads::Threads::now().since(&before));
+        }
         let server = 100.0 * (window_server() - server) / seconds;
         let (n, t) = spent();
-        println!("{name}: {:.1}% CPU, {n} frames of {:.1} ms, {memory:.1} MB; window server {server:.1}%", 100.0 * (after - cpu) / seconds, 1e3 * t / n.max(1) as f64);
+        println!("{name}: {:.2}% CPU, {n} frames of {:.1} ms, {memory:.1} MB; window server {server:.1}%", 100.0 * (after - cpu) / seconds, 1e3 * t / n.max(1) as f64);
     };
     let check = |ok: bool, what: String| println!("{} {what}", if ok { "ok  " } else { "FAIL" });
     let click = |at: (f64, f64)| {

@@ -72,8 +72,8 @@ pub trait System {
     /// Taps the others and plays to `output`. `make` gets the rate and the frames of a call.
     fn open(&mut self, output: &Output, block: usize, make: &mut dyn FnMut(f64, usize) -> Result<Mixer, String>) -> Result<Self::Route, String>;
     fn pulse(&mut self, route: &mut Self::Route) -> Pulse;
-    /// Tells the guard which device to restart if we die, or that there is none.
-    fn guard(&mut self, uid: Option<&str>);
+    /// Tells the guard which device to restart if we die, or that there is none. On an error nothing may be opened.
+    fn guard(&mut self, uid: Option<&str>) -> Result<(), String>;
     /// Something changed: listen to what there is now.
     fn refresh(&mut self) {}
 }
@@ -223,7 +223,8 @@ impl<S: System> Follow<S> {
         if let Some(o) = self.open.take() {
             drop(o.route);
             self.memo = o.desk.into_memo();
-            self.system.guard(None);
+            // Without a guard there is none to tell.
+            let _ = self.system.guard(None);
             self.scope.clear();
         }
     }
@@ -364,10 +365,12 @@ impl<S: System> Follow<S> {
             Ok(output) => output,
             Err(e) => return self.fail(e, now),
         };
+        // Told before: the others are muted as soon as the tap is read, and opening may never return.
+        if let Err(e) = self.system.guard(Some(&output.uid)) {
+            return self.fail(e, now);
+        }
         let (settings, forced, mut memo, mut made) = (&self.settings, self.forced, self.memo.take(), None);
         let (mut chain_error, mut frames, scope) = (None, 0, &self.scope);
-        // Told before: the others are muted as soon as the tap is read, and opening may never return.
-        self.system.guard(Some(&output.uid));
         let route = self.system.open(&output, self.block, &mut |rate, block| {
             let step = forced.unwrap_or(block);
             let (mixer, desk) = mixer(settings, rate, step, memo.take()).or_else(|e| {
@@ -387,7 +390,7 @@ impl<S: System> Follow<S> {
             }
             (route, _) => {
                 let why = route.err().unwrap_or_else(|| "No engine was made.".into());
-                self.system.guard(None);
+                let _ = self.system.guard(None);
                 self.fail(why, now);
             }
         }

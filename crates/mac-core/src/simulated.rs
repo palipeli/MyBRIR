@@ -45,7 +45,7 @@ impl Running {
     fn new(block: usize, mut call: impl FnMut(&mut [f32], &mut [f32]) + Send + 'static) -> Running {
         let (stop, calls) = (Arc::<AtomicBool>::default(), Arc::<AtomicU64>::default());
         let (stopped, called) = (stop.clone(), calls.clone());
-        let thread = std::thread::spawn(move || {
+        let thread = std::thread::Builder::new().name("simulated device".into()).spawn(move || {
             let (mut left, mut right, begun) = (vec![0.0; block], vec![0.0; block], Instant::now());
             for n in 1u64.. {
                 if stopped.load(Relaxed) {
@@ -57,7 +57,7 @@ impl Running {
                 std::thread::sleep(due.saturating_sub(begun.elapsed()));
             }
         });
-        Running { stop, calls, thread: Some(thread) }
+        Running { stop, calls, thread: Some(thread.expect("a thread")) }
     }
 }
 
@@ -101,7 +101,9 @@ impl System for Simulated {
     fn pulse(&mut self, route: &mut Running) -> Pulse {
         Pulse { calls: route.calls.load(Relaxed), peak: LEVEL, delay: [30.0, 20.0] }
     }
-    fn guard(&mut self, _: Option<&str>) {}
+    fn guard(&mut self, _: Option<&str>) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 /// The same nothing for the tracks of a deck.
@@ -128,5 +130,7 @@ impl System for Tracks {
     fn pulse(&mut self, route: &mut Running) -> Pulse {
         Pulse { calls: route.calls.load(Relaxed), peak: 1.0, delay: [0.0, 20.0] }
     }
-    fn guard(&mut self, _: Option<&str>) {}
+    fn guard(&mut self, _: Option<&str>) -> Result<(), String> {
+        Ok(())
+    }
 }

@@ -15,5 +15,9 @@ objc2-core-audio.workspace = true
 objc2-core-audio-types.workspace = true
 
 [[bin]]
+name = "mybrir-guard"
+path = "src/bin/guard.rs"
+
+[[bin]]
 name = "tap-spike"
 path = "src/bin/tap_spike.rs"
