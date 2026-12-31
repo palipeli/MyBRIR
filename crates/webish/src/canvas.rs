@@ -160,7 +160,25 @@ struct Line {
     descent: f64,
 }
 
-fn line(text: &str, s: &Style) -> Line {
+/// The last texts, shaped: the meters write the same few numbers again and again.
+fn line(text: &str, s: &Style) -> Rc<Line> {
+    type Key = (String, String, [u32; 3], bool);
+    thread_local!(static MADE: RefCell<std::collections::HashMap<Key, Rc<Line>>> = RefCell::default());
+    let key = (text.to_string(), s.family.to_string(), [s.size.to_bits(), s.weight.to_bits(), s.spacing.to_bits()], s.italic);
+    if let Some(l) = MADE.with_borrow(|m| m.get(&key).cloned()) {
+        return l;
+    }
+    let made = Rc::new(shape(text, s));
+    MADE.with_borrow_mut(|m| {
+        if m.len() >= 128 {
+            m.clear();
+        }
+        m.insert(key, made.clone());
+    });
+    made
+}
+
+fn shape(text: &str, s: &Style) -> Line {
     TEXTS.with_borrow_mut(|t| {
         let t = t.get_or_insert_with(|| Texts { fonts: FontContext::new(), layouts: LayoutContext::new() });
         let mut b = t.layouts.ranged_builder(&mut t.fonts, text, 1.0, false);

@@ -113,8 +113,19 @@ pub fn name(s: &str) -> blitz_dom::QualName {
     blitz_dom::QualName::new(None, blitz_dom::ns!(), s.into())
 }
 
+pub type Font = Arc<dyn AsRef<[u8]> + Send + Sync>;
+
+/// The page's fonts of a folder, mapped: macOS can take their memory back.
+pub fn fonts(folder: &str) -> std::io::Result<Vec<Font>> {
+    ["regular", "bold"].iter().map(|n| {
+        let file = std::fs::File::open(format!("{folder}/meslo-{n}.ttf"))?;
+        // SAFETY: a part of the app, which nobody writes to while it runs.
+        Ok(Arc::new(unsafe { memmap2::Mmap::map(&file)? }) as Font)
+    }).collect()
+}
+
 /// `html` with its styles inside. `folder` has the pictures it names, `fonts` are TTF files.
-pub fn load(html: &str, folder: PathBuf, fonts: Vec<Vec<u8>>, size: Size) -> BaseDocument {
+pub fn load(html: &str, folder: PathBuf, fonts: Vec<Font>, size: Size) -> BaseDocument {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
         // The page's rules use both; `blitz-dom` leaves them off.
@@ -123,7 +134,7 @@ pub fn load(html: &str, folder: PathBuf, fonts: Vec<Vec<u8>>, size: Size) -> Bas
     });
     let mut context = FontContext::new();
     for font in fonts {
-        context.collection.register_fonts(font.into(), None);
+        context.collection.register_fonts(peniko::Blob::new(font), None);
     }
     webish::canvas::set_fonts(context.clone());
     let config = DocumentConfig {

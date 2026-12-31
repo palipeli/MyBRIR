@@ -161,6 +161,7 @@ pub fn settings() -> Heard {
         on: e.bool("dspActive"),
         gain_db,
         muted,
+        background: super::quick::hidden() || !super::quick::focused(),
         limiter: e.bool("limiterEnabled"),
         output: super::settings::output(),
     };

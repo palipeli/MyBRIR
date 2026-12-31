@@ -169,6 +169,8 @@ impl Frame {
     pub fn record(draw: impl FnOnce(&mut Scene)) -> Frame {
         let mut scene = Scene::new();
         draw(&mut scene);
+        // Kept until the next one: 0.3 MB less.
+        scene.commands.shrink_to_fit();
         // Nothing is seen outside the layers around it.
         let mut around: Vec<Rect> = Vec::new();
         let everywhere = Rect::new(-1e6, -1e6, 1e6, 1e6);

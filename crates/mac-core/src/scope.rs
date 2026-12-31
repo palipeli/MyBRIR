@@ -68,9 +68,8 @@ impl Scope {
         }
         let at = self.at.load(Relaxed);
         for (side, from) in self.sides.iter().zip([left, right]) {
-            for (i, x) in from.iter().enumerate() {
-                side[(at + i) % HELD].store(x.to_bits(), Relaxed);
-            }
+            let (first, rest) = from.split_at(from.len().min(HELD - at % HELD));
+            side[at % HELD..].iter().zip(first).chain(side.iter().zip(rest)).for_each(|(to, x)| to.store(x.to_bits(), Relaxed));
         }
         self.at.store(at.wrapping_add(left.len()), Release);
     }
@@ -89,8 +88,15 @@ impl Scope {
     /// The same, added to what is in `to`: several players are heard together.
     pub fn add_last(&self, side: usize, to: &mut [f32]) {
         let (at, n) = (self.at.load(Acquire), to.len());
-        for (i, x) in to.iter_mut().enumerate() {
-            *x += f32::from_bits(self.sides[side][at.wrapping_sub(n).wrapping_add(i) % HELD].load(Relaxed));
+        // Nothing has played here yet.
+        if at == 0 {
+            return;
+        }
+        // The ring's end lies in the middle of them, or not.
+        let from = at.wrapping_sub(n) % HELD;
+        let (first, rest) = to.split_at_mut(n.min(HELD - from));
+        for (to, held) in [(first, &self.sides[side][from..]), (rest, &self.sides[side][..])] {
+            to.iter_mut().zip(held).for_each(|(x, h)| *x += f32::from_bits(h.load(Relaxed)));
         }
     }
 }
@@ -135,10 +141,23 @@ impl Analyser {
             return to.fill(f32::NEG_INFINITY);
         }
         for ((s, c), out) in self.smooth.iter_mut().zip(&self.bins).zip(to) {
-            *s = keep * *s + (1.0 - keep) * c.norm() * scale;
-            *out = 20.0 * s.log10();
+            // Not `norm`: that takes care of numbers that do not come here, and a third of the time.
+            *s = keep * *s + (1.0 - keep) * (c.re * c.re + c.im * c.im).sqrt() * scale;
+            *out = db(*s);
         }
     }
+}
+
+/// `20 * log10(x)` within 0.001 dB, for many at once.
+#[inline(always)]
+fn db(x: f32) -> f32 {
+    let bits = x.to_bits();
+    // The exponent, and the number between 2/3 and 4/3 that is left.
+    let e = (bits as i32 - 0x3f2a_aaab) >> 23;
+    let m = f32::from_bits((bits as i32 - (e << 23)) as u32) - 1.0;
+    let ln = m * (1.0 + m * (-0.5 + m * (0.333_333_33 + m * (-0.25 + m * (0.2 + m * (-0.166_666_67 + m * (0.142_857_15 - 0.125 * m)))))));
+    let out = (e as f32 * std::f32::consts::LN_2 + ln) * (20.0 / std::f32::consts::LN_10);
+    if x < 1e-30 { f32::NEG_INFINITY } else { out }
 }
 
 #[cfg(test)]
@@ -161,6 +180,12 @@ mod tests {
         assert_eq!(out, [49996.0, 49997.0, 49998.0, 49999.0]);
         s.last(1, &mut out);
         assert_eq!(out[3], 50000.0);
+    }
+
+    #[test]
+    fn decibels_are_close() {
+        let worst = (0..200_000).map(|i| 10f32.powf(-9.0 + 9.5 * i as f32 / 200_000.0)).map(|x| (db(x) - 20.0 * x.log10()).abs()).fold(0.0, f32::max);
+        assert!(worst < 0.001 && db(0.0) == f32::NEG_INFINITY, "{worst}");
     }
 
     /// A sine in the middle of a bin: half its amplitude times the window's mean, 0.42.

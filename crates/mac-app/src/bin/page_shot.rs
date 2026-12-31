@@ -11,7 +11,7 @@ fn main() {
     let read = |p: &str| std::fs::read_to_string(p).unwrap_or_else(|e| panic!("{p}: {e}"));
     let css: String = a[1].split(',').map(read).collect();
     let html = read(&a[0]).replacen("</head>", &format!("<style>{css}</style></head>"), 1);
-    let fonts: Vec<Vec<u8>> = ["regular", "bold"].iter().map(|n| std::fs::read(format!("{}/meslo-{n}.ttf", a[3])).unwrap()).collect();
+    let fonts = mac_app::page::fonts(&a[3]).unwrap();
     let (width, height) = (a[4].parse().unwrap(), a[5].parse().unwrap());
     let mut doc = load(&html, a[2].clone().into(), fonts, Size { width, height, scale: 2.0, dark: a[6] == "dark" });
     let (w, h) = ((width * 2.0) as usize, (height * 2.0) as usize);

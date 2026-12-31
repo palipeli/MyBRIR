@@ -504,13 +504,23 @@ clipping of the graph's legend, sizes in narrow windows.
 
 ### Next target for CPU and memory (owner, 2026-12-31)
 
-**Below 2% CPU and 40 MB, in total** (first 50 MB): all of our processes together, the guard as well. Taken as: window open, live
+**Below 1% CPU with the window hidden or in the background, below 2% with it open; below 50 MB** (owner, 2026-12-31, after 2% and 40 MB at
+first): all of our processes together, the guard as well. Taken as: window open, live
 sound, graph and meters shown. The window server is reported beside it.
 
 | `MYBRIR_PART=live`, `release`, simulated sound, factory preset without a room, 1440 x 900 at 2x | CPU | Memory |
 |---|---|---|
 | Main process | 2.4% | 57-58 MB, of it 21 the window's picture, 29 the heap, no GPU |
 | Guard (only with real sound) | not measured again | 1.4 MB, from phase 2 |
+
+- **In the background the effects are folded** (`Program::folded`, `Desk::rest`): all of them are linear, so 2 s after the last change the chain is played
+  once with an impulse for each side, and what comes out becomes one convolution, with the room in it. It hears the sound as long as it rings before
+  it takes over, and the chain does the same when the window comes to the front again: below -100 dB apart in every tenth of a second, also
+  through the changes. `cargo run --release -p mac-core --example fold`: 138 -> 71 cycles a frame with the reference room, 67 -> 39 without
+  (fast core), 278 -> 151 and 142 -> 83 (efficiency core), in blocks of 512. Only if it is at least 15% cheaper here, which is measured each time.
+- The page's fonts and the background's pixels are mapped files; the zero-width space of our styles is in the fonts (`tools/ui.py`), or macOS keeps
+  tables of all its fonts for it; names in JSON are kept once; analysers are filled in place.
+- `MYBRIR_PART=live` measures the open window, then the hidden one.
 
 - **The window's picture alone is 20.7 MB** at this size (four bytes a pixel); hardly any of it is one colour.
 - What the GPU needs goes 3 s after the last frame (15 MB) and is back in 1 ms (`Painter::rest`). Anything live that draws more than
@@ -572,6 +582,16 @@ Each step is committed when its checks pass. State:
 - The turning ring of Spatial's icon drew the whole page ten times a second while Spatial played: it is a live canvas now, and is seen
   again (it had no size, because its canvas had not been laid out when it was asked).
 - `MYBRIR_PART=surround`: heard with noise on twelve simulated channels, SL / C / SR alone 11.2 / 0.8 / -11.7 dB between the ears.
+- **The whole interface is tested** (`mac-app/src/sweep.rs`; owner: "without a single glitch on every combination"). `MYBRIR_PART=sweep` opens every page,
+  drawer and menu in five window sizes (`SIZE=0..4`) and both themes; `MYBRIR_PART=chance` (`SEED`, `ROUNDS`) uses it by chance: clicks,
+  drags, wheel, keys, sizes. After each step: controls covered, cut off or outside, the page moved in its window, errors, slow frames, and the picture
+  against one drawn anew. The Mac may be used meanwhile, but not its full screens. What it found, all fixed:
+  - Clicks that replace their own list ended the app: replaced elements are freed before the next frame (`dom::free_replaced`).
+  - The page could be scrolled by 13 points in its window (`body` had only `overflow-x`), and `blitz-dom` scrolled a root with `overflow: hidden`.
+  - What was scrolled out of sight took clicks: `crates/blitz-dom` is a copy now, with `hit_inner` changed. What has a `z-index` was even drawn
+    there: scroll areas are `isolation: isolate` (`app.css`).
+  - `@container` and custom properties in `getComputedStyle` do not work here: widths of the window, and colours by way of unused borders.
+  - No rule of a style sheet reaches into an SVG: the speaker map and the room preview were black, now they are canvases (`page/src/picture.rs`).
 
 ### Next steps, written 2026-12-31 for a new session
 

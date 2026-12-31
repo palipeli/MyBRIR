@@ -130,6 +130,23 @@ def version(html):
     return re.sub(r'data-name="MyBRIR [^"]*" data-desc="[^"]*"', f'data-name="MyBRIR {ours}" data-desc="For macOS"', html, count=1)
 
 
+def zero_width(path):
+    """Gives a font the zero-width space of our own styles. Without it macOS looks for one in all of its fonts and keeps
+    their tables: 1.2 MB, and a tenth of a second at the start."""
+    from fontTools.ttLib import TTFont
+    from fontTools.ttLib.tables._g_l_y_f import Glyph
+    font = TTFont(path)
+    if 0x200B in font.getBestCmap():
+        return
+    font.setGlyphOrder(font.getGlyphOrder() + ["zerowidthspace"])
+    font["glyf"]["zerowidthspace"] = Glyph()
+    font["hmtx"]["zerowidthspace"] = (0, 0)
+    for table in font["cmap"].tables:
+        if table.isUnicode() and table.format != 14:
+            table.cmap[0x200B] = "zerowidthspace"
+    font.save(path)
+
+
 def main():
     page = open(f"{WEB}/index.html").read()
     css = "".join(open(f"{WEB}/{m}").read() + "\n" for m in re.findall(r'<link[^>]*rel="stylesheet"[^>]*href="([^"?]+)', page))
@@ -146,6 +163,7 @@ def main():
         subprocess.run(["swiftc", f"{ROOT}/tools/unpack-font.swift", "-o", f"{t}/unpack"], check=True)
         for name in ("regular", "bold"):
             subprocess.run([f"{t}/unpack", f"{WEB}/fonts/meslo-lgs-nf-{name}.woff2", f"{OUT}/fonts/meslo-{name}.ttf"], check=True, stdout=subprocess.DEVNULL)
+            zero_width(f"{OUT}/fonts/meslo-{name}.ttf")
     commit = subprocess.run(["git", "-C", WEB, "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip()
     open(f"{OUT}/FROM", "w").write(commit + "\n")
     print(f"from {commit}: {len(html)} characters of markup, {len(css)} of styles")

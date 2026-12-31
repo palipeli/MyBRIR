@@ -192,6 +192,10 @@ fn open_files(view: &PageView, field: NodeId) {
     let Some(mtm) = MainThreadMarker::new() else { return };
     let s = view.state().clone();
     let (many, accept) = dom::enter(&mut s.doc.borrow_mut(), || (dom::attr(field, "multiple").is_some(), dom::attr(field, "accept").unwrap_or_default()));
+    // Checks choose nothing.
+    if CAUGHT.with_borrow(Option::is_some) {
+        return println!("asked for files: {accept}");
+    }
     let panel = NSOpenPanel::openPanel(mtm);
     panel.setAllowsMultipleSelection(many);
     panel.setCanChooseDirectories(false);
@@ -408,6 +412,7 @@ impl Logic for Page {
     }
     fn frame(&mut self, doc: &mut BaseDocument) {
         dom::enter(doc, || {
+            dom::free_replaced();
             dom::run_frames();
             turn();
             dom::show_menus();

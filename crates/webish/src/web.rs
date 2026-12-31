@@ -519,9 +519,25 @@ impl BaseAudioContext {
         self.0.get("sampleRate").number() as f32
     }
 }
+type Reader = Box<dyn FnMut(&mut [f32], f32)>;
+thread_local!(static READERS: std::cell::RefCell<Vec<Reader>> = const { std::cell::RefCell::new(Vec::new()) });
+
+/// For an analyser's `getFloat...Data`: `read` fills the numbers, given what share of the last ones is to stay.
+pub fn reader(read: impl FnMut(&mut [f32], f32) + 'static) -> JsValue {
+    READERS.with_borrow_mut(|r| {
+        r.push(Box::new(read));
+        JsValue::from(r.len() as f64 - 1.0)
+    })
+}
+
 /// What the audio side fills in: see `Host` of the app's analyser.
 impl AnalyserNode {
     fn numbers(&self, what: &str, to: &mut [f32]) {
+        // Filled in place: through values it took a third of the meters' time.
+        if let Some(i) = self.0.get(what).as_f64() {
+            let keep = self.0.get("smoothingTimeConstant").number() as f32;
+            return READERS.with_borrow_mut(|r| r[i as usize](to, keep));
+        }
         let a = crate::js::Float32Array::new_with_length(to.len() as u32);
         if self.0.call(what, &[a.as_ref().clone()]).is_ok() {
             a.copy_to(to);

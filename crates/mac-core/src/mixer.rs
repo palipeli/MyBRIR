@@ -24,7 +24,8 @@ enum Place {
 }
 
 enum Command {
-    Engine(Place, Option<Box<Engine>>),
+    /// It hears this many frames before anybody hears it.
+    Engine(Place, Option<Box<Engine>>, usize),
     Patch(Place, usize, usize, [f64; VALUES]),
     Gain(f32),
 }
@@ -58,6 +59,7 @@ impl Gain {
 struct Slot {
     now: Option<Box<Engine>>,
     next: Option<Option<Box<Engine>>>,
+    warm: usize,
     faded: usize,
 }
 
@@ -93,9 +95,9 @@ impl Mixer {
         while self.slots.iter().all(|s| s.next.is_none()) && self.leaving.is_none() {
             let Ok(command) = self.commands.pop() else { return };
             match command {
-                Command::Engine(place, engine) => {
+                Command::Engine(place, engine, warm) => {
                     let slot = &mut self.slots[place as usize];
-                    (slot.next, slot.faded) = (Some(engine), 0);
+                    (slot.next, slot.warm, slot.faded) = (Some(engine), warm, 0);
                 }
                 Command::Gain(to) => {
                     self.gain.to = to;
@@ -150,6 +152,10 @@ impl Mixer {
                 if let Some(engine) = next {
                     engine.process(&mut self.side, n);
                 }
+                if slot.warm > 0 {
+                    slot.warm = slot.warm.saturating_sub(n);
+                    continue;
+                }
                 let step = 1.0 / self.fade as f32;
                 for c in 0..MAX_CHANNELS {
                     let (a, b) = (&mut self.work[c * MAX_FRAMES..][..n], &self.side[c * MAX_FRAMES..][..n]);
@@ -183,6 +189,8 @@ pub struct Desk {
     level: f32,
     memo: Option<Memo>,
     misfit: Arc<AtomicUsize>,
+    /// The effects play as one convolution of this many frames; 0: it is not worth it for them.
+    folded: Option<usize>,
 }
 
 /// A mixer that plays `settings` from its first frame on, for callbacks of `block` frames, or of
@@ -202,7 +210,7 @@ pub fn mixer(settings: &Settings, rate: f64, block: usize, memo: Option<Memo>) -
     let step = (block.is_power_of_two() && block <= MAX_FRAMES).then_some(block);
     Ok((
         Mixer { slots, gain, scope: None, commands: orders, retired, leaving: None, fade, work: empty(), side: empty(), step, misfit: misfit.clone(), paused: false },
-        Desk { commands, retired: back, size: (rate, block), effects, output, level, memo, misfit },
+        Desk { commands, retired: back, size: (rate, block), effects, output, level, memo, misfit, folded: None },
     ))
 }
 
@@ -221,6 +229,11 @@ impl Desk {
         let output = Program::output(settings, rate, block)?;
         let level = settings.level();
         let mut all = steps(Place::Effects, effects.as_ref(), self.effects.as_ref())?;
+        let changed = !all.is_empty();
+        if changed && self.folded.is_some_and(|n| n > 0) {
+            // What plays is not the old chain but its fold, and nothing in that can be turned.
+            all = vec![Command::Engine(Place::Effects, effects.as_ref().map(Program::engine).transpose()?, 0)];
+        }
         if level != self.level {
             all.push(Command::Gain(level));
         }
@@ -232,12 +245,49 @@ impl Desk {
             let _ = self.commands.push(command);
         }
         (self.effects, self.output, self.level) = (effects, output, level);
+        if changed {
+            self.folded = None;
+        }
+        Ok(true)
+    }
+
+    /// Whether `rest` with this would change anything.
+    pub fn restless(&self, fold: bool) -> bool {
+        self.effects.is_some() && if fold { self.folded.is_none() } else { self.folded.is_some() }
+    }
+
+    /// The same effects as one convolution, or as they were: neither is heard, for each has heard what came before when it
+    /// takes over. `false`: the mixer has not taken the last changes yet.
+    pub fn rest(&mut self, fold: bool) -> Result<bool, String> {
+        self.tidy();
+        let Some(effects) = self.effects.as_ref().filter(|_| self.restless(fold)) else { return Ok(true) };
+        if self.commands.slots() < QUEUE {
+            return Ok(false);
+        }
+        let next = if fold {
+            // It has to be worth the change.
+            match effects.folded()?.map(|f| Ok::<_, String>((f.cost()?, effects.cost()?, f))).transpose()? {
+                Some((after, before, f)) if after < 0.85 * before => Some((f.engine()?, f.room())),
+                _ => None,
+            }
+        } else {
+            self.folded.filter(|&n| n > 0).map(|n| Ok::<_, String>((effects.engine()?, n))).transpose()?
+        };
+        self.folded = fold.then_some(next.as_ref().map_or(0, |n| n.1));
+        if let Some((engine, frames)) = next {
+            let _ = self.commands.push(Command::Engine(Place::Effects, Some(engine), frames));
+        }
         Ok(true)
     }
 
     /// The length of calls, if it is not the announced one: a new mixer is needed.
     pub fn misfit(&self) -> Option<usize> {
         Some(self.misfit.load(Relaxed)).filter(|&n| n != 0)
+    }
+
+    /// The effects play as one convolution of this many frames.
+    pub fn folded(&self) -> Option<usize> {
+        self.folded.filter(|&n| n > 0)
     }
 
     /// What plays: the number of effects, and the frames of the room.
@@ -254,11 +304,11 @@ impl Desk {
 /// From one program of a place to the next. Without one the sound passes.
 fn steps(place: Place, new: Option<&Program>, old: Option<&Program>) -> Result<Vec<Command>, String> {
     let Some(new) = new else {
-        return Ok(old.map(|_| Command::Engine(place, None)).into_iter().collect());
+        return Ok(old.map(|_| Command::Engine(place, None, 0)).into_iter().collect());
     };
     Ok(match new.change_from(old)? {
         Change::None => vec![],
-        Change::Engine(engine) => vec![Command::Engine(place, Some(engine))],
+        Change::Engine(engine) => vec![Command::Engine(place, Some(engine), 0)],
         Change::Patches(all) => all.iter().map(|p| patch(place, p)).collect(),
     })
 }

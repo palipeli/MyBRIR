@@ -13,6 +13,7 @@ pub mod metal;
 pub mod page;
 pub mod places;
 pub mod screen;
+pub mod sweep;
 pub mod system;
 pub mod tiles;
 pub mod window;

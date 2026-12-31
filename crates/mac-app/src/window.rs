@@ -382,7 +382,7 @@ impl PageView {
             s.lives.borrow_mut().show(&s.res.borrow(), &mut s.painter.borrow_mut());
             // These come without end while it plays, so not after the last of them.
             thread_local!(static GIVEN: Cell<Option<Instant>> = const { Cell::new(None) });
-            if GIVEN.get().is_none_or(|t| t.elapsed().as_secs() >= 5) {
+            if GIVEN.get().is_none_or(|t| t.elapsed().as_secs() >= 15) {
                 GIVEN.set(Some(Instant::now()));
                 give_back_soon();
             }
@@ -669,7 +669,13 @@ impl PageView {
         }
         let (n, t) = s.spent.get();
         s.spent.set((n + 1, t + begun.elapsed().as_secs_f64()));
+        LONGEST.set(LONGEST.get().max(begun.elapsed().as_secs_f64()));
     }
+}
+
+thread_local! {
+    /// Seconds of the longest frame, for checks.
+    pub static LONGEST: Cell<f64> = const { Cell::new(0.0) };
 }
 
 impl State {
@@ -782,10 +788,14 @@ fn rest_later() {
 /// A second after the last frame the memory that was freed goes back to macOS: the allocator would keep
 /// tens of MB for later.
 fn give_back_soon() {
+    give_back_in(1);
+}
+
+pub fn give_back_in(seconds: u64) {
     thread_local!(static ASKED: Cell<u32> = const { Cell::new(0) });
     ASKED.set(ASKED.get().wrapping_add(1));
     let turn = ASKED.get();
-    let Ok(at) = dispatch2::DispatchTime::try_from(std::time::Duration::from_secs(1)) else { return };
+    let Ok(at) = dispatch2::DispatchTime::try_from(std::time::Duration::from_secs(seconds)) else { return };
     let _ = dispatch2::DispatchQueue::main().after(at, move || {
         extern "C" {
             fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void, goal: usize) -> usize;
@@ -821,7 +831,15 @@ fn grey(image: &objc2_core_graphics::CGImage) -> Option<CFRetained<objc2_core_gr
     }).collect();
     let levels: Vec<u8> = pixels.chunks_exact(4).map(|p| curve[p[1] as usize]).collect();
     drop(pixels);
-    let provider = CGDataProvider::with_cf_data(Some(&objc2_core_foundation::CFData::from_bytes(&levels)))?;
+    // 2.7 MB that macOS can take back. Core Graphics reads them where they are, and lets go of them at the end.
+    let held = Box::new(mac_core::deck::set_aside(&levels).ok()?);
+    let (at, len) = ((**held).as_ref().as_ptr(), levels.len());
+    unsafe extern "C-unwind" fn gone(held: *mut std::ffi::c_void, _: std::ptr::NonNull<std::ffi::c_void>, _: usize) {
+        // SAFETY: the box from below, once.
+        drop(unsafe { Box::from_raw(held.cast::<std::sync::Arc<dyn AsRef<[u8]> + Send + Sync>>()) });
+    }
+    // SAFETY: the bytes live until `gone` is called.
+    let provider = unsafe { CGDataProvider::with_data(Box::into_raw(held).cast(), at.cast(), len, Some(gone)) }?;
     // SAFETY: one byte for each of w x h pixels, and no decode array.
     unsafe {
         let space = CGColorSpace::with_name(Some(kCGColorSpaceGenericGrayGamma2_2));

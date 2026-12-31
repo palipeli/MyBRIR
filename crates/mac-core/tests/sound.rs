@@ -120,6 +120,64 @@ fn changes_arrive_and_settle() {
     desk.tidy();
 }
 
+/// In the background the effects are one convolution. Nobody hears when that begins or ends, nor in between.
+#[test]
+fn folded_effects_sound_the_same() {
+    let rate = 48000.0;
+    for settings in [factory(), Settings { brir: None, limiter: false, ..factory() }] {
+        let (mut plain, _keep) = mixer(&settings, rate, 512, None).unwrap();
+        let (mut m, mut desk) = mixer(&settings, rate, 512, None).unwrap();
+        let (mut a, mut b) = (noise(512 * 600), noise(512 * 600));
+        for block in 0..600 {
+            match block {
+                100 => assert!(desk.restless(true) && desk.rest(true).unwrap() && desk.folded().is_some_and(|n| n > 1000)),
+                350 => assert!(desk.restless(false) && desk.rest(false).unwrap() && desk.folded().is_none()),
+                _ => {}
+            }
+            let at = block * 512..(block + 1) * 512;
+            let [l, r] = &mut a;
+            plain.process(&mut l[at.clone()], &mut r[at.clone()]);
+            let [l, r] = &mut b;
+            COUNTED.set(Some(0));
+            m.process(&mut l[at.clone()], &mut r[at]);
+            assert_eq!(COUNTED.replace(None), Some(0), "the audio thread allocated or freed");
+        }
+        desk.tidy();
+        // In parts of a tenth of a second, so that a short fault is not lost in the rest.
+        for (i, (a, b)) in a.iter().zip(&b).flat_map(|(a, b)| a.chunks(4800).zip(b.chunks(4800))).enumerate() {
+            let error: f64 = a.iter().zip(b).map(|(x, y)| ((x - y) as f64).powi(2)).sum();
+            let power: f64 = a.iter().map(|x| (*x as f64).powi(2)).sum();
+            assert!(10.0 * (error / power).max(1e-30).log10() < -100.0, "part {i}: {:.1} dB", 10.0 * (error / power).log10());
+        }
+    }
+}
+
+/// Something is changed while they are folded, as from the menu bar.
+#[test]
+fn folded_effects_can_be_changed() {
+    let (before, after) = (factory(), Settings { on: false, ..factory() });
+    let (mut m, mut desk) = mixer(&before, 48000.0, 512, None).unwrap();
+    let mut play = |m: &mut mac_core::mixer::Mixer, blocks: usize| {
+        let [mut l, mut r] = noise(512 * blocks);
+        l.chunks_mut(512).zip(r.chunks_mut(512)).for_each(|(l, r)| m.process(l, r));
+        l
+    };
+    play(&mut m, 10);
+    assert!(desk.rest(true).unwrap());
+    play(&mut m, 100);
+    // The volume leaves them as they are.
+    assert!(desk.apply(&Settings { gain_db: -3.0, ..before.clone() }).unwrap() && desk.folded().is_some());
+    assert!(desk.apply(&after).unwrap() && desk.folded().is_none());
+    play(&mut m, 20);
+    let (mut fresh, _keep) = mixer(&after, 48000.0, 512, None).unwrap();
+    let (a, b) = (play(&mut m, 60), play(&mut fresh, 60));
+    assert!(a[512 * 40..].iter().zip(&b[512 * 40..]).all(|(a, b)| (a - b).abs() < 1e-6));
+    // And folded again with the effects back on.
+    assert!(desk.apply(&before).unwrap());
+    play(&mut m, 60);
+    assert!(desk.rest(true).unwrap() && desk.folded().is_some());
+}
+
 /// A change does not click: no jump larger than the signal has anyway.
 #[test]
 fn changes_do_not_click() {

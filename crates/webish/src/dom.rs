@@ -223,6 +223,15 @@ fn maybe(id: Option<NodeId>) -> JsValue {
     id.map_or(JsValue::Null, element)
 }
 
+/// An element's number, for checks that compare it with what lies at a place.
+pub fn number_of(id: NodeId) -> f64 {
+    id.as_u64() as f64
+}
+
+pub fn node_number(v: &JsValue) -> f64 {
+    node_of(v).map_or(-1.0, number_of)
+}
+
 pub fn node_of(v: &JsValue) -> Option<NodeId> {
     v.host_ref::<Element>().map(|e| e.0)
 }
@@ -242,7 +251,9 @@ pub fn attr(id: NodeId, key: &str) -> Option<String> {
 /// Styles by `:has(> [aria-selected])` and `:has(> [hidden])` belong to the parent, which the layout
 /// library does not look at again by itself.
 fn restyle_around(id: NodeId, key: &str) {
-    if let ("aria-selected" | "aria-expanded" | "hidden", Some(p)) = (key, parent(id)) {
+    // A drawer asks for what is hidden deep in it.
+    let drawer = if key == "hidden" && attr(id, "data-room-panel").is_some() { closest(id, "aside") } else { None };
+    if let ("aria-selected" | "aria-expanded" | "hidden", Some(p)) = (key, drawer.or_else(|| parent(id))) {
         with(|d| {
             if let Some(n) = d.get_node_mut(p) {
                 n.set_restyle_hint(blitz_dom::RestyleHint::restyle_subtree());
@@ -251,8 +262,30 @@ fn restyle_around(id: NodeId, key: &str) {
     }
 }
 
+thread_local! {
+    /// What `innerHTML` has replaced. An event may be on its way through it: it is freed before the next frame.
+    static REPLACED: RefCell<Vec<NodeId>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Frees what was replaced and has not been put in again. Never while an event is handled.
+pub fn free_replaced() {
+    let list = REPLACED.take();
+    if !list.is_empty() {
+        with(|d| {
+            let mut m = d.mutate();
+            list.into_iter().for_each(|id| m.remove_node_if_unparented(id));
+        });
+    }
+}
+
+/// Whether this element still exists. One that `innerHTML` has replaced does not, while the page may still hold it: in a
+/// browser it lives on unseen, here all that is done to it does nothing.
+fn there(id: NodeId) -> bool {
+    with(|d| d.get_node(id).is_some()) == Some(true)
+}
+
 pub fn set_attr(id: NodeId, key: &str, value: &str) {
-    if attr(id, key).as_deref() != Some(value) {
+    if there(id) && attr(id, key).as_deref() != Some(value) {
         edit(|d| d.set_attribute(id, name(key), value));
         restyle_around(id, key);
         changed(id, "attributes", key);
@@ -336,7 +369,7 @@ fn make_text(text: &str) -> NodeId {
 fn given(a: &[JsValue]) -> Vec<NodeId> {
     a.iter().flat_map(|v| match node_of(v) {
         Some(n) if tag(n) == FRAGMENT => children(n, false),
-        Some(n) => vec![n],
+        Some(n) => if there(n) { vec![n] } else { vec![] },
         None => vec![make_text(&v.text())],
     }).collect()
 }
@@ -932,6 +965,10 @@ const SWITCHES: &[&str] = &["hidden", "disabled", "open", "multiple", "readonly"
 impl Host for Element {
     fn get(&self, _: &JsValue, key: &str) -> Option<JsValue> {
         let id = self.0;
+        const CHANGES: [&str; 13] = ["appendChild", "append", "prepend", "insertBefore", "before", "after", "replaceWith", "insertAdjacentHTML", "removeChild", "remove", "replaceChildren", "cloneNode", "click"];
+        if CHANGES.contains(&key) && !there(id) {
+            return Some(method(|_, a| Ok(arg(a, 0))));
+        }
         if TEXTS.contains(&key) {
             return Some(attr(id, key).unwrap_or_default().into());
         }
@@ -1021,12 +1058,13 @@ impl Host for Element {
             "insertBefore" => method(move |_, a| {
                 let ids = given(&a[..1]);
                 match node_of(&arg(a, 1)) {
-                    Some(before) => {
+                    Some(before) if parent(before) == Some(id) => {
                         detach(&ids);
                         edit(|d| d.insert_nodes_before(before, &ids));
                         changed(id, "childList", "");
                     }
-                    None => append(id, &ids),
+                    // Also before something that is not here any more: at the end.
+                    _ => append(id, &ids),
                 }
                 Ok(arg(a, 0))
             }),
@@ -1037,6 +1075,10 @@ impl Host for Element {
                     detach(&ids);
                     touch();
                     let around = parent(id);
+                    // Without a place there is nothing before or after it.
+                    if around.is_none() {
+                        return Ok(JsValue::Undefined);
+                    }
                     with(|d| match key.as_str() {
                         "before" => d.mutate().insert_nodes_before(id, &ids),
                         "after" => d.mutate().insert_nodes_after(id, &ids),
@@ -1107,6 +1149,9 @@ impl Host for Element {
 
     fn set(&self, _: &JsValue, key: &str, v: &JsValue) -> bool {
         let id = self.0;
+        if !there(id) {
+            return true;
+        }
         if TEXTS.contains(&key) {
             set_attr(id, key, &v.text());
             return true;
@@ -1115,6 +1160,11 @@ impl Host for Element {
             "className" => set_attr(id, "class", &v.text()),
             "textContent" | "innerText" | "nodeValue" | "text" => set_text(id, &if v.is_null() { String::new() } else { v.text() }),
             "innerHTML" => {
+                let old = children(id, false);
+                old.iter().for_each(|c| {
+                    edit(|d| d.remove_node(*c));
+                });
+                REPLACED.with_borrow_mut(|r| r.extend(old));
                 edit(|d| d.set_inner_html(id, &v.text()));
                 changed(id, "childList", "");
             }
@@ -1473,7 +1523,26 @@ mod tests {
         on_page(|| {
             let (b, inside) = (id("b"), node_of(&id("in")).unwrap());
             b.set("innerHTML", "<i>new</i>");
+            // As long as an event may be on its way through it, it is there, though not on the page.
+            assert!(there(inside) && element(inside).get("isConnected") == false);
+            free_replaced();
+            assert!(!there(inside));
             assert!(!asks_window(inside) && closest(inside, "button").is_none() && first(Some(inside), "i").is_none() && all(Some(inside), "i").is_empty());
+            // Nor does changing it end the app.
+            let gone = element(inside);
+            for key in ["className", "textContent", "innerHTML", "value", "checked", "scrollTop", "hidden"] {
+                gone.set(key, "x");
+            }
+            gone.get("style").set("opacity", "0");
+            gone.get("style").call("setProperty", &["color".into(), "red".into()]).unwrap();
+            gone.get("classList").call("add", &["x".into()]).unwrap();
+            gone.get("dataset").set("a", "b");
+            for key in ["append", "before", "after", "replaceWith", "remove", "cloneNode", "click", "replaceChildren"] {
+                gone.call(key, &["x".into()]).unwrap();
+            }
+            b.call("appendChild", &[gone.clone()]).unwrap();
+            b.call("insertBefore", &[element(make_text("y")), gone]).unwrap();
+            assert_eq!(b.get("textContent").text(), "newy");
         });
     }
 

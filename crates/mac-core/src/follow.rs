@@ -153,12 +153,16 @@ pub struct Follow<S: System> {
     error: Option<String>,
     /// A change the mixer had no room for.
     pending: bool,
+    /// Nothing is folded before.
+    calm: f64,
     chain_error: Option<String>,
     scope: Arc<Scope>,
 }
 
 /// Seconds without a player until the device is given back.
 const IDLE: f64 = 3.0;
+/// In the background without a change until the effects are folded.
+const CALM: f64 = 2.0;
 /// Without a callback until the route is opened anew.
 const STALLED: f64 = 2.0;
 /// Of silence until it is reported.
@@ -176,7 +180,7 @@ impl<S: System> Follow<S> {
     pub fn new(system: S, settings: Settings, scope: Arc<Scope>) -> Follow<S> {
         Follow {
             system, settings, enabled: false, asleep: false, block: 512, forced: None, misfits: 0, open: None, memo: None, alert: 0.0, wait: 0.0, failures: 0, error: None,
-            pending: false, chain_error: None, scope,
+            pending: false, calm: 0.0, chain_error: None, scope,
         }
     }
 
@@ -221,6 +225,7 @@ impl<S: System> Follow<S> {
             Event::Settings(s) => {
                 self.settings = *s;
                 self.pending = true;
+                self.calm = now + CALM;
             }
             Event::Enable(on) => {
                 self.enabled = on;
@@ -294,6 +299,18 @@ impl<S: System> Follow<S> {
                 }
             }
         }
+        // Folded in the background, and back at once when somebody may turn something.
+        let fold = self.settings.background;
+        if let Some(o) = self.open.as_mut().filter(|o| !self.pending && o.desk.restless(fold)) {
+            if fold && now < self.calm {
+                return Some((self.calm - now).max(0.01));
+            }
+            match o.desk.rest(fold) {
+                Ok(true) => {}
+                Ok(false) => return Some(0.02),
+                Err(e) => self.chain_error = Some(e),
+            }
+        }
         match (&self.open, self.pending) {
             (Some(_), true) => Some(0.02),
             (Some(_), false) => Some(1.0),
@@ -360,6 +377,7 @@ impl<S: System> Follow<S> {
                 self.system.guard(Some(&output.uid));
                 self.open = Some(Open { route, desk, output, calls: 0, block: frames, delay: [0.0; 2], alive: now, heard: now, quiet: None });
                 (self.error, self.pending, self.chain_error) = (None, false, chain_error);
+                self.calm = now + CALM;
                 self.failures = 0;
             }
             (route, _) => self.fail(route.err().unwrap_or_else(|| "No engine was made.".into()), now),

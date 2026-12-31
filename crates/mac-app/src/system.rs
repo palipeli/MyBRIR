@@ -36,9 +36,14 @@ pub fn seen(view: &PageView, visible: bool, front: bool) {
                 d.set("hidden", !visible);
                 dom::send(&d, &dom::event("visibilitychange", false));
             }
+            page::seen_changed();
         });
     }
     view.run();
+    // The effects are folded, and what the meters needed is not needed any more.
+    if !visible {
+        crate::window::give_back_in(6);
+    }
 }
 
 /// The window's buttons stay in the page's top row.

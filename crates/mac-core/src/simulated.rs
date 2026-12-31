@@ -87,19 +87,16 @@ impl System for Simulated {
     fn open(&mut self, output: &Output, block: usize, make: &mut dyn FnMut(f64, usize) -> Result<Mixer, String>) -> Result<Running, String> {
         let mut mixer = make(output.rate, block)?;
         let lively = self.lively.clone();
+        // A second of each, made before: making it is not to count as our work.
         let (mut music, mut n) = (Lively { seed: 7, low: [0.0; 2] }, 0);
+        let noise: Vec<[f32; 2]> = (0..48000).map(|i| music.next(i)).collect();
+        let sine: Vec<[f32; 2]> = (0..48000).map(|i| [LEVEL * (TAU * (i % 48) as f32 / 48.0).sin(); 2]).collect();
         Ok(Running::new(block, move |left, right| {
-            let sine = !lively.load(Relaxed);
-            for (i, (l, r)) in left.iter_mut().zip(&mut *right).enumerate() {
-                if !sine {
-                    [*l, *r] = music.next(n + i);
-                    continue;
-                }
-                // 48 frames are a period.
-                *l = LEVEL * (TAU * ((n + i) % 48) as f32 / 48.0).sin();
-                *r = *l;
+            let from = if lively.load(Relaxed) { &noise } else { &sine };
+            for (l, r) in left.iter_mut().zip(&mut *right) {
+                [*l, *r] = from[n];
+                n = (n + 1) % from.len();
             }
-            n += block;
             mixer.process(left, right);
         }))
     }

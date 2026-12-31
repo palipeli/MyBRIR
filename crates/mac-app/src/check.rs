@@ -15,7 +15,7 @@ use webish::JsValue;
 use crate::window::{PageView, ZOOM};
 
 /// Checks need files that are not in the app.
-fn project() -> String {
+pub fn project() -> String {
     crate::places::project().unwrap_or_default().to_string_lossy().into_owned()
 }
 
@@ -768,33 +768,60 @@ fn pixels(view: &PageView) -> Option<(usize, usize, Vec<u8>)> {
 }
 
 /// The window has to look as if it were drawn at once. `holes`: also where live canvases are.
-fn as_new(app: &NSApplication, view: &PageView, dir: &str, what: &str, holes: bool, check: &dyn Fn(bool, String)) {
+pub fn as_new(app: &NSApplication, view: &PageView, dir: &str, what: &str, holes: bool, check: &dyn Fn(bool, String)) {
     // Until the last frame is there and scroll bars, hints and transitions are at rest.
     wait(app, 0.7);
     // macOS may show the window smaller for a moment (all windows at once): then again.
+    // Nor while it slides the desktops: a picture counts if the next one is the same, but for what moves by itself.
     let whole = || (0..20).find_map(|_| {
         let s = view.state().size.get();
-        let p = pixels(view).filter(|p| p.0 == (s.width * s.scale).round() as usize);
+        let right = |p: &(usize, usize, Vec<u8>)| p.0 == (s.width * s.scale).round() as usize;
+        let first = pixels(view).filter(right);
+        wait(app, 0.05);
+        let p = pixels(view).filter(right).zip(first).filter(|(a, b)| {
+            let lives: Vec<kurbo::Rect> = view.state().frame.borrow().lives.iter().map(|l| l.hole).collect();
+            let still = |i: usize| {
+                let at = kurbo::Point::new((i % a.0) as f64, (i / a.0) as f64);
+                lives.iter().any(|l| l.contains(at)) || a.2[4 * i..][..3] == b.2[4 * i..][..3]
+            };
+            let some = || (0..a.2.len() / 4).step_by(37);
+            a.2.len() == b.2.len() && some().all(still) && some().filter(|i| a.2[4 * i..][..3] != [0; 3]).count() * 37 * 4 > a.2.len() / 2
+        }).map(|(a, _)| a);
         if p.is_none() {
             wait(app, 0.5);
         }
         p
     });
     let Some((w, h, a)) = whole() else { return check(false, "no picture of the window".into()) };
-    let lives: Vec<kurbo::Rect> = view.state().frame.borrow().lives.iter().map(|l| l.hole).collect();
+    let mut lives: Vec<kurbo::Rect> = view.state().frame.borrow().lives.iter().map(|l| l.hole).collect();
+    if !holes {
+        // Clocks that run while something plays.
+        let k = view.state().size.get().scale;
+        lives.extend(["audioCurrentTime", "spatialTimeLabel", "mushraCurrentTime"].iter().map(|n| {
+            let (a, b) = (place(view, n, 0.0, 0.0), place(view, n, 1.0, 1.0));
+            kurbo::Rect::new(a.0 * k - 4.0, a.1 * k - 4.0, b.0 * k + 4.0, b.1 * k + 4.0)
+        }));
+    }
     view.state().frame.take();
     view.soon();
     wait(app, 0.4);
     let Some((_, _, b)) = whole() else { return check(false, "no picture of the window".into()) };
-    let (mut off, mut around) = (0usize, None::<kurbo::Rect>);
+    let (mut off, mut around, mut most) = (0usize, None::<kurbo::Rect>, 0u8);
     for i in 0..a.len().min(b.len()) / 4 {
         if (0..3).any(|k| a[4 * i + k].abs_diff(b[4 * i + k]) > 12) {
             let p = kurbo::Rect::new((i % w) as f64, (i / w) as f64, (i % w + 1) as f64, (i / w + 1) as f64);
-            if holes || !lives.iter().any(|l| l.overlaps(p)) {
+            // macOS colours the window's buttons when it comes to the front, which a check does not decide.
+            let buttons = p.y1 < 70.0 && p.x1 < 140.0;
+            if !buttons && (holes || !lives.iter().any(|l| l.overlaps(p))) {
                 off += 1;
+                most = most.max((0..3).map(|k| a[4 * i + k].abs_diff(b[4 * i + k])).max().unwrap_or(0));
                 around = Some(around.map_or(p, |r| r.union(p)));
             }
         }
+    }
+    // Edges of letters that lie a part of a pixel elsewhere: nobody sees that.
+    if off < 1000 && most < 64 {
+        off = 0;
     }
     check(off == 0, format!("{what}: {off} of {} pixels differ from a whole new drawing {around:?}", w * h));
     if off > 0 {
@@ -957,7 +984,7 @@ pub fn wheel(view: &PageView, x: f64, y: f64, dy: f64) {
 }
 
 /// A mouse event as macOS sends it, at a place in the page's pixels.
-fn real(view: &PageView, kind: NSEventType, at: (f64, f64)) {
+pub fn real(view: &PageView, kind: NSEventType, at: (f64, f64)) {
     let Some(window) = view.window() else { return };
     let p = view.convertPoint_toView(CGPoint { x: at.0 * ZOOM, y: at.1 * ZOOM }, None);
     let e = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
@@ -973,10 +1000,10 @@ fn real(view: &PageView, kind: NSEventType, at: (f64, f64)) {
 }
 
 /// Asks the page.
-fn page<T>(view: &PageView, f: impl FnOnce() -> T) -> T {
+pub fn page<T>(view: &PageView, f: impl FnOnce() -> T) -> T {
     webish::dom::enter(&mut view.state().doc.borrow_mut(), f)
 }
-fn id(name: &str) -> JsValue {
+pub fn id(name: &str) -> JsValue {
     webish::dom::document().call("getElementById", &[name.into()]).unwrap_or_default()
 }
 /// A place in an element, from its left and top edges as a share.
@@ -1074,6 +1101,12 @@ pub fn run(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated) {
     if std::env::var("MYBRIR_PART").as_deref() == Ok("effects") {
         return effects(app, view, dir, other, &check);
     }
+    if std::env::var("MYBRIR_PART").as_deref() == Ok("sweep") {
+        return crate::sweep::sweep(app, view, dir, &check);
+    }
+    if std::env::var("MYBRIR_PART").as_deref() == Ok("chance") {
+        return crate::sweep::chance(app, view, dir, other, &check);
+    }
     if std::env::var("MYBRIR_PART").as_deref() == Ok("surround") {
         return surround(app, view, dir, other, &part, &check);
     }
@@ -1091,7 +1124,14 @@ pub fn run(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated) {
             println!("holding");
             wait(app, s);
         }
-        return part("live, graph and meters open", 15.0);
+        part("live, graph and meters open", 10.0);
+        // As when another window covers it.
+        crate::system::seen(view, false, false);
+        wait(app, 4.0);
+        println!("hidden");
+        part("live, the window hidden", 14.0);
+        println!("seen");
+        return;
     }
     if std::env::var("MYBRIR_PART").as_deref() == Ok("resize") {
         return resize(app, view, dir, &check);

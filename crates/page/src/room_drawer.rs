@@ -292,7 +292,14 @@ impl Room {
             .unwrap_or_default()
     }
 
-    /// The list is five elements a room, so it is made when it is first opened.
+    fn make_list(&self) {
+        if !self.opened.replace(true) {
+            self.build_list();
+        }
+    }
+
+    /// The list is five elements a room, so it is made when the drawer has been open for a moment (`make_list`): by the click
+    /// on it, it would come three frames late.
     fn build_list(&self) {
         let sort = self.sort.get();
         if let Some(button) = self.id("roomSort") {
@@ -410,7 +417,7 @@ impl Room {
             .collect();
         let svg = speaker_map(&speakers);
         if self.drawn_map.replace(svg.clone()) != svg {
-            self.map.set_inner_html(&svg);
+            crate::picture::show(&self.map, svg);
         }
     }
 
@@ -457,8 +464,8 @@ impl Room {
 
     fn show(&self, name: &str) {
         let from = self.view.replace(name.to_string());
-        if name == "space" && !self.opened.replace(true) {
-            self.build_list();
+        if name == "space" {
+            self.make_list();
         }
         set_hidden(&self.back, name == "home");
         if let Ok(list) = self.panel.query_selector_all("[data-room-panel]") {
@@ -615,7 +622,13 @@ fn wire(room: &Rc<Room>) {
     attributes.set_attributes(true);
     attributes.set_attribute_filter(&js_sys::Array::of1(&JsValue::from_str("hidden")));
     let r = room.clone();
-    observe(Some(room.panel.clone()), &attributes, move || r.sync());
+    observe(Some(room.panel.clone()), &attributes, move || {
+        r.sync();
+        if !r.opened.get() && r.map.client_width() > 0 {
+            let r = r.clone();
+            gloo_timers::callback::Timeout::new(350, move || r.make_list()).forget();
+        }
+    });
     let r = room.clone();
     dom::on_simple(&dom::js_value_of(&room.panel), "change", move || r.sync());
 }

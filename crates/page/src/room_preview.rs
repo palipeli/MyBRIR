@@ -87,7 +87,7 @@ pub fn draw(room: Option<&[f64]>, ear: Option<&[f64]>, lf: Option<&[f64]>, xover
     for f in [100.0, 1000.0, 10000.0] {
         let x = x_of(f);
         let label = if f < 1000.0 { "100".to_string() } else { format!("{}k", f / 1000.0) };
-        let _ = write!(svg, "<path class=\"pv-grid\" d=\"M{x:.1} 0V{H}\"/><text x=\"{x:.1}\" y=\"{}\">{label}</text>", H + 11.0);
+        let _ = write!(svg, "<path class=\"pv-grid\" d=\"M{x:.1} 0V{H}\"/><text class=\"pv-text\" x=\"{x:.1}\" y=\"{}\">{label}</text>", H + 11.0);
     }
     for v in [-12.0, 0.0, 12.0] {
         let y = y_of(v);
@@ -214,7 +214,7 @@ impl Preview {
             xover,
         );
         if self.drawn.replace(svg.clone()) != svg {
-            self.host.set_inner_html(&svg);
+            crate::picture::show(&self.host, svg);
         }
         if let Some(el) = dom::by_id(&self.doc, "previewXover") {
             let text = if xover >= 8.0 { format!("Crossover {xover} Hz") } else { "Crossover off".to_string() };

@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use crate::chain::{self, needs_rebuild, Options};
-use briq::{compiler::{compile_program, Compiled}, Engine};
+use briq::{compiler::{compile_program, Compiled}, Engine, MAX_CHANNELS, MAX_FRAMES};
 use serde_json::{json, Value};
 
 use crate::brir::{Brir, Impulse, Reading, Window};
@@ -23,6 +23,9 @@ pub struct Settings {
     /// Before the limiter. The effects are linear, so an input gain is part of it.
     pub gain_db: f64,
     pub muted: bool,
+    /// Nobody looks at the window, so nobody turns anything: the effects may be folded into one convolution, which costs
+    /// half (`Program::folded`).
+    pub background: bool,
     pub limiter: bool,
     pub output: Output,
 }
@@ -119,6 +122,7 @@ impl Default for Settings {
             on: true,
             gain_db: 0.0,
             muted: false,
+            background: false,
             limiter: true,
             output: Output::default(),
         }
@@ -165,7 +169,7 @@ pub enum Change {
 impl Program {
     fn new(stages: Vec<Value>, impulse: Option<Impulse>, rate: f64, block: usize) -> Result<Program, String> {
         let doc = json!({ "version": 1, "chain": stages }).to_string();
-        let (channels, frames) = impulse.as_ref().map_or((0, 0), |i| (4, i.frames as i32));
+        let (channels, frames) = impulse.as_ref().map_or((0, 0), |i| ((i.samples.len() / i.frames.max(1)) as i32, i.frames as i32));
         let compiled = compile_program(doc.as_bytes(), rate, channels, frames, -1).ok_or("The chain has an effect that cannot be played.")?;
         Ok(Program { stages, compiled, size: (rate, block), impulse })
     }
@@ -226,6 +230,73 @@ impl Program {
             })
             .collect();
         Ok(if patches.is_empty() { Change::None } else { Change::Patches(patches) })
+    }
+
+    /// The same sound from one convolution: all of the effects are linear, and what they do together fits into the
+    /// room's own work. `None`: they ring too long for that, or calls are not in step. Below -100 dB from `self`.
+    /// Takes 3 to 20 ms.
+    pub fn folded(&self) -> Result<Option<Program>, String> {
+        let (rate, step) = self.size;
+        if !step.is_power_of_two() || step > MAX_FRAMES || self.stages.iter().any(|s| s["type"] == "Limiter") {
+            return Ok(None);
+        }
+        // What each side gives on both, as long as anything can still be heard of it.
+        let most = (rate as usize).next_multiple_of(step);
+        let mut paths: Vec<Vec<f32>> = Vec::with_capacity(4);
+        let mut work = Box::new([0.0; MAX_CHANNELS * MAX_FRAMES]);
+        for side in 0..2 {
+            // A new one each time: nothing is left of the other side.
+            let mut engine = self.engine()?;
+            let mut out = [Vec::with_capacity(most), Vec::with_capacity(most)];
+            for at in 0..most / step {
+                work.fill(0.0);
+                if at == 0 {
+                    work[side * MAX_FRAMES] = 1.0;
+                }
+                engine.process(&mut work, step);
+                out.iter_mut().enumerate().for_each(|(c, o)| o.extend_from_slice(&work[c * MAX_FRAMES..][..step]));
+            }
+            paths.extend(out);
+        }
+        // The energy of what is left out, against all of it: -115 dB.
+        let energy = |p: &[f32]| p.iter().map(|&x| x as f64 * x as f64).sum::<f64>();
+        let all: f64 = paths.iter().map(|p| energy(p)).sum();
+        let frames = paths.iter().map(|p| {
+            let mut left = 0.0;
+            p.iter().rposition(|&x| {
+                left += x as f64 * x as f64;
+                left > all * 10f64.powf(-11.5)
+            }).map_or(1, |i| i + 1)
+        }).max().unwrap_or(1).max(1);
+        if frames > most * 9 / 10 {
+            return Ok(None);
+        }
+        let both_ways = paths[1].iter().chain(&paths[2]).any(|&x| x != 0.0);
+        paths.iter_mut().for_each(|p| p.truncate(frames));
+        let samples: Vec<f32> = if both_ways { paths.concat() } else { [&paths[0][..], &paths[3]].concat() };
+        Program::new(chain::folded(both_ways), Some(Impulse { samples: samples.into(), frames }), rate, step).map(Some)
+    }
+
+    /// Processor time for a tenth of a second of sound, the best of some tries.
+    pub fn cost(&self) -> Result<f64, String> {
+        extern "C" {
+            fn clock_gettime_nsec_np(clock: u32) -> u64;
+        }
+        /// `CLOCK_THREAD_CPUTIME_ID`
+        const OF_THREAD: u32 = 16;
+        let step = self.size.1.clamp(1, MAX_FRAMES);
+        let mut engine = self.engine()?;
+        let mut work = Box::new([0.0; MAX_CHANNELS * MAX_FRAMES]);
+        Ok((0..6).map(|_| {
+            // SAFETY: a clock of the system.
+            let begun = unsafe { clock_gettime_nsec_np(OF_THREAD) };
+            for _ in 0..(self.size.0 as usize / 10).div_ceil(step) {
+                // Silence would cost nothing.
+                work.iter_mut().enumerate().for_each(|(i, x)| *x = if i % 7 < 3 { 0.1 } else { -0.05 });
+                engine.process(&mut work, step);
+            }
+            unsafe { clock_gettime_nsec_np(OF_THREAD) - begun }
+        }).min().unwrap_or(0) as f64 * 1e-9)
     }
 
     pub fn stages(&self) -> &[Value] {

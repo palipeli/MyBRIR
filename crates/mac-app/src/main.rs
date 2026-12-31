@@ -20,7 +20,7 @@ fn main() {
     // Read, used and gone: the app never leaves this function.
     let mut doc = {
         let html = read("index.html").replacen("</head>", &format!("<style>{}{}</style></head>", read("style.css"), read("app.css")), 1);
-        let fonts: Vec<Vec<u8>> = ["regular", "bold"].iter().map(|n| std::fs::read(format!("{ui}/fonts/meslo-{n}.ttf")).expect("font")).collect();
+        let fonts = mac_app::page::fonts(&format!("{ui}/fonts")).expect("font");
         load(&html, ui.clone().into(), fonts, Size { width: 1440.0, height: 900.0, scale: 2.0, dark: true })
     };
     let root = doc.root_element().id;

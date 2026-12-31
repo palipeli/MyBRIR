@@ -13,7 +13,7 @@ fn main() {
     let ui = concat!(env!("CARGO_MANIFEST_DIR"), "/ui");
     let read = |n: &str| std::fs::read_to_string(format!("{ui}/{n}")).unwrap();
     let html = read("index.html").replacen("</head>", &format!("<style>{}{}</style></head>", read("style.css"), read("app.css")), 1);
-    let fonts: Vec<Vec<u8>> = ["regular", "bold"].iter().map(|n| std::fs::read(format!("{ui}/fonts/meslo-{n}.ttf")).unwrap()).collect();
+    let fonts = mac_app::page::fonts(&format!("{ui}/fonts")).unwrap();
     let (width, height): (f64, f64) = (a[0].parse().unwrap(), a[1].parse().unwrap());
     // The window shows the page at 1.6 device pixels to a CSS pixel.
     let scale: f64 = std::env::var("SCALE").ok().and_then(|s| s.parse().ok()).unwrap_or(2.0);

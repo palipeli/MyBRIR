@@ -449,16 +449,32 @@ pub fn to_json(v: &JsValue) -> Option<serde_json::Value> {
 }
 
 pub fn from_json(v: &serde_json::Value) -> JsValue {
+    json(v, &mut Default::default())
+}
+
+/// `keys`: each name is kept once, however many objects have it. The catalogue of rooms and listeners has thousands.
+fn json(v: &serde_json::Value, keys: &mut std::collections::HashSet<Rc<str>>) -> JsValue {
     use serde_json::Value as S;
     match v {
         S::Null => JsValue::Null,
         S::Bool(b) => JsValue::Bool(*b),
         S::Number(n) => JsValue::Num(n.as_f64().unwrap_or(f64::NAN)),
         S::String(s) => JsValue::from_str(s),
-        S::Array(a) => JsValue::array(a.iter().map(from_json).collect()),
+        S::Array(a) => JsValue::array(a.iter().map(|v| json(v, keys)).collect()),
         S::Object(o) => {
             let out = JsValue::new(Kind::Plain);
-            o.iter().for_each(|(k, v)| set(&out, k, from_json(v)));
+            if let JsValue::Obj(made) = &out {
+                let mut props = made.props.borrow_mut();
+                props.reserve_exact(o.len());
+                for (k, v) in o {
+                    let key = keys.get(k.as_str()).cloned().unwrap_or_else(|| {
+                        let key: Rc<str> = k.as_str().into();
+                        keys.insert(key.clone());
+                        key
+                    });
+                    props.insert(key, json(v, keys));
+                }
+            }
             out
         }
     }

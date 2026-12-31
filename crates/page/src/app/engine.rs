@@ -106,20 +106,12 @@ pub fn fade_dsp(_on: bool) {
 /// With the names of an AnalyserNode: the last samples of a side, or the spectrum of both.
 fn analyser(ctx: &J, size: usize, side: Option<usize>) -> J {
     let a = obj! { "fftSize" => size as u32, "smoothingTimeConstant" => 0.8, "context" => ctx };
-    a.set("getFloatTimeDomainData", function(move |[to, ..]| {
-        let mut x = vec![0.0; to.len()];
-        sound::last(side.unwrap_or(0), &mut x);
-        to.call("set", args![js_sys::Float32Array::from(x.as_slice())]);
-        DONE
-    }));
+    a.set("getFloatTimeDomainData", web_sys::reader(move |to, _| sound::last(side.unwrap_or(0), to)));
     if side.is_none() {
-        let (reader, this) = (RefCell::new(None), a.clone());
-        a.set("getFloatFrequencyData", function(move |[to, ..]| {
-            let mut x = vec![0.0; to.len()];
-            // Made with the first look: 0.2 MB.
-            reader.borrow_mut().get_or_insert_with(|| Analyser::new(sound::scopes().to_vec(), size)).read(this.f64("smoothingTimeConstant") as f32, &mut x);
-            to.call("set", args![js_sys::Float32Array::from(x.as_slice())]);
-            DONE
+        let mut reader = None;
+        // Made with the first look: 0.2 MB.
+        a.set("getFloatFrequencyData", web_sys::reader(move |to, keep| {
+            reader.get_or_insert_with(|| Analyser::new(sound::scopes().to_vec(), size)).read(keep, to)
         }));
     }
     a

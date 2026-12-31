@@ -51,6 +51,8 @@ objc2-quartz-core = "0.3.2"
 # Form controls as Chrome draws them with our styles: `src/render/form_controls.rs`.
 [patch.crates-io]
 blitz-paint = { path = "crates/blitz-paint" }
+# What is clipped takes no clicks, and a page that does not scroll stays where it is: `hit_inner`, `scroll_state`.
+blitz-dom = { path = "crates/blitz-dom" }
 
 [profile.release]
 opt-level = 3

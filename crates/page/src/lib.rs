@@ -16,6 +16,7 @@ mod peq_handlers;
 mod peq_island;
 mod preset_library;
 mod recorder;
+mod picture;
 mod room_drawer;
 mod room_preview;
 mod spatial;
@@ -29,6 +30,11 @@ pub use app::sound::{connect, end, system, BORROWED};
 /// For checks: `levels` works on pages without meters, too.
 pub fn listen(on: bool) {
     app::engine::listen(on);
+}
+
+/// The window is seen or not, in front or not: the effects are folded while nobody can turn anything.
+pub fn seen_changed() {
+    app::engine::schedule();
 }
 
 /// The last samples that were played, for checks.
@@ -75,5 +81,6 @@ pub fn live_layers() {
 pub fn laid_out() -> bool {
     let sizes = webish::dom::tell_sizes();
     let meters = meters::settle();
-    peq_island::fill_near() || sizes || meters
+    let pictures = picture::follow();
+    peq_island::fill_near() || sizes || meters || pictures
 }
