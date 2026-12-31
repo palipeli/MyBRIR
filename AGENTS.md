@@ -126,6 +126,8 @@ revert**. In a repository of its own since phase 2 (owner, 2026-12-31).
   measures faster and passes the gates. Assumed, not yet confirmed: macOS 14.4
   or later.
 
+**The owner's newest targets are in "Next target for CPU and memory"**; these are the first ones.
+
 **Targets** (M1, 8 GB, factory preset, reference BRIR, 48 kHz, limiter on; `coreaudiod` and
 `WindowServer` are reported too)
 
@@ -365,7 +367,7 @@ clipping of the graph's legend, sizes in narrow windows.
 
 ### Memory and CPU of the window, 2026-12-31
 
-**Owner's limits: below 80 MB and below 3% CPU**, window open, graph and meters shown, live sound.
+**Owner's limits then (newer ones: "Next target for CPU and memory"): below 80 MB and below 3% CPU**, window open, graph and meters shown, live sound.
 
 | 1440 x 900 at 2x, factory preset, room, 10 fps | Before | Now (`release`) |
 |---|---|---|
@@ -520,11 +522,23 @@ clipping of the graph's legend, sizes in narrow windows.
   there in time (`TAKES`): on the M1 at 1440 x 900 it mostly is not, so the content is one frame behind the window's edge.
 - `MYBRIR_PART=resize`, `release`: 10-12 ms a step, 90% below 15.4; at the page's breakpoints one frame is left out (up to 26 ms).
 
-### Next target for CPU and memory (owner, 2026-12-31)
+### Next target for CPU and memory (owner, 2027-01-01)
 
-**Below 1% CPU with the window hidden or in the background, below 2% with it open; below 50 MB** (owner, 2026-12-31, after 2% and 40 MB at
-first): all of our processes together, the guard as well. Taken as: window open, live
-sound, graph and meters shown. The window server is reported beside it.
+**Below 0.5% CPU in the background, below 1% with the window open; below 35 MB.** Not reached yet. It takes the place of the targets of
+2026-12-31 (1%, 2%, 50 MB) and of all older ones in this file. Taken as before: all of our processes together, the guard as well; live sound,
+graph and meters shown when open. The window server is reported beside it.
+
+| 0.2.1a as the owner uses it, real sound, M1, nine minutes after its start (`footprint`, `top`) | CPU | Memory |
+|---|---|---|
+| Main process | 1.9-2.2% | **93-98 MB**: 68 the heap (26 medium, 18 tiny, 15 nano, 9 small), 20 owned but unmapped, probably the window's picture |
+| Guard | 0.0% | 2.6 MB |
+
+- **The checks do not show this**: `MYBRIR_PART=live` has 50-53 MB for the same version. First find out what the 40 to 48 MB more are (a room loaded,
+  saved state, real Core Audio, time), and make a check that shows them.
+- At 1440 x 900 the window's picture (20.7 MB) and the guard (2.6 MB) leave about 12 MB for all else while the window is open. So the picture
+  itself has to get smaller, not only the heap.
+
+Measured before, for the targets of 2026-12-31:
 
 | `MYBRIR_PART=live`, `release`, simulated sound, factory preset without a room, 1440 x 900 at 2x | CPU | Memory |
 |---|---|---|
