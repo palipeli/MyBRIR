@@ -2,7 +2,7 @@
 //! else may wait for that.
 
 use std::{
-    sync::{mpsc::{channel, Receiver, RecvTimeoutError}, Arc, Condvar, Mutex, OnceLock, Weak},
+    sync::{atomic::{AtomicBool, Ordering::Relaxed}, mpsc::{channel, Receiver, RecvTimeoutError}, Arc, Condvar, Mutex, OnceLock, Weak},
     thread::JoinHandle,
     time::{Duration, Instant, SystemTime},
 };
@@ -82,6 +82,13 @@ static ALL: Mutex<Vec<Weak<Shared>>> = Mutex::new(Vec::new());
 /// limits then run together and do not add up.
 pub fn quit_all() {
     ALL.lock().unwrap().iter().filter_map(Weak::upgrade).for_each(|s| s.quit());
+}
+
+static LEFT: AtomicBool = AtomicBool::new(false);
+
+/// Whether a thread was left behind in a call to Core Audio.
+pub fn left_behind() -> bool {
+    LEFT.load(Relaxed)
 }
 
 /// Tells the service what happened, from any thread.
@@ -232,6 +239,7 @@ impl Drop for Service {
             // told that there is nothing to do (`Follow::end`), so when our end closes the guard's input it
             // restarts the device, and the others are heard again.
             eprintln!("The sound thread does not answer. It is left behind.");
+            LEFT.store(true, Relaxed);
             return;
         }
         let _ = t.join();

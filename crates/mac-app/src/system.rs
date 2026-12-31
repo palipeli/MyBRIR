@@ -11,6 +11,10 @@ use webish::dom;
 
 use crate::window::PageView;
 
+extern "C" {
+    fn _exit(status: i32) -> !;
+}
+
 type Observer = (Retained<NSNotificationCenter>, Retained<ProtocolObject<dyn NSObjectProtocol>>);
 
 /// Held as long as the app runs.
@@ -101,7 +105,13 @@ pub fn observe(window: &Retained<NSWindow>, view: &Retained<PageView>) -> Observ
             on(center(), NSApplicationWillUnhideNotification, Box::new(move || view.bring_back()));
         }
         // Without this the others stay muted until the guard has restarted the output.
-        on(center(), NSApplicationWillTerminateNotification, Box::new(::page::end));
+        on(center(), NSApplicationWillTerminateNotification, Box::new(|| {
+            ::page::end();
+            if mac_core::service::left_behind() {
+                // Core Audio does not answer, and its own clean-up at the exit would wait for it. Settings are saved already.
+                _exit(0);
+            }
+        }));
         on(workspace(), NSWorkspaceWillSleepNotification, Box::new(|| ::page::system(Event::Sleep)));
         on(workspace(), NSWorkspaceDidWakeNotification, Box::new(|| ::page::system(Event::Restarted)));
     }
