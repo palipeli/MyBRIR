@@ -533,12 +533,128 @@ graph and meters shown when open. The window server is reported beside it.
 | Main process | 1.9-2.2% | **93-98 MB**: 68 the heap (26 medium, 18 tiny, 15 nano, 9 small), 20 owned but unmapped, probably the window's picture |
 | Guard | 0.0% | 2.6 MB |
 
-- **The checks do not show this**: `MYBRIR_PART=live` has 50-53 MB for the same version. First find out what the 40 to 48 MB more are (a room loaded,
-  saved state, real Core Audio, time), and make a check that shows them.
+- **The checks do not show this**: `MYBRIR_PART=live` has 50-53 MB for the same version, for it opens nothing. What the rest is: the plan below.
 - At 1440 x 900 the window's picture (20.7 MB) and the guard (2.6 MB) leave about 12 MB for all else while the window is open. So the picture
   itself has to get smaller, not only the heap.
 
-Measured before, for the targets of 2026-12-31:
+### Plan: memory below 35 MB (written 2027-01-01, nothing of it done yet)
+
+For any agent. One step at a time, in this order; tick it when its gate passes and it is committed; write the measured figure beside it, also if a
+step brought nothing (then revert it). Savings marked "about" are estimates from the figures below, not measurements.
+
+**What was measured** (0.2.1a, M1, 1440 x 900 at 2x, `quick` build, simulated sound, a copy of the owner's saved data; `footprint`)
+
+| State | Memory |
+|---|---|
+| No saved data, factory preset, live | 54 MB |
+| The owner's data, live, only the Graph page seen | 53 MB |
+| The same after each page, the Surround tab, the Room drawer and Settings were opened once | **82 MB, the same with the window covered** |
+| While a Spatial track plays / after stop / then covered | 139-150 / 93 / 65 MB |
+| The owner's own run, real sound, 9 and 16 minutes after the start | 98 and 92 MB, guard 2.6 |
+
+So the checks were not wrong, they only never opened anything: **what was opened once stays**. Between 82 and 98 MB about 16 MB are not explained yet.
+
+**Where it is** in the 82 MB state (`malloc_history -allBySize`, grouped by the innermost crate)
+
+| Part | MB | Of it |
+|---|---|---|
+| The window's picture | 21, 29 with Settings open | 24 tiles 19.8; pictures of what lies on live canvases (`Lives::on_top`) up to 9.6 |
+| Page: layout, styles, text | 18.8 | `blitz_dom` 12.1 (its table of nodes alone is one block of 3.2), `style` 3.6, `fontique` 1.8, `parley` 1.1 |
+| Window and drawing (`mac_app`, `anyrender`, `image`) | 9.8 | letters 1.7, `Metal::new` about 3 with macOS's part, our fonts read into memory 1.2, recorded frame 1.2-2.3, one cover 1.0, shadows 0.8 |
+| Page data (`webish`, `page`) | 6.8 | JSON objects 1.7, arrays of the room 2.0, one object for each element touched 0.6 |
+| Sound (`briq`, `mac_core`) | 6.7 | convolver 4.1, the room 1.9, three `Scope`s 0.6 |
+| Everything outside the heap (libraries' data, page tables, stacks) | about 6.5 | |
+
+Growth by opening everything once: 10 MB of heap (layout 5.9, letters 1.4, cover 1.1, arrays 0.7) and up to 9 MB of pictures.
+
+**Budget**, all processes together
+
+| | Now, all opened | Window open | Window covered or closed |
+|---|---|---|---|
+| Window's picture | 21-29 | 10.5 | 0 |
+| Heap | 43 (owner: 68) | 14 | 14 |
+| GPU and meters | 1-14 | 1.5 | 0 |
+| Libraries, page tables, stacks | 6.5 | 6 | 6 |
+| Guard | 2.6 | 1 | 1 |
+| **Sum** | **75-98** | **33** | **21** |
+
+**To be decided by the owner first**: a picture in full colour is 20.7 MB. With it 35 MB with the window open cannot be reached (about 43); covered or
+closed it can. Step 7 has the ways to a smaller picture and what each looks like. Until that is decided do steps 1 to 6, which need no decision.
+
+Rules for all steps: no gate relaxed; the audio thread still neither allocates nor frees; opening a page again may take one frame longer, not more
+(`MYBRIR_PART=sweep`, slow frames); CPU not above 0.2.1a (2.5% open, 0.9% covered, `MYBRIR_PART=live`, `release`).
+
+- [ ] **1. Measure it, so that it cannot come back**
+  - [ ] 1.1 `MYBRIR_PART=memory` in `check.rs`: live with `Simulated::lively`; then every page, drawer, tab and menu once; a Spatial track played for 5 s
+        and stopped; back to the Graph; covered; closed; shown again. After each stage `footprint`'s figure (`usage`) and the heap's
+        (`malloc_zone_statistics`: in use and held), 6 s after the last frame. Fails above the limits of the stages, which go down with each step.
+  - [ ] 1.2 Saved data in checks: an environment variable for the folder (`keep` in `main.rs` is off with `--check`), always a copy. The test makes its own:
+        a room of 26,000 frames, 50 steps of undo, a speaker set, a track with a cover. Never the owner's files in the repository.
+  - [ ] 1.3 `MallocNanoZone=1` for the test: shells started by Electron apps have 0, the app opened from the Finder has the nano zone. Compare both once: if
+        0 saves more than 2 MB, set it for the app (`LSEnvironment` in `app.sh`) and see what it costs in time.
+  - [ ] 1.4 `tools/memory.py`: runs the part under `MallocStackLogging=lite`, reads `malloc_history PID -allBySize`, groups by crate and by our nearest
+        function, and compares two runs. Mapped files, stacks and libraries' maps left out.
+  - [ ] 1.5 The rest of the owner's 98 MB: real Core Audio, time, real downloads. With the owner's yes, or by the owner running the release and `footprint -p mybrir`.
+        `heap` and `vmmap` stop the process for a moment: not while the owner listens. Look for growth over an hour in the simulated run.
+- [ ] **2. Give back what nobody sees** (about 10 MB with the window open, 28 after a Spatial track, all of the picture when covered)
+  - [ ] 2.1 A covered window gives its picture back as a closed one does. `PageView::put_away` asks for `!isVisible`; `system::seen` already knows of
+        `NSWindowOcclusionState`. After 5 s covered; drawn again before it is uncovered as far as macOS tells in time. Risk: an empty window for a frame,
+        in Mission Control and when a window in front moves away: keep one picture at a quarter of the size (1.3 MB) under the tiles for that.
+  - [ ] 2.2 `Lives::on_top`: one surface for each rectangle, made anew at each change, up to 9.6 MB. Only as large as what is drawn in it, from the `Pool`,
+        and gone when a panel hides the canvas under it.
+  - [ ] 2.3 After a Spatial track: 28 MB stay until the window is covered (GPU 14, `Painter::rest` is not reached while the stage is live). The deck, `Joc`, the
+        fold and the scene (`Scene::release`) go at stop and at the track's end; `rest_later` counts from the last frame that needs the GPU.
+  - [ ] 2.4 Covers: 512 x 512 in full colour (1 MB each) for a place of 165 pixels. Decode at the size shown, at most 330; drop those not on the page.
+- [ ] **3. The page's layout and styles** (18.8 MB, goal 6)
+  - [ ] 3.1 Hidden parts keep boxes, text layouts and styles for good. When a panel, page or menu has been `hidden` for 5 s, drop `layout_children`, `paint_children`,
+        `stacking_context`, taffy's cache and parley's layouts below it, in `crates/blitz-dom`, and mark it for a new construction. About 6 MB.
+  - [ ] 3.2 Not yet opened, not yet built: MUSHRA, Settings, Room, Surround strips and the effects' list stay as markup (`webish` makes them when first shown,
+        as the strips already are). Code that looks for their elements at the start has to be found first (`id(...)` in the `init`s). About 2 MB.
+  - [ ] 3.3 `Node` is one large struct for text, anonymous boxes and elements alike, and its table doubles: 3.2 MB in one block. Measure `size_of::<Node>()` and the fill;
+        box what only elements have, reserve the real number after loading.
+  - [ ] 3.4 `fontique` lists all of macOS's fonts (1.8 MB) though the page brings its own: a collection without system fonts (`page.rs:135`), macOS's fallback only
+        when a letter is missing. Watch signs like the arrows and the note in Spatial, and names of tracks in other scripts.
+  - [ ] 3.5 Style sheets: 109 KB of `style.css` have rules for things that are not here (upmix, PWA, proxies). `tools/ui.py` drops rules whose IDs and classes
+        neither the page nor `crates/page` uses. `tests/mac-page-logic.py` must stay the same to the pixel. Share equal computed styles (Stylo's
+        style sharing cache: is it on?).
+- [ ] **4. The window's drawing** (9.8 MB, goal 2.5)
+  - [ ] 4.1 Letters (`Metal::lists`, `screen::letter`): 1.7 MB of outlines and sheets. They are also in the sheet on the GPU: keep the sheet, drop the outlines; empty the
+        sheet with `Painter::rest` if they are cheap to make (measure; 1,024 x 1,024 at one byte is 1 MB).
+  - [ ] 4.2 Fonts: `page::fonts` reads both files into memory, 1.2 MB, and Core Text maps them again. One mapping for both.
+  - [ ] 4.3 The recorded `Frame` (1.2-2.3 MB): paths of the graph as they are; keep hashes and bounds of commands for comparing, and record again when a tile is
+        needed. Only if `changed_from` stays as exact (`strips_change_nothing`, `MYBRIR_PART=drawn`).
+  - [ ] 4.4 `Metal::new`: about 3 MB for device, library and pipelines. Pipelines for layers and shadows when first used; a binary archive instead of the source.
+- [ ] **5. The page's data** (6.8 MB, goal 2)
+  - [ ] 5.1 A loaded room exists as the page's `Float32Array`s, a copy in `sound::brir`, `Brir::channels`, and the prepared response: four times 0.9-1.1 MB. One `Arc<[f32]>` for all;
+        `slice` and `to_vec` share it until somebody writes.
+  - [ ] 5.2 `historyV1` (1.7 MB on disk) is parsed into objects at the start, each value an allocation of its own. JSON has 12,000 of them in all; how many
+        are the history's is to be measured. Keep each step as text,
+        compressed, and parse it when it is undone to.
+  - [ ] 5.3 Datasets of rooms and listeners, and `spatialBrirV2` (11 MB): mapped files (`files.rs` does that for 1 MB and more), never as arrays that stay. Check after a
+        generation, 15 s later, where a 19 MB peak was seen.
+  - [ ] 5.4 `World::element` keeps an object for each element ever asked for (4,300). Weak ones, or freed with the panel (3.1).
+- [ ] **6. Sound and guard** (6.7 + 2.6 MB, goal 2.5 + 1)
+  - [ ] 6.1 Convolver (4.1 MB for 26,000 frames): spectra are kept for each stage and side. Look at buffers held twice after a crossfade, at the old engine in `retired`, and
+        at `folded` beside the chain (one of both is idle after the change). Bit for bit the same sound (`briq.mjs`, `mac-core` tests).
+  - [ ] 6.2 Services and scopes for tracks and Spatial only while they have something to play; three `Scope`s are 0.6 MB.
+  - [ ] 6.3 The guard is the whole app started again: 2.6 MB, nearly all of it libraries' data. A program of its own that links only Core Audio, in the bundle, signed with it.
+        Its job must stay the same: `kill -9` test with the owner's yes.
+- [ ] **7. The window's picture** (20.7 MB, goal 10.5; the owner decides, with pictures of each to look at)
+  - [ ] 7.1 First measure in cells of 64 pixels how much of the picture is fully transparent or one colour (the background picture is a layer of its own). Such cells need no
+        surface: a tile only as large as what is in it, the rest a layer's colour. No loss at all. Earlier note: hardly any of it is one colour.
+  - [ ] 7.2 16 bits a pixel with dithering: half the memory. Colours are then up to 4 of 255 off, against "within 1 of 255" today. For parts that are only text and lines
+        on one colour perhaps not to be seen; never for the graph.
+  - [ ] 7.3 One byte for tiles without colour, as the background has already: how many are there in each theme?
+  - [ ] 7.4 Metal's lossy compression would halve it, but not on the M1 (it needs a newer GPU). Not a way for the target's Mac.
+  - [ ] 7.5 Not a saving: layers whose memory is only counted in the window server instead. Report `WindowServer` before and after.
+- [ ] **8. Keep it**: limits of 1.1 at the reached values, `sweep` and `chance` (400 rounds) end within 2 MB of their beginning, figures here and in the README, and the
+      owner's own run measured again after a day of use.
+
+Expected with the window open and everything opened once, from 85 MB with the guard: step 2 brings about 10, 3 about 13, 4 about 7, 5 about 5, 6 about 6,
+so **about 43 MB open and 21 covered or closed after step 6**; below 35 open only with step 7 (about 10 more). The owner's own run may have up to
+16 MB more until 1.5 has found them.
+
+#### Measured before, for the targets of 2026-12-31
 
 | `MYBRIR_PART=live`, `release`, simulated sound, factory preset without a room, 1440 x 900 at 2x | CPU | Memory |
 |---|---|---|
