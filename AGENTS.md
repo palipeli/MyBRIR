@@ -400,6 +400,7 @@ clipping of the graph's legend, sizes in narrow windows.
 - **Never `max_total_threads_per_threadgroup(32)` or `simdgroup_barrier` there**: now and then one column read points before
   they were written, up to 3 dB in single rows. Noise as input hid it, `golden/` showed it; `a_run_repeats_exactly` guards it.
 - The other average, of listeners from SOFA files, stays on the threads: once per new listener, below 4 ms.
+- Export: `tests/ash-golden.sh` also clicks the panel's button in both formats and compares the file it would save.
 - Memory (`MEMORY=1 tests/ash-golden.sh G1_AS043`): 72 MB before with the datasets, 52 MB after 6 s, 45 MB when given back.
   Open: something takes 19 MB for a moment about 15 s after a generation.
 - `ash-gen/tests/reuse.rs`: after each of 16 edits the kept generator gives what a new one gives (below -110 dB).
@@ -410,6 +411,11 @@ clipping of the graph's legend, sizes in narrow windows.
 - **No proxy and no relays** (owner, 2026-12-31): CORS binds web pages only. All 1,164 SOFA addresses of the catalog answered
   200 to a direct request on 2026-12-31, the other 7 listeners are files of ASH-Toolset, so no listener had to go. The
   setting, its code and its messages are gone (`tools/ui.py`: `direct`).
+
+### Next target for CPU and memory (owner, 2026-12-31)
+
+**Below 2% CPU and 50 MB**, taken as: window open, live sound, graph and meters shown. **Only after the porting is complete**
+(owner, same day). Last measured there, `release`, simulated sound: 3.9% (another app was busy) and 67 MB.
 
 ### Next steps, written 2026-12-31 for a new session
 

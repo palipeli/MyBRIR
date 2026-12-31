@@ -67,6 +67,19 @@ fn golden(file: &str) -> Vec<f64> {
     b[at + 8..][..len].chunks_exact(3).map(|s| (i32::from_le_bytes([0, s[0], s[1], s[2]]) >> 8) as f64 / 8388607.0).collect()
 }
 
+/// Samples of a WAV file as it would be saved, and its rate, channels and format.
+fn saved(b: &[u8]) -> (Vec<f32>, [u32; 3]) {
+    let word = |at: usize, n: usize| (0..n).fold(0u32, |v, i| v | (b[at + i] as u32) << (8 * i));
+    assert!(&b[..4] == b"RIFF" && &b[36..40] == b"data" && b.len() == 44 + word(40, 4) as usize && word(4, 4) as usize == b.len() - 8, "header");
+    let bits = word(34, 2);
+    let samples = match bits {
+        24 => b[44..].chunks_exact(3).map(|s| (i32::from_le_bytes([0, s[0], s[1], s[2]]) >> 8) as f32 / 8388607.0).collect(),
+        32 => b[44..].chunks_exact(4).map(|s| f32::from_le_bytes(s.try_into().unwrap())).collect(),
+        _ => panic!("{bits} bits"),
+    };
+    (samples, [word(24, 4), word(22, 2), bits])
+}
+
 fn check(data: &str, key: &str, exp: &Value, sofa: Option<(&str, &str)>) -> bool {
     let ui = concat!(env!("CARGO_MANIFEST_DIR"), "/ui");
     let read = |n: &str| std::fs::read_to_string(format!("{ui}/{n}")).unwrap();
@@ -197,6 +210,39 @@ fn check(data: &str, key: &str, exp: &Value, sofa: Option<(&str, &str)>) -> bool
         std::fs::write(out, channels.concat().iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<_>>()).unwrap();
         return true;
     }
+    // The button of the panel, in both formats: what would be saved is what was made.
+    for (format, bits, limit) in [("32f", 32, 0.0), ("24", 24, 1.3e-7)] {
+        dom::enter(&mut doc, || {
+            let field = id("ashExportBitDepthSelect");
+            let options = object::items(&field.get("options"));
+            let value = options.iter().map(|o| o.get("value").text()).find(|v| v.starts_with(format)).unwrap_or_else(|| panic!("no format {format}"));
+            field.set("value", value);
+            id("ashExport4chBtn").call("click", &[]).unwrap();
+        });
+        let end = Instant::now() + Duration::from_secs(5);
+        let mut file = None;
+        while file.is_none() && Instant::now() < end {
+            file = dom::enter(&mut doc, || {
+                promise::run_ready();
+                dom::wishes().into_iter().find_map(|w| match w {
+                    dom::Wish::Save(name, f) => Some((name, f.host_ref::<webish::files::File>().unwrap().bytes.borrow().to_vec())),
+                    _ => None,
+                })
+            });
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let Some((name, bytes)) = file else {
+            println!("FAIL {key}: nothing to save as {format}");
+            return false;
+        };
+        let (samples, about) = saved(&bytes);
+        let far = samples.iter().enumerate().fold(0.0f32, |m, (i, v)| m.max((v - channels[i % 4][i / 4]).abs()));
+        let right = name.ends_with(".wav") && samples.len() == 4 * channels[0].len() && about == [number("export_fs") as u32, 4, bits] && far <= limit;
+        if !right {
+            println!("FAIL {key}: saved {name} {about:?}, {} samples, at most {far:.1e} apart", samples.len());
+            return false;
+        }
+    }
     let want = golden(&text("file"));
     let frames = want.len() / 4;
     if channels.len() != 4 || channels[0].len() != frames {
@@ -238,6 +284,6 @@ fn main() {
         let running: Vec<_> = keys.iter().map(|k| std::process::Command::new(&me).args([data, k]).spawn().unwrap()).collect();
         failed += running.into_iter().filter_map(|mut c| c.wait().ok()).filter(|s| !s.success()).count();
     }
-    println!("{failed} of {} failed; \"note\": differs from upstream on purpose", keys.len());
+    println!("{failed} of {} failed (BRIR, and its export as 32-bit float and 24-bit); \"note\": differs from upstream on purpose", keys.len());
     std::process::exit((failed > 0) as i32);
 }
