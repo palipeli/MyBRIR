@@ -58,7 +58,10 @@ The look may now leave the web app's: `tests/mac-page-logic.py` still guards cur
 
 ### 1. Resources
 
-- [ ] **1.1 Measure** (`check.rs`): `MYBRIR_PART=memory` with stages (live; all opened once; Spatial track; generation peak; covered), saved data from a folder of the test's own
+- [x] **1.1 Measure** (`check.rs`): `MYBRIR_PART=memory` with stages (live; all opened once; Spatial track; generation peak; covered), saved data from a folder of the test's own
+  - `MYBRIR_NO_PICTURES=1 MYBRIR_PART=memory mybrir --check DIR`, about 90 s: footprint, heap in use and held, and all pictures (surfaces) of the window after
+    each stage; `STAGE_HOLD=NAME` holds a stage for a minute (`footprint`, `malloc_history`). Needs `target/ash-data` (`cp -c -R` it from the main folder).
+  - Not in it: the peak of a generation (2.3 has it), 50 steps of undo (an undo step needs a second each)
 - [ ] **1.2 Give back what nobody sees**: covered window, `Lives::on_top`, Spatial after stop, covers (old plan, step 2)
 - [ ] **1.3 The window's picture** smaller without loss: transparent and one-colour cells, tiles without colour in one byte (old plan, 7.1 and 7.3)
 - [ ] **1.4 Drawing**: letters, fonts, recorded frame, Metal pipelines (old plan, step 4)
