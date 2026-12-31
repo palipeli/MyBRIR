@@ -1,17 +1,23 @@
 #!/bin/sh
-# Builds the app target/MyBRIR.app for trying it with real sound: macOS gives permissions to apps.
-# Every rebuild of an ad-hoc signed app loses them. It still reads its page from `crates/mac-app/ui`.
+# Builds the app target/MyBRIR.app, complete: it runs without this folder. macOS gives permissions to apps, and every
+# rebuild of an ad-hoc signed app loses them.
 # `PROFILE=quick` builds in seconds; measure with the default, `release`.
 set -eu
 cd "$(dirname "$0")/../.."
 PROFILE=${PROFILE:-release}
-cargo build --profile "$PROFILE" -p mac-app --bin mybrir
+VERSION=$(cat VERSION)
+cargo build --locked --profile "$PROFILE" -p mac-app --bin mybrir
 APP=target/MyBRIR.app
-mkdir -p "$APP/Contents/MacOS"
-# A new file: a running app keeps the old one.
-rm -f "$APP/Contents/MacOS/mybrir"
+# All anew. A running app keeps its old files open.
+rm -rf "$APP"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/test_suite"
 cp "target/$PROFILE/mybrir" "$APP/Contents/MacOS/"
-cat > "$APP/Contents/Info.plist" <<'P'
+cp -R crates/mac-app/ui "$APP/Contents/Resources/ui"
+cp "test_suite/Michelle's RED tuning.effetune_preset" "$APP/Contents/Resources/test_suite/"
+cp crates/mac-app/icon/MyBRIR.icns LICENSE "$APP/Contents/Resources/"
+python3 tools/licences.py "$APP/Contents/Resources/THIRD-PARTY-LICENSES.txt"
+find "$APP" -name .DS_Store -delete
+cat > "$APP/Contents/Info.plist" <<P
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
@@ -19,9 +25,15 @@ cat > "$APP/Contents/Info.plist" <<'P'
 <key>CFBundleName</key><string>MyBRIR</string>
 <key>CFBundleExecutable</key><string>mybrir</string>
 <key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleIconFile</key><string>MyBRIR</string>
+<key>CFBundleShortVersionString</key><string>$VERSION</string>
+<key>CFBundleVersion</key><string>${VERSION}1</string>
 <key>LSMinimumSystemVersion</key><string>14.4</string>
+<key>LSApplicationCategoryType</key><string>public.app-category.music</string>
+<key>NSHumanReadableCopyright</key><string>GNU AGPL 3.0, github.com/palipeli/MyBRIR</string>
 <key>NSHighResolutionCapable</key><true/>
-<key>NSAudioCaptureUsageDescription</key><string>MyBRIR equalizes the sound of your apps. Nothing is saved.</string>
+<key>NSAudioCaptureUsageDescription</key><string>MyBRIR equalizes the sound of your apps. It saves sound only when you record.</string>
 </dict></plist>
 P
 codesign --force --sign - "$APP"
+codesign --verify --strict "$APP"

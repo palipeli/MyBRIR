@@ -11,7 +11,11 @@ fn main() {
         return mac_audio::guard::run();
     }
     let mtm = MainThreadMarker::new().expect("the main thread");
-    let ui = std::env::var("MYBRIR_UI").unwrap_or_else(|_| concat!(env!("CARGO_MANIFEST_DIR"), "/ui").into());
+    let (ui, others) = mac_app::places::own().unwrap_or_else(|e| {
+        mac_app::logic::tell(&e);
+        std::process::exit(1);
+    });
+    let ui = ui.to_string_lossy().into_owned();
     let read = |n: &str| std::fs::read_to_string(format!("{ui}/{n}")).unwrap_or_else(|e| panic!("{n}: {e}"));
     // Read, used and gone: the app never leaves this function.
     let mut doc = {
@@ -46,7 +50,7 @@ fn main() {
         Some(s) => Service::with(move |_| mac_core::simulated::Surround { plays: s.plays, link, borrowed: s.borrowed }, settings, scope, tell),
         None => Service::surround(link, path, settings, scope, tell),
     }));
-    let logic = Page::start(&mut doc, vec![ui.clone().into(), concat!(env!("CARGO_MANIFEST_DIR"), "/../..").into()], keep);
+    let logic = Page::start(&mut doc, vec![ui.clone().into(), others], keep);
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
     let (window, view) = open(mtm, doc, Box::new(logic), "MyBRIR", ["light", "dark"].map(|t| format!("{ui}/media/bg-{t}.webp")), (1440.0, 900.0));

@@ -176,7 +176,12 @@ impl Tracks {
 
     async fn restore(self: Rc<Self>) {
         let stored = self.window.local_storage().ok().flatten().and_then(|s| s.get_item(LIST_KEY).ok().flatten());
-        let (saved, active) = parse(stored.as_deref());
+        let (mut saved, mut active) = parse(stored.as_deref());
+        // The released app comes without it.
+        if let Some(i) = saved.iter().position(|t| t.id == TEMPLATE).filter(|_| !webish::globals::has(TEMPLATE_URL)) {
+            saved.remove(i);
+            active -= (i < active) as usize;
+        }
         let (files, ids) = (Array::new(), Array::new());
         let mut selected = None;
         let mut missing = 0;

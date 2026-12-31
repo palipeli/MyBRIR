@@ -11,6 +11,7 @@ pub mod logic;
 pub mod menu;
 pub mod metal;
 pub mod page;
+pub mod places;
 pub mod screen;
 pub mod system;
 pub mod tiles;

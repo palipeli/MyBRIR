@@ -14,6 +14,11 @@ use webish::JsValue;
 
 use crate::window::{PageView, ZOOM};
 
+/// Checks need files that are not in the app.
+fn project() -> String {
+    crate::places::project().unwrap_or_default().to_string_lossy().into_owned()
+}
+
 /// Lets the app live for a while.
 pub fn wait(app: &NSApplication, seconds: f64) {
     let end = Instant::now() + Duration::from_secs_f64(seconds);
@@ -811,7 +816,7 @@ fn sound(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated, par
 /// A room file loaded in the page sounds as it does in an engine made from the files themselves.
 fn room(app: &NSApplication, view: &PageView, level: &dyn Fn(&str) -> f32, check: &dyn Fn(bool, String)) {
     use mac_core::{brir::Brir, mixer::mixer, simulated::LEVEL, sound::Settings};
-    let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../../test_suite");
+    let folder = format!("{}/test_suite", project());
     let file = std::fs::read_dir(folder).ok().and_then(|d| d.flatten().map(|f| f.path()).find(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("BRIR"))));
     let Some(bytes) = file.and_then(|p| std::fs::read(p).ok()) else { return check(false, "the reference room is not there".into()) };
     let brir = Brir::from_wav("reference", &bytes).expect("the reference room");
@@ -944,7 +949,7 @@ fn tracks(app: &NSApplication, view: &PageView, dir: &str, part: &dyn Fn(&str, f
     page(view, || ::page::listen(true));
     wait(app, 0.6);
     // A file dropped on the player bar.
-    let song = concat!(env!("CARGO_MANIFEST_DIR"), "/../../test_suite/20 - 看花.flac");
+    let song = format!("{}/test_suite/20 - 看花.flac", project());
     let (x, y) = place(view, "audioTrackDot", 0.5, 0.5);
     let count = || page(view, || webish::object::length(&webish::dom::window().get("audioEngine").get("tracks")));
     let old = count();
@@ -1003,7 +1008,7 @@ fn tracks(app: &NSApplication, view: &PageView, dir: &str, part: &dyn Fn(&str, f
 /// Spatial with a track of 20 s: the decoder's own test stream, five times. Datasets are read from
 /// where `tests/ash-golden.sh` puts them.
 fn spatial(app: &NSApplication, view: &PageView, dir: &str, player: &Simulated, part: &dyn Fn(&str, f64), check: &dyn Fn(bool, String)) {
-    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+    let root = project();
     let data = format!("{root}/target/ash-data/8e36665b24880e4abd73f6dd924f1d839a2aab0e/data");
     if !std::path::Path::new(&data).exists() {
         return check(false, "Spatial needs the datasets: run tests/ash-golden.sh once".into());

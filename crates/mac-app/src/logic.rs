@@ -121,6 +121,12 @@ fn ask(text: &str, field: Option<&str>) -> Option<String> {
     (alert.runModal() == NSAlertFirstButtonReturn).then(|| input.map(|t| t.stringValue().to_string()).unwrap_or_default())
 }
 
+/// Says something in a dialog.
+pub fn tell(text: &str) {
+    eprintln!("{text}");
+    ask(text, None);
+}
+
 fn kind_of(name: &str) -> &'static str {
     match name.rsplit('.').next().unwrap_or_default().to_lowercase().as_str() {
         "wav" => "audio/wav",

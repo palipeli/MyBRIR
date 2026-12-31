@@ -13,8 +13,17 @@ fn plain() -> JsValue {
     JsValue::new(Kind::Plain)
 }
 
+thread_local!(static ASSETS: std::cell::RefCell<Vec<PathBuf>> = const { std::cell::RefCell::new(Vec::new()) });
+
+/// Whether the app has this file of its own.
+pub fn has(path: &str) -> bool {
+    let path = files::unescaped(path);
+    ASSETS.with_borrow(|a| a.iter().any(|a| a.join(&path).is_file()))
+}
+
 /// `assets`: the folders with what the page loads by relative address.
 pub fn install(assets: Vec<PathBuf>) {
+    ASSETS.set(assets.clone());
     let w = dom::window();
     files::install(&w);
     let console = plain();

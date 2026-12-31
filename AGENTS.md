@@ -75,7 +75,8 @@ revert**. In a repository of its own since phase 2 (owner, 2026-12-31).
   pauses when the blind test's page is left. `tools/ui.py` takes the switch and the second list of tracks out of the page.
   The Spatial player is to be simple, not with all controls of the web app's.
 - **The page is drawn with Metal**, natively (owner, 2026-12-31): see "Drawing with Metal".
-- First public release only with everything the web app has but the upmix. Ad-hoc signed.
+- First full release only with everything the web app has but the upmix. Ad-hoc signed. **0.1.0a, an alpha, before that** (owner,
+  2026-12-31).
 - **Apple silicon only**: speed is worked on for these Macs alone (owner, 2026-12-31). Use what only they have: NEON in Rust,
   Accelerate where it measures faster, Metal's tile memory and memory shared by CPU and GPU. Keep a change only if it
   measures faster and passes the gates. Assumed, not yet confirmed: macOS 14.4
@@ -516,6 +517,15 @@ sound, graph and meters shown. The window server is reported beside it.
   40,000 pixels keeps it awake: the meters' numbers did, now their picture is as small as they are.
 - Page text and fonts are dropped after loading. Tests need an autorelease pool per event, as in `check::wait`.
 - Of the heap no part is large: background 2.7 MB, page elements 1.7, fonts 1.3, the shadows' patches 0.9.
+
+### Releases, 2026-12-31
+
+- `crates/mac-app/release.sh` makes `target/dist/MyBRIR-VERSION-arm64.dmg` and its checksum; the version is in `VERSION`, tags are
+  `v0.1.0a`. It fails if a path of this Mac is in the app. Publishing: `gh release create`, account `palipeli`.
+- The app is complete in itself (`places.rs`: `Resources/ui`, the factory preset, licences from `tools/licences.py`). Test it like
+  that: copied out of the image, under `sandbox-exec` with this folder denied, `MYBRIR_PART=window` and `live`.
+- The blind test's track of `test_suite/` is not in it (a commercial recording by all appearances): the list begins empty.
+- The icon is the logo for now. Not notarised: macOS asks for "Open Anyway" in its settings.
 
 ### Next steps, written 2026-12-31 for a new session
 
