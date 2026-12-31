@@ -458,18 +458,7 @@
             </div>
           </details>
 
-          <details class="fold">
-            <summary><span class="fold-dot bg-sky-400"></span>Tracks</summary>
-            <div class="fold-body">
-              <label class="lg-btn lg-btn-sky px-3.5 py-1.5 text-xs font-semibold cursor-pointer inline-block"
-                title="Add audio files; they stay in this browser"><input id="trackListInput" type="file"
-                  accept="audio/*,.flac,.mp3,.wav,.ogg,.m4a,.aac,.opus,.webm" multiple class="hidden" />Add
-                tracks</label>
-              <ul id="trackList" class="mt-3" aria-label="Tracks"></ul>
-              <p class="track-empty text-[11px] text-slate-400">No tracks. Added files stay in this browser after a
-                reload.</p>
-            </div>
-          </details>
+          
 
           <details class="fold">
             <summary><span class="fold-dot fold-dot-pink"></span>Credits</summary>
@@ -2434,16 +2423,7 @@
     <section id="audioPlayerSection" class="strip" data-player-source="tracks">
       
       <audio id="dspAudioElement" preload="metadata" class="hidden"></audio>
-      <div id="playerSourceSeg" class="lg-trough not-blind" role="group" aria-label="Player source">
-        <button id="playerSourceTracksBtn" type="button" aria-pressed="true" title="Control analyzer test tracks">
-          <span id="playerSourceTracksDot" class="src-dot" data-active="idle"></span>
-          <span>Tracks</span>
-        </button>
-        <button id="playerSourceSpatialBtn" type="button" aria-pressed="false" title="Control Spatial object audio">
-          <span id="playerSourceSpatialDot" class="src-dot" data-active="idle"></span>
-          <span>Spatial</span>
-        </button>
-      </div>
+      
       <div class="for-tracks">
         <div class="flex items-center gap-1.5">
           <button id="audioPlayPauseBtn" class="lg-btn lg-btn-sky w-10 h-10 flex items-center justify-center shrink-0"

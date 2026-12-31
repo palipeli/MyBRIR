@@ -8,7 +8,8 @@ reference for look, features and sound. **Never change it from here** (owner dec
 
 - **Do not assume: research, measure, validate.** Check upstream behaviour and numbers before a change.
 - Rust only: no webview, no WASM, no JS in the app (the `.mjs` files are test tools).
-- No commits unless the owner asks. No failure is hidden: errors are shown, there are no silent fallbacks.
+- **Commit each finished step** (owner, 2026-12-31), only when its checks pass, and push it to
+  `github.com/palipeli/MyBRIR` (public; account `palipeli`, never another one). No failure is hidden: errors are shown, there are no silent fallbacks.
 - The audio thread neither allocates, frees, locks nor waits (tested in `mac-core/tests/sound.rs`).
 - No third-party trademarks for object audio: "Spatial", "E-AC-3 JOC".
 - `test_suite/`, `golden/` and `tests/reference/` are read-only. Never relax a numeric gate.
@@ -62,10 +63,10 @@ revert**. In a repository of its own since phase 2 (owner, 2026-12-31).
   prepare data for a GPU stay for that; all that was WebGPU itself is gone from the page.
 - No title bar (owner, 2026-12-31): macOS's own window buttons lie in the corner of the page's top row, and no
   line runs through that row. The logo is in the lower left corner.
-- **After the Metal drawing: only two players** (owner, 2026-12-31), one for MUSHRA and one for Spatial. The track player goes from the
-  graph page, with the Tracks/Spatial switch and all code that served only them. The Spatial player is built in a
-  simple form from the start, not with all controls of the web app's. The level meters, the clip light and the
-  DSP and limiter switches in the same bar serve live input and stay. So do not tune track playback with the graph open.
+- **Only two players** (owner, 2026-12-31): the bar shows the one of its page, the blind test's tracks or Spatial's
+  (`controls::show_player`), and none on the graph and Live pages, where meters, clip light, DSP and limiter stay. A track
+  pauses when the blind test's page is left. `tools/ui.py` takes the switch and the second list of tracks out of the page.
+  The Spatial player is to be simple, not with all controls of the web app's.
 - **The page is drawn with Metal**, natively (owner, 2026-12-31): see "Drawing with Metal".
 - First public release only with everything the web app has but the upmix. Ad-hoc signed.
 - **Apple silicon only**: speed is worked on for these Macs alone (owner, 2026-12-31). Use what only they have: NEON in Rust,
@@ -383,18 +384,17 @@ clipping of the graph's legend, sizes in narrow windows.
 
 ### Next steps, written 2026-12-31 for a new session
 
-1. **Only two players** (decision above): take the track player and the Tracks/Spatial switch off the graph page.
-2. With the owner: the Metal window by eye, a track by ear, quitting and closing the window while something plays, the menus.
-3. Phase 4: `ash-host` (`~/Public/pubicBRIReq/native/ash-host`, 5,000 lines) without `worker.rs` and shared memory; first
+1. With the owner: the Metal window by eye, a track by ear, quitting and closing the window while something plays, the menus.
+2. Phase 4: `ash-host` (`~/Public/pubicBRIReq/native/ash-host`, 5,000 lines) without `worker.rs` and shared memory; first
    on the CPU against `golden/`, then `gpu.rs` with Metal, gated against the CPU's result:
    `grid.rs`, `room.rs`, `synth.rs` on `ash_core::Session` and threads; it replaces `page/src/ash_host.rs`. The page's
    `fetch` reads only the app's own files: datasets come from the web, so it needs downloads and a cache. Gate: `golden/`.
-4. Phase 5: BlackHole 16ch and the 12-speaker fold, a simple Spatial player (JOC), the recorder.
-5. Phase 6: the blind test gone through, first-run guide, release script.
+3. Phase 5: BlackHole 16ch and the 12-speaker fold, a simple Spatial player (JOC), the recorder.
+4. Phase 6: the blind test gone through, first-run guide, release script.
 
 - Needs the owner: sound tests (ask first; a rebuilt app has to be allowed again), headphones out and in,
   Bluetooth, sleep, an hour of playing, BlackHole 16ch, an E-AC-3 JOC track.
 - Python with Playwright and Pillow is `python3.15`. The page comparison needs the web repo next to this one.
 - The approved plan is in `~/.claude/plans/your-task-is-to-jaunty-moler-of-0773cc3d-a410-4737-b746-0b889fd5b6eb.md`;
   where it differs, this file is newer.
-- First commit 2026-12-31, local only: there is no remote. Commit when the owner asks.
+- First commit 2026-12-31. Public on GitHub since then, under the AGPL-3.0 like the web app its cores come from.

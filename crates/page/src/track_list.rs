@@ -1,7 +1,6 @@
-//! Track list in the Files drawer and its persistence. Playback itself stays
-//! in `app/controls.rs`, which calls `onAudioTracksChanged` after every
-//! change. The list (order, names, selection) is kept in localStorage; the
-//! audio, far beyond localStorage's 5 MB, in the app's IndexedDB `files` store.
+//! Keeps the blind test's tracks. Playback and the list itself are in `app/controls.rs`, which calls
+//! `onAudioTracksChanged` after every change. Order, names and selection are kept in localStorage, the
+//! audio in the app's `files` store.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -10,7 +9,7 @@ use js_sys::Array;
 use serde_json::{json, Value};
 use wasm_bindgen::{prelude::*, JsCast};
 use wasm_bindgen_futures::{spawn_local, JsFuture};
-use web_sys::{Document, Element, Window};
+use web_sys::Window;
 
 use crate::dom::{self, call_method, reflect_get, reflect_set};
 
@@ -62,8 +61,6 @@ fn blob_key(id: &str) -> String {
 
 struct Tracks {
     window: Window,
-    doc: Document,
-    list: Element,
     /// Ids stored so far, to delete the audio of removed tracks.
     stored: RefCell<Vec<String>>,
     /// Nothing is written until the saved list is loaded.
@@ -99,34 +96,7 @@ impl Tracks {
         reflect_get(&self.engine(), "activeTrackIdx").as_f64().map_or(-1, |i| i as i32)
     }
 
-    fn render(&self) -> Result<(), JsValue> {
-        self.list.set_text_content(Some(""));
-        let active = self.active();
-        for (i, track) in self.tracks().iter().enumerate() {
-            let name = dom::str_prop(track, "name");
-            let row = self.doc.create_element("li")?;
-            let select = self.doc.create_element("button")?;
-            select.set_attribute("type", "button")?;
-            select.set_attribute("data-track", &i.to_string())?;
-            select.set_attribute("title", &name)?;
-            if i as i32 == active {
-                select.set_attribute("aria-current", "true")?;
-            }
-            select.set_text_content(Some(&name));
-            let remove = self.doc.create_element("button")?;
-            remove.set_attribute("type", "button")?;
-            remove.set_attribute("data-track-remove", &i.to_string())?;
-            remove.set_attribute("aria-label", &format!("Remove {name}"))?;
-            remove.set_text_content(Some("×"));
-            row.append_child(&select)?;
-            row.append_child(&remove)?;
-            self.list.append_child(&row)?;
-        }
-        Ok(())
-    }
-
     fn changed(self: &Rc<Self>) {
-        let _ = self.render();
         self.changed.set(true);
         if !self.ready.get() || self.saving.replace(true) {
             return;
@@ -244,12 +214,8 @@ impl Tracks {
 }
 
 pub fn init(window: &Window) {
-    let Some(doc) = window.document() else { return };
-    let Some(list) = dom::by_id(&doc, "trackList") else { return };
     let tracks = Rc::new(Tracks {
         window: window.clone(),
-        doc: doc.clone(),
-        list,
         stored: RefCell::default(),
         ready: Cell::new(false),
         saving: Cell::new(false),
@@ -258,22 +224,6 @@ pub fn init(window: &Window) {
     let t = tracks.clone();
     let on_change = Closure::<dyn FnMut()>::new(move || t.changed());
     reflect_set(&dom::window_js(window), "onAudioTracksChanged", &on_change.into_js_value());
-    let t = tracks.clone();
-    dom::on_event(&tracks.list.clone().into(), "click", move |ev| {
-        let Ok(target) = reflect_get(&ev, "target").dyn_into::<Element>() else { return };
-        for (attribute, function) in [("data-track", "selectAudioTrack"), ("data-track-remove", "removeAudioTrack")] {
-            if let Ok(i) = dom::attr(&target, attribute).parse::<u32>() {
-                t.call(function, &[i.into()]);
-            }
-        }
-    });
-    if let Some(input) = dom::by_id(&doc, "trackListInput") {
-        let (t, input) = (tracks.clone(), dom::js_value_of(&input));
-        dom::on_simple(&input.clone(), "change", move || {
-            t.call("addAudioTrackFiles", &[reflect_get(&input, "files")]);
-            reflect_set(&input, "value", &"".into());
-        });
-    }
     spawn_local(tracks.restore());
 }
 

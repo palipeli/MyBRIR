@@ -52,3 +52,8 @@ html { background: transparent; }
   [data-picture] #rail>.rail-top { order: 1; margin-top: auto; }
   #rail::after { content: ""; position: absolute; top: 60px; bottom: 0; right: 0; width: 0.625px; background: var(--line); pointer-events: none; }
 }
+/* The bar has the player of its page: the blind test's or Spatial's. On the others there is none, and no volume
+   of one: what live input needs stays, at the right. */
+#audioPlayerSection[data-player-source="none"] .for-tracks,
+#audioPlayerSection[data-player-source="none"]>div:has(> #audioMuteBtn) { display: none; }
+#audioPlayerSection[data-player-source="none"]>div:has(#playerMeters) { margin-left: auto; }

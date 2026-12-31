@@ -182,6 +182,13 @@ pub fn run(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated) {
     check(on("peq-en-5-0") == before, format!("undo brings it back ({said})"));
 
     let value = |name: &str| page(view, || id(name).get("value").text());
+    // The blind test's page has the slider.
+    let tab = |name: &str| {
+        page(view, || id(&format!("uiTabBtn-{name}")).call("click", &[])).ok();
+        view.run();
+        wait(app, 0.5);
+    };
+    tab("mushra");
     let (from, to) = (place(view, "audioOutputVolSlider", 0.5, 0.5), place(view, "audioOutputVolSlider", 0.0, 0.5));
     let old = value("audioOutputVolSlider");
     real(view, E::MouseMoved, from);
@@ -190,6 +197,9 @@ pub fn run(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated) {
     real(view, E::LeftMouseUp, to);
     wait(app, 0.3);
     check(value("audioOutputVolSlider") == "-60", format!("the volume slider from {old} to {}", value("audioOutputVolSlider")));
+    tab("analyze");
+    let shown = |name: &str| page(view, || id(name).call("getBoundingClientRect", &[]).unwrap_or_default().get("width").number()) > 0.0;
+    check(!shown("audioPlayPauseBtn") && !shown("audioOutputVolSlider") && !shown("spatialPlayPauseBtn") && shown("playerMeters") && shown("audioDspToggleBtn"), "the graph has no player, but the meters and switches".into());
 
     // The graph's own answer to a place on it: 1 kHz, 0 dB, by its fixed margins.
     let (left, top) = place(view, "frCanvas", 0.0, 0.0);
@@ -470,14 +480,17 @@ fn tracks(app: &NSApplication, view: &PageView, dir: &str, part: &dyn Fn(&str, f
         })
     }).fold(0f32, f32::max);
     let said = || page(view, || id("toastContainer").get("textContent").text());
+    press("uiTabBtn-mushra");
+    page(view, || ::page::listen(true));
+    wait(app, 0.6);
     // A file dropped on the player bar.
     let song = concat!(env!("CARGO_MANIFEST_DIR"), "/../../test_suite/20 - 看花.flac");
-    let (x, y) = place(view, "audioTrackName", 0.5, 0.5);
+    let (x, y) = place(view, "audioTrackDot", 0.5, 0.5);
     let count = || page(view, || webish::object::length(&webish::dom::window().get("audioEngine").get("tracks")));
     let old = count();
     let takes = view.files_at(Some(CGPoint { x, y }), None) == objc2_app_kit::NSDragOperation::Copy;
     let marked = page(view, || id("audioPlayerSection").get("className").text().contains("lg-drop-active"));
-    let refuses = view.files_at(Some(CGPoint { x: 1000.0, y: 300.0 }), None) == objc2_app_kit::NSDragOperation::None;
+    let refuses = view.files_at(Some(CGPoint { x: 30.0, y: 600.0 }), None) == objc2_app_kit::NSDragOperation::None;
     let unmarked = page(view, || !id("audioPlayerSection").get("className").text().contains("lg-drop-active"));
     view.files_at(Some(CGPoint { x, y }), Some(vec![song.into()]));
     wait(app, 0.4);
@@ -499,7 +512,7 @@ fn tracks(app: &NSApplication, view: &PageView, dir: &str, part: &dyn Fn(&str, f
     wait(app, 1.0);
     let length = el("duration").number();
     check((at() - length / 2.0).abs() < 1.6, format!("a jump to the middle: {:.1} s of {length:.1}", at()));
-    part("a track plays, graph and meters open", 5.0);
+    part("a track plays", 5.0);
     shot(view, &format!("{dir}/track.png"));
     press("audioPlayPauseBtn");
     wait(app, 0.4);
@@ -514,6 +527,15 @@ fn tracks(app: &NSApplication, view: &PageView, dir: &str, part: &dyn Fn(&str, f
     slide("audioScrubber", "998");
     wait(app, 1.5);
     check(el("ended").is_truthy() && el("paused").is_truthy(), format!("ends by itself at {:.1} s", at()));
+    // Leaving the page stops it.
+    slide("audioScrubber", "300");
+    press("audioPlayPauseBtn");
+    wait(app, 0.6);
+    let plays = !el("paused").is_truthy();
+    press("uiTabBtn-analyze");
+    wait(app, 0.4);
+    check(plays && el("paused").is_truthy(), "a track pauses when its page is left".into());
+    page(view, || ::page::listen(false));
     wait(app, 4.0);
     part("after the track", 2.0);
 }

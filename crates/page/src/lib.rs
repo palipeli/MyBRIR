@@ -26,6 +26,11 @@ mod track_list;
 /// What plays: `connect` before `start`, `end` before the app ends, `system` for what macOS tells.
 pub use app::sound::{connect, end, system};
 
+/// For checks: `levels` works on pages without meters, too.
+pub fn listen(on: bool) {
+    app::engine::listen(on);
+}
+
 /// The last samples that were played, for checks.
 pub fn levels(right: bool, to: &mut [f32]) {
     app::sound::last(right as usize, to);

@@ -1,8 +1,8 @@
-import http.server,threading,functools,json,sys,re
+import http.server,threading,functools,json,os,sys,re
 from playwright.sync_api import sync_playwright
 class Q(http.server.SimpleHTTPRequestHandler):
     def log_message(*a): pass
-s=http.server.ThreadingHTTPServer(("127.0.0.1",0),functools.partial(Q,directory="/Users/misel/Public/pubicBRIReq")); threading.Thread(target=s.serve_forever,daemon=True).start()
+s=http.server.ThreadingHTTPServer(("127.0.0.1",0),functools.partial(Q,directory=os.environ.get("MYBRIR_WEB",os.path.join(os.path.dirname(os.path.abspath(__file__)),"../../../pubicBRIReq")))); threading.Thread(target=s.serve_forever,daemon=True).start()
 out=sys.argv[1]
 with sync_playwright() as p:
     b=p.chromium.launch(); g=b.new_context(viewport={"width":1440,"height":900},device_scale_factor=2,color_scheme=sys.argv[2]).new_page(); g.goto("http://127.0.0.1:%d/index.html"%s.server_port); g.wait_for_function("typeof loadFactoryPreset==='function'"); g.wait_for_timeout(1500); g.evaluate("loadFactoryPreset()"); g.wait_for_timeout(6000)

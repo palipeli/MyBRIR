@@ -65,7 +65,13 @@ for k, v in a["computed"].items():
     d = far(v, b["computed"].get(k))
     check(d < 1e-6, f"curve {k}: within {d:.1e} dB")
 check(far(a["preset"], b["preset"]) == 0, "the preset is the same")
-missing = [k for k in a["shown"] if k not in b["shown"]]; more = [k for k in b["shown"] if k not in a["shown"]]
+# Two players only (owner, 2026-12-31): no switch, no second list of tracks, and the bar shows the player of its page.
+GONE = {"playerSourceSeg", "playerSourceTracksBtn", "playerSourceTracksDot", "playerSourceSpatialBtn", "playerSourceSpatialDot", "trackListInput", "trackList"}
+BAR = {"audioPlayPauseBtn", "iconPlay", "iconPause", "audioRestartBtn", "audioLoopBtn", "audioFileInput", "audioTrackDot", "audioTrackName", "audioTrackSelect", "unloadAudioBtn",
+       "audioCurrentTime", "audioScrubFill", "audioScrubber", "audioDuration", "audioMuteBtn", "iconVolOn", "iconVolMute", "audioOutputVolSlider", "audioOutputVolLabel",
+       "playerMeters", "audioClipLed", "audioDspToggleBtn", "audioDspToggleDot", "audioDspToggleLabel", "audioLimiterBtn"}
+check(not GONE & set(b["shown"]), "the player switch and the list of tracks are gone")
+missing = [k for k in a["shown"] if k not in b["shown"] and k not in GONE]; more = [k for k in b["shown"] if k not in a["shown"]]
 check(not missing, f"elements missing here: {len(missing)} {missing[:12]}"); check(not more, f"elements only here: {len(more)} {more[:12]}")
 both = [k for k in a["shown"] if k in b["shown"]]
 for i, what in ((0, "text or value"), (1, "classes"), (2, "disabled")):
@@ -74,7 +80,7 @@ for i, what in ((0, "text or value"), (1, "classes"), (2, "disabled")):
     d = [k for k in d if k not in {"liveLatencyReadout", "audioDspChainSummary", "audioCtxRateBadge", "liveDspChainSummary"}]  # from the audio engine, which page-run has not
     check(not d, f"{what}: {len(both) - len(d)} of {len(both)} the same")
     for k in d[:14]: print(f"       {k}: {str(a['shown'][k][i])[:90]!r} here {str(b['shown'][k][i])[:90]!r}")
-d = [(max(abs(x - y) for x, y in zip(a["shown"][k][3], b["shown"][k][3])), k) for k in both]
+d = [(max(abs(x - y) for x, y in zip(a["shown"][k][3], b["shown"][k][3])), k) for k in both if k not in BAR]
 off = sorted([x for x in d if x[0] > 1.01], reverse=True)
 check(not off, f"places: {len(d) - len(off)} of {len(d)} within 1 px")
 for x, k in off[:14]: print(f"       {k}: {[round(v) for v in a['shown'][k][3]]} here {[round(v) for v in b['shown'][k][3]]}")

@@ -20,6 +20,7 @@ thread_local! {
     static TICK: Cell<Option<i32>> = const { Cell::new(None) };
     /// One callback for all ticks, not a new one for each.
     static TICK_CALL: Closure<dyn FnMut()> = Closure::wrap(Box::new(tick) as Box<dyn FnMut()>);
+    static LISTENING: Cell<bool> = const { Cell::new(false) };
     static TICKING: Cell<bool> = const { Cell::new(false) };
     static METER: Cell<Meter> = const { Cell::new(Meter { was_playing: false, spectrum: false, last: 0.0, audible: 0.0, text: 0.0 }) };
 }
@@ -70,9 +71,15 @@ pub fn mm_ss(seconds: f64) -> String {
     format!("{:02}:{:02}", s / 60, s % 60)
 }
 
+/// For checks: the samples are kept whether a meter shows them or not.
+pub fn listen(on: bool) {
+    LISTENING.set(on);
+    sync_scope();
+}
+
 /// The audio thread keeps samples only while somebody looks at them.
 fn sync_scope() {
-    let looked_at = quick::engine(|e| e.fft_tap() || e.meter_tap()) == Some(true) || (tab_is("live") && live::sounding() && !quick::hidden());
+    let looked_at = LISTENING.get() || quick::engine(|e| e.fft_tap() || e.meter_tap()) == Some(true) || (tab_is("live") && live::sounding() && !quick::hidden());
     sound::scopes().iter().for_each(|s| s.watch(looked_at));
 }
 

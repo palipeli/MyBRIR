@@ -28,13 +28,32 @@ def icons(html):
     return re.sub(r'(<span class="rail-icon spatial-icon".*?</span>)', lambda m: m.group(1).replace("<svg ", f'<svg {SPATIAL} '), html, flags=re.S)
 
 
+def without(html, start, tag):
+    """The markup without the element of this tag that begins at `start`."""
+    i = html.index(start)
+    depth = 0
+    for m in re.compile(rf"<(/?){tag}\b").finditer(html, i):
+        depth += -1 if m.group(1) else 1
+        if depth == 0:
+            return html[:i] + html[html.index(">", m.start()) + 1:]
+    raise ValueError(f"{start} does not end")
+
+
+def players(html):
+    """Two players only (owner, 2026-12-31): the bar has the one of its page, the blind test's or Spatial's. So no
+    switch between them, and no second list of tracks."""
+    html = without(html, '<div id="playerSourceSeg"', "div")
+    fold = html.rindex("<details", 0, html.index('id="trackListInput"'))
+    return without(html, html[fold:html.index('id="trackListInput"')], "details")
+
+
 def main():
     page = open(f"{WEB}/index.html").read()
     css = "".join(open(f"{WEB}/{m}").read() + "\n" for m in re.findall(r'<link[^>]*rel="stylesheet"[^>]*href="([^"?]+)', page))
     css += "\n".join(re.findall(r"<style[^>]*>(.*?)</style>", page, re.S))
     html = re.sub(r"<script\b.*?</script>|<style\b.*?</style>|<link\b[^>]*>|<!--.*?-->|<noscript\b.*?</noscript>", "", page, flags=re.S)
     os.makedirs(f"{OUT}/media", exist_ok=True); os.makedirs(f"{OUT}/fonts", exist_ok=True)
-    open(f"{OUT}/index.html", "w").write(icons(html))
+    open(f"{OUT}/index.html", "w").write(players(icons(html)))
     open(f"{OUT}/style.css", "w").write(styles(css))
     for name in ("bg-dark.webp", "bg-light.webp"):
         shutil.copy(f"{WEB}/media/{name}", f"{OUT}/media/")

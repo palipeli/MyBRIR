@@ -833,7 +833,6 @@ impl Spatial {
     }
 
     fn start(self: &Rc<Self>) {
-        crate::app::controls::set_player_source("spatial");
         let session = self.session.get() + 1;
         self.session.set(session);
         self.cancel(IDLE);
@@ -1034,7 +1033,6 @@ impl Spatial {
 
     fn play(self: &Rc<Self>) {
         let Some((key, _)) = self.current() else { return };
-        crate::app::controls::set_player_source("spatial");
         let engine = reflect_get(&self.bridge("getAudioEngine", &[]), "ctx");
         let ready = self.run.borrow().as_ref().is_some_and(|r| r.key == key && r.opened && r.ctx == engine);
         if self.phase.get() != Phase::Paused || !ready {
@@ -1295,7 +1293,6 @@ impl Spatial {
                 "w-2.5 h-2.5 rounded-full bg-slate-500 shrink-0"
             });
         }
-        crate::app::controls::sync_source_ui();
         self.render_time();
     }
 
@@ -2062,10 +2059,9 @@ impl Spatial {
 
     fn wire_keys(self: &Rc<Self>) {
         let a = self.clone();
-        // Capture phase: Spatial transport/seek/volume shortcuts when Spatial is active
-        // in the universal player bar (Space is handled uniformly in app/controls.rs).
+        // Capture phase: Spatial's own keys on its page (Space is in app/controls.rs).
         dom::on_capture(&dom::document_js(&self.doc), "keydown", move |ev| {
-            let active = a.window_tab() == "spatial" || crate::app::controls::player_source() == "spatial";
+            let active = a.window_tab() == "spatial";
             if !active || ["metaKey", "ctrlKey", "altKey"].iter().any(|k| dom::bool_prop(&ev, k)) {
                 return;
             }
@@ -2132,16 +2128,6 @@ pub fn toggle_playback() {
             player.toast("Import a Spatial track (.ec3, .m4a, .mp4) to play.", "warn");
         }
     }
-}
-
-/// Whether Spatial is actively playing or paused with a loaded stream.
-pub fn active_or_loaded() -> bool {
-    PLAYER.with_borrow(|p| p.as_ref().is_some_and(|a| a.loaded()))
-}
-
-/// Whether Spatial has a track selected in its library.
-pub fn has_track() -> bool {
-    PLAYER.with_borrow(|p| p.as_ref().is_some_and(|a| a.current().is_some()))
 }
 
 /// Sync shared player volume & mute from the universal player bar into Spatial.
