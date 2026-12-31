@@ -610,17 +610,23 @@ pub(crate) fn handle_pointerup(
     // which does suppress the click. A mouse that moved a little while down still clicks,
     // though that began a selection: as in browsers, on what holds both ends of the drag.
     let clicked = match drag_mode {
-        DragMode::None => (!default_prevented || event.is_mouse()).then_some(target),
-        DragMode::PendingSelection { .. } | DragMode::Selecting | DragMode::SelectionCancelled
+        DragMode::None
+        | DragMode::PendingSelection { .. }
+        | DragMode::Selecting
+        | DragMode::SelectionCancelled
             if event.is_mouse() =>
         {
-            doc.mousedown_node_id
-                .filter(|&down| doc.get_node(down).is_some())
-                .and_then(|down| {
+            let down = doc.mousedown_node_id.filter(|&down| doc.get_node(down).is_some());
+            match down {
+                Some(down) => {
                     let held = doc.node_chain(down);
                     doc.node_chain(target).into_iter().find(|n| held.contains(n))
-                })
+                }
+                // What was pressed is gone, as when a list was made anew.
+                None => (drag_mode == DragMode::None).then_some(target),
+            }
         }
+        DragMode::None => (!default_prevented).then_some(target),
         _ => None,
     };
 

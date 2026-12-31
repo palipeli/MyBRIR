@@ -183,7 +183,7 @@ html, body { overflow: hidden; }
 .sur-top>span { white-space: nowrap; }
 #surroundStatus { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .sur-acts { display: flex; gap: 6px; margin-left: auto; flex-shrink: 0; }
-.sur-cols { flex: 1 1 0; min-height: 0; display: grid; grid-template-columns: 14px minmax(0, 1fr) 232px; column-gap: 8px; }
+.sur-cols { flex: 1 1 0; min-height: 0; display: grid; grid-template-columns: 14px minmax(0, 1fr) 248px; column-gap: 8px; }
 .sur-units { display: flex; flex-direction: column; justify-content: flex-end; font-size: 10px; line-height: 24px; color: var(--text-secondary); }
 .sur-units>i { font-style: normal; height: 24px; margin-top: 4px; }
 .sur-card>.set-row>select { max-width: 64%; }

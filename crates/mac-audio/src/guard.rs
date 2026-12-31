@@ -2,12 +2,22 @@
 //! process then restarts the output device, which ends that (phase 0). It learns of our end
 //! because its standard input closes.
 
-use std::{io::{BufRead, Write}, os::unix::process::CommandExt, process::{Child, Command, Stdio}};
+use std::{io::{BufRead, Write}, os::unix::process::CommandExt, process::{Child, Command, Stdio}, time::{Duration, Instant}};
 
 use crate::hal;
 
 /// First argument of the program that makes it the guard: call `run` then, before anything else.
 pub const ARGUMENT: &str = "--guard-the-output";
+
+/// The guard's time for its work: with a wedged `coreaudiod` it would stay for ever and look like the app.
+const WORK: Duration = Duration::from_secs(10);
+/// Our wait for its end.
+const PATIENCE: Duration = Duration::from_secs(1);
+
+extern "C" {
+    /// Without the exit handlers, which might wait for Core Audio too.
+    fn _exit(status: i32) -> !;
+}
 
 #[derive(Default)]
 pub struct Guard {
@@ -48,7 +58,8 @@ impl Guard {
     fn close(&mut self) {
         if let Some(mut c) = self.child.take() {
             drop(c.stdin.take());
-            let _ = c.wait();
+            // Else it is left to itself: with its input closed it ends by its own.
+            ended(&mut c, PATIENCE);
         }
     }
 }
@@ -64,6 +75,18 @@ impl Drop for Guard {
     }
 }
 
+/// Whether it ended within `patience`.
+fn ended(child: &mut Child, patience: Duration) -> bool {
+    let begun = Instant::now();
+    while matches!(child.try_wait(), Ok(None)) {
+        if begun.elapsed() >= patience {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    true
+}
+
 /// The device to restart, after reading `input` to its end.
 pub fn left_behind(input: impl BufRead) -> Option<String> {
     input.lines().map_while(Result::ok).last().filter(|uid| !uid.is_empty())
@@ -71,7 +94,13 @@ pub fn left_behind(input: impl BufRead) -> Option<String> {
 
 /// The guard's whole life.
 pub fn run() {
-    if let Some(uid) = left_behind(std::io::stdin().lock()) {
+    let uid = left_behind(std::io::stdin().lock());
+    std::thread::spawn(|| {
+        std::thread::sleep(WORK);
+        // SAFETY: ends the process.
+        unsafe { _exit(1) }
+    });
+    if let Some(uid) = uid {
         if let Some(device) = hal::devices().unwrap_or_default().iter().find(|d| d.uid == uid) {
             let _ = hal::restart(device.id);
         }
@@ -80,7 +109,19 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::left_behind;
+    use std::{process::Command, time::{Duration, Instant}};
+
+    use super::{ended, left_behind};
+
+    #[test]
+    fn a_child_is_not_waited_for_for_ever() {
+        let mut child = Command::new("sleep").arg("30").spawn().unwrap();
+        let begun = Instant::now();
+        assert!(!ended(&mut child, Duration::from_millis(100)));
+        assert!(begun.elapsed() < Duration::from_secs(2));
+        child.kill().unwrap();
+        assert!(ended(&mut child, Duration::from_secs(5)));
+    }
 
     #[test]
     fn only_a_device_in_use_is_left_behind() {
