@@ -21,6 +21,37 @@ reference for look, features and sound. **Never change it from here** (owner dec
 - Bit-identity with the web app is not required, its gates are: at most -100 dB (`briq`), -80 dB
   (`ash-core`, generated rooms).
 
+## Current work: removing system surround, UI fixes, two bugs (owner, 2026-12-31)
+
+Checklist for any agent: tick a box only when its checks pass and it is committed; add findings under it. This section wins over
+older text below: what that says about BlackHole, live surround (`borrow.rs`, `surround.rs`) and the Surround page's room and head is history.
+
+**Owner's answers**: M/S meters stay only in the Surround tab under the graph; Head card goes with its turn slider; light logo is a near-white
+tile with the same waves; **no test with real sound**, simulated output only.
+
+- [ ] **1. System surround goes** (impractical, and the cause of bug 3.2)
+  - [ ] 1.1 `mac-audio`: `borrow.rs`, `hal::Mac`, the guard's "borrowed" file, `Watch::also`, `Source::Stream`, `tap-spike surround`
+  - [ ] 1.2 `mac-core`: `surround.rs`, `Surround` in `real.rs` and `simulated.rs`, `Service::surround`, `System::ready`/`rest`
+  - [ ] 1.3 `page`: `spatial/system.rs`, switch Files / System, "Live surround" button, `sound::surround`; tests in `check.rs`, `sweep.rs`
+  - [ ] 1.4 Kept and still tested: Spatial player, `openjoc`, `joc.rs`, the speaker fold and all layouts
+  - [ ] 1.5 One set of meters with M/S: no Levels card in Spatial's Details, no Surround drawer on the Spatial page
+  - [ ] 1.6 No Head card in the Surround panel; a saved head turn counts as straight ahead; the strips get the space
+  - [ ] 1.7 Stereo upmix gone entirely, also the engine in `crates/briq-surround` (its `fold` and `layouts` stay)
+  - [ ] 1.8 README, CONTRIBUTING, UPSTREAM and this file say so
+- [ ] **2. UI**
+  - [ ] 2.1 The tab "EQ" under the graph is called "Parametric EQ", its drawer's title too
+  - [ ] 2.2 The logo in the rail follows the theme, also when the theme changes while running
+- [ ] **3. Bugs**
+  - [ ] 3.1 While Spatial plays, its tab sometimes cannot be opened from another page. Reproduce first, then fix, then a check for it
+  - [ ] 3.2 `coreaudiod` and `mediaremoted` at 180% and more, app cannot be quit
+    - [x] Cause (hang report 20:57, system log): `follow.rs` called `system.output()` on `Event::Devices` also when switched off; surround's `output()`
+          borrowed the output again, `settle` gave it back, both sent `Devices` again. 7,352 changes of the default output in 3 minutes,
+          30,367 in the 9 before the second reboot. Quitting waited behind the queue of notices.
+    - [ ] Gone with step 1
+    - [ ] Live EQ hardened: notices taken together, nothing asked of Core Audio while off, quitting overtakes the queue and waits for a limited time;
+          tested with a flood of notices
+- [ ] **4. All checks below, `MYBRIR_PART=sweep` and `chance`, then push**
+
 ## Where things are
 
 | | |
