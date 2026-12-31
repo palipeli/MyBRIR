@@ -30,3 +30,6 @@ serde_json.workspace = true
 wide.workspace = true
 futures-util = { version = "0.3.34", default-features = false, features = ["std", "async-await", "async-await-macro", "channel"] }
 futures-channel = "0.3.34"
+# `asm`: with the SHA instructions of the processor.
+sha2 = { version = "0.10.9", features = ["asm"] }
+memmap2 = "0.9"

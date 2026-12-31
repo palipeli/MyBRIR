@@ -22,6 +22,40 @@ pub fn folder() -> PathBuf {
     FOLDER.with_borrow(|f| f.clone()).unwrap_or_else(std::env::temp_dir)
 }
 
+/// The app's folder, if anything outlasts the app.
+pub fn kept_in() -> Option<PathBuf> {
+    FOLDER.with_borrow(Clone::clone)
+}
+
+/// Where a value of a table is kept, or would be.
+pub fn path_of(db: &str, name: &str, key: &str) -> Option<PathBuf> {
+    table(db, name).map(|t| t.join(file_name(key)))
+}
+
+/// Several settings at once: all of them are kept, or none. `None` removes one.
+pub fn change_settings(changes: impl IntoIterator<Item = (String, Option<String>)>) -> Result<(), JsValue> {
+    let before = settings(|s| s.clone());
+    settings(|s| for (key, value) in changes {
+        match value {
+            Some(v) => s.insert(key, v),
+            None => s.remove(&key),
+        };
+    });
+    save_settings().inspect_err(|_| settings(|s| *s = before))
+}
+
+/// A file as it is now, whatever happens to it later. A large one is not held in memory: macOS clones it, which takes neither
+/// time nor space, and the clone is mapped.
+pub fn taken(path: &std::path::Path, name: &str, kind: &str) -> std::io::Result<JsValue> {
+    if std::fs::metadata(path)?.len() < LARGE as u64 {
+        return Ok(file(name, kind, std::fs::read(path)?));
+    }
+    let copy = nameless();
+    let made = std::fs::copy(path, &copy).and_then(|_| on_disk(&copy, name, kind));
+    let _ = std::fs::remove_file(&copy);
+    made
+}
+
 /// A file on the disk, not read into memory. It must not be changed while this is used.
 pub fn on_disk(path: &std::path::Path, name: &str, kind: &str) -> std::io::Result<JsValue> {
     let file = std::fs::File::open(path)?;
@@ -131,6 +165,53 @@ pub fn pack(v: &JsValue, out: &mut Vec<u8>) {
             }
         },
     }
+}
+
+/// Whether these are the bytes of exactly one value, for a file that somebody else has made. Nothing of it is read into memory, and
+/// values within values end at a depth that `unpack` can take.
+pub fn whole(mut b: &[u8]) -> bool {
+    fn part<'a>(b: &mut &'a [u8]) -> Option<&'a [u8]> {
+        let (n, rest) = b.split_at_checked(8)?;
+        let (x, rest) = rest.split_at_checked(usize::try_from(u64::from_le_bytes(n.try_into().ok()?)).ok()?)?;
+        *b = rest;
+        Some(x)
+    }
+    fn value(b: &mut &[u8], depth: usize) -> Option<()> {
+        let (kind, rest) = b.split_first()?;
+        *b = rest;
+        let skip = |b: &mut &[u8], n: usize| b.split_at_checked(n).map(|(_, rest)| *b = rest);
+        let count = |b: &mut &[u8]| {
+            let (n, rest) = b.split_at_checked(8)?;
+            *b = rest;
+            Some(u64::from_le_bytes(n.try_into().ok()?))
+        };
+        match kind {
+            0 | 1 => Some(()),
+            2 => skip(b, 1),
+            3 => skip(b, 8),
+            4 => std::str::from_utf8(part(b)?).ok().map(drop),
+            5 | 6 if depth == 0 => None,
+            5 => (0..count(b)?).try_for_each(|_| value(b, depth - 1)),
+            6 => (0..count(b)?).try_for_each(|_| {
+                std::str::from_utf8(part(b)?).ok()?;
+                value(b, depth - 1)
+            }),
+            7 => part(b).map(drop),
+            8 => {
+                let (ty, rest) = b.split_first()?;
+                *b = rest;
+                let size = [1, 1, 2, 2, 4, 4, 4, 8].get(*ty as usize)?;
+                (part(b)?.len() % size == 0).then_some(())
+            }
+            9 => {
+                std::str::from_utf8(part(b)?).ok()?;
+                std::str::from_utf8(part(b)?).ok()?;
+                part(b).map(drop)
+            }
+            _ => None,
+        }
+    }
+    value(&mut b, 48).is_some() && b.is_empty()
 }
 
 /// `from`: the mapped file that all of `b` lies in. Large files within it stay there.
@@ -281,12 +362,17 @@ impl AsRef<[u8]> for Part {
     }
 }
 
+/// A new name among the temporary files, for one that loses it at once.
+fn nameless() -> PathBuf {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    std::env::temp_dir().join(format!("mybrir-file-{}-{n}", std::process::id()))
+}
+
 /// The bytes in a file without a name, mapped; it is gone with the last use, also after a crash.
 fn set_aside(bytes: &[u8]) -> std::io::Result<Shared> {
     use std::io::Write;
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let path = std::env::temp_dir().join(format!("mybrir-file-{}-{n}", std::process::id()));
+    let path = nameless();
     let mut file = std::fs::File::options().read(true).write(true).create_new(true).open(&path)?;
     std::fs::remove_file(&path)?;
     file.write_all(bytes)?;
@@ -399,4 +485,39 @@ pub(crate) fn install(window: &JsValue) {
     window.set("URL", url);
     window.set(" blobs", method(move |_, a| Ok(made.borrow().1.get(&arg(a, 0).text()).cloned().unwrap_or_default())));
     let _ = dom::document();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_whole_values_are_taken_from_strangers() {
+        let v = JsValue::new(Kind::Plain);
+        v.set("name", "a");
+        v.set("list", JsValue::array(vec![1.0.into(), JsValue::Null, true.into(), file("f", "audio/wav", vec![1, 2, 3])]));
+        v.set("data", JsValue::new(Kind::Typed { ty: Ty::F32, bytes: Rc::new(vec![0; 8].into()), at: 0, len: 2 }));
+        let mut b = Vec::new();
+        pack(&v, &mut b);
+        assert!(whole(&b) && unpack(&mut b.as_slice(), None).is_some());
+        for n in 0..b.len() {
+            assert!(!whole(&b[..n]), "{n} of {} bytes", b.len());
+        }
+        assert!(!whole(&[&b[..], &[0]].concat()));
+        // A length beyond all memory, a kind that does not exist, and lists in lists without end.
+        assert!(!whole(&[4, 255, 255, 255, 255, 255, 255, 255, 255]) && !whole(&[10]));
+        assert!(!whole(&[5, 255, 255, 255, 255, 255, 255, 255, 255]));
+        assert!(!whole(&[5, 1, 0, 0, 0, 0, 0, 0, 0].repeat(100_000)));
+    }
+
+    #[test]
+    fn settings_change_together() {
+        let dir = std::env::temp_dir().join(format!("mybrir-settings-{}", std::process::id()));
+        keep_in(dir.clone());
+        change_settings([("a".into(), Some("1".into())), ("b".into(), Some("2".into()))]).unwrap();
+        change_settings([("a".into(), None), ("c".into(), Some("3".into()))]).unwrap();
+        keep_in(dir.clone());
+        assert_eq!(settings(|s| s.clone()), BTreeMap::from([("b".into(), "2".into()), ("c".into(), "3".into())]));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

@@ -495,6 +495,7 @@ fn effects(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated, c
     press("#undoBtn");
     wait(app, 0.5);
     check(names().len() == many, format!("and undo brings it back: {}", names().len()));
+    reset(app, view, dir, check);
     press("#effetunePopoverBtn");
     wait(app, 5.0);
     view.state().spent.take();
@@ -502,6 +503,306 @@ fn effects(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated, c
     wait(app, 3.0);
     let (cpu, frames) = (100.0 * (usage().0 - spent) / 3.0, view.state().spent.take().0);
     check(frames == 0, format!("open and at rest nothing is drawn: {frames} frames, {cpu:.1}% CPU, {:.1} MB", usage().1));
+}
+
+/// The flat template: name, side and whether it is on.
+const TEMPLATE: [&str; 9] = ["Volume", "IR Reverb", "Section", "15Band PEQ", "15Band PEQ", "Section", "15Band PEQ R", "15Band PEQ L", "Stereo Balance"];
+
+/// The preset's stages, each with its side; within the page.
+fn stages() -> Vec<String> {
+    let p = webish::dom::window().get("state").get("preset").get("pipeline");
+    (0..webish::object::length(&p)).map(|i| {
+        let s = p.get(&i.to_string());
+        let side = s.get("channel").as_string().map_or(String::new(), |c| format!(" {c}"));
+        format!("{}{side}{}", s.get("name").text(), if s.get("enabled").is_truthy() { "" } else { " off" })
+    }).collect()
+}
+
+/// "Reset" at the end of the Effects menu: the flat template with one step of undo, which its message offers as well.
+fn reset(app: &NSApplication, view: &PageView, dir: &str, check: &dyn Fn(bool, String)) {
+    let press = |what: &str| {
+        page(view, || webish::dom::document().call("querySelector", &[what.into()]).unwrap_or_default().call("click", &[])).ok();
+        view.run();
+        wait(app, 0.5);
+    };
+    let curve = || page(view, loudest);
+    let label = || page(view, || id("undoBtn").get("title").text());
+    // A BRIR, which has to stay.
+    if let Some(wav) = reference_room() {
+        give(view, "brirFileInput", "room.wav", wav);
+        wait(app, 2.5);
+    }
+    let room = || page(view, || webish::dom::window().get("state").get("brirFileName").text());
+    press("#libFactoryBtn");
+    wait(app, 1.0);
+    let (before, loud, undo) = (page(view, stages), curve(), label());
+    press("#effetunePopoverBtn");
+    shot(view, &format!("{dir}/reset-dark.png"));
+    theme(view, false);
+    view.run();
+    wait(app, 0.5);
+    shot(view, &format!("{dir}/reset-light.png"));
+    theme(view, true);
+    view.run();
+    press("#effectsReset");
+    let after = page(view, stages);
+    check(after == TEMPLATE && room() == "room.wav" && loud - curve() > 3.0, format!("reset: {} stages, the BRIR is still {}, and all that is left in the curve: {:.1} dB (before: {} stages, {loud:.1} dB)", after.len(), room(), curve(), before.len()));
+    shot(view, &format!("{dir}/reset-done.png"));
+    // What follows by itself is no step of its own.
+    wait(app, 2.5);
+    check(label().contains("effects reset"), format!("one step: {}", label()));
+    press("#undoBtn");
+    wait(app, 0.6);
+    check(page(view, stages) == before && (curve() - loud).abs() < 1e-9 && label() == undo, format!("undone in one step, and before it: {}", label()));
+    press("#effectsReset");
+    press(".toast-act");
+    wait(app, 0.6);
+    check(page(view, stages) == before && label() == undo, "its message takes it back as well".into());
+    // Not something else that came after it.
+    press("#effectsReset");
+    press("[data-act=\"remove\"][data-i=\"0\"]");
+    press(".toast-act");
+    let said = page(view, || id("toastContainer").get("textContent").text());
+    check(page(view, stages) == TEMPLATE[1..] && said.contains("Something else"), format!("but not a later change: {said}"));
+    press("#undoBtn");
+    press("#undoBtn");
+    wait(app, 0.6);
+    check(page(view, stages) == before, "all of it undone".into());
+}
+
+/// The most that the preset and the room change on the left, in dB; within the page.
+fn loudest() -> f64 {
+    let c = webish::dom::window().get("state").get("computed").get("netDspL");
+    (0..webish::object::length(&c)).map(|i| c.get(&i.to_string()).number()).fold(0f64, |m, x| m.max(x.abs()))
+}
+
+fn reference_room() -> Option<Vec<u8>> {
+    let folder = std::fs::read_dir(format!("{}/test_suite", project())).ok()?;
+    let file = folder.flatten().map(|f| f.path()).find(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("BRIR")))?;
+    std::fs::read(file).ok()
+}
+
+/// As chosen in the dialog of a field for files.
+fn give(view: &PageView, field: &str, name: &str, bytes: Vec<u8>) {
+    page(view, || if let Some(field) = webish::dom::node_of(&id(field)) {
+        webish::dom::give_files(field, vec![webish::files::file(name, "", bytes)]);
+    });
+    view.run();
+}
+
+/// All that a snapshot is to bring back, as text: the state, the samples of the BRIR as a sum, what the settings show.
+fn configuration(view: &PageView) -> String {
+    page(view, || {
+        let (w, all) = (webish::dom::window(), JsValue::new(webish::value::Kind::Plain));
+        let s = w.get("state");
+        for key in ["iemLoaded", "iemLabel", "iemPointsL", "speakerTargetId", "anchorMode", "offsetTrimDb", "preset", "presetFileName", "apoOverlay", "smoothOctaves", "brirTimeWindow",
+            "brirNorm1k", "channelOrder", "spatial", "visibleCurves", "brirLoaded", "brirFileName", "brirLengthSamples", "sampleRate"] {
+            all.set(key, s.get(key));
+        }
+        let mut samples = Vec::new();
+        webish::files::pack(&s.get("brirRawChannels"), &mut samples);
+        let sum = samples.iter().fold(0xcbf29ce484222325u64, |h, &b| (h ^ b as u64).wrapping_mul(0x100000001b3));
+        all.set("samples", format!("{} {sum:x}", samples.len()));
+        for name in ["ashSpaceCategorySelect", "ashSpaceSelect", "ashListenerTypeSelect", "ashListenerSelect", "ashLoudnessSelect", "ashDirectGainSlider", "settingsHeadroom", "settingsAccent",
+            "liveIrLatencySelect", "liveOutVolSlider", "liveInputGainSlider", "graphRateSelect", "spectrumDetailSelect", "recFormatSelect", "brirSlotLabel", "iemSlotLabel", "presetSlotLabel"] {
+            let e = id(name);
+            let v = e.get("value");
+            all.set(name, if v.is_undefined() { e.get("textContent") } else { v });
+        }
+        let root = webish::dom::document().get("documentElement").get("style");
+        all.set("accent", root.call("getPropertyValue", &["--accent-pink".into()]).unwrap_or_default());
+        webish::object::to_json(&all).unwrap_or_default().to_string()
+    })
+}
+
+/// The names of what differs between two of these.
+fn differs(a: &str, b: &str) -> Vec<String> {
+    let read = |s: &str| serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(s).unwrap_or_default();
+    let (a, b) = (read(a), read(b));
+    a.keys().chain(b.keys().filter(|k| !a.contains_key(*k))).filter(|k| a.get(*k) != b.get(*k)).cloned().collect()
+}
+
+/// Snapshots and backup files, with saved data in a folder of the check's own.
+fn backup(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated, check: &dyn Fn(bool, String)) {
+    let press = |what: &str, seconds: f64| {
+        page(view, || webish::dom::document().call("querySelector", &[what.into()]).unwrap_or_default().call("click", &[])).ok();
+        view.run();
+        wait(app, seconds);
+    };
+    let set = |name: &str, value: &str| {
+        page(view, || {
+            id(name).set("value", value);
+            for kind in ["input", "change"] {
+                id(name).call("dispatchEvent", &[webish::dom::event(kind, true)]).ok();
+            }
+        });
+        view.run();
+        wait(app, 0.2);
+    };
+    let text = |name: &str| page(view, || id(name).get("textContent").text().split_whitespace().collect::<Vec<_>>().join(" "));
+    let rows = || page(view, || webish::object::length(&webish::dom::document().call("querySelectorAll", &["#snapshotList .snap".into()]).unwrap_or_default()));
+    let level = |right: bool| page(view, || {
+        let mut x = [0f32; 1024];
+        ::page::levels(right, &mut x);
+        x.iter().fold(0f32, |m, x| m.max(x.abs()))
+    });
+    let near = |a: [f32; 2], b: [f32; 2]| a.iter().zip(&b).all(|(a, b)| (20.0 * (a / b).log10()).abs() < 0.02);
+    // Done when the buttons are on again.
+    let done = |most: f64| {
+        let begun = std::time::Instant::now();
+        while begun.elapsed().as_secs_f64() < most && page(view, || id("snapshotCreate").get("disabled").is_truthy()) {
+            wait(app, 0.05);
+        }
+        begun.elapsed().as_secs_f64()
+    };
+    let saved = format!("{dir}/saved");
+    let _ = std::fs::remove_dir_all(&saved);
+    webish::files::keep_in(saved.clone().into());
+    // A state with something of everything.
+    let Some(wav) = reference_room() else { return check(false, "the reference room is not there".into()) };
+    give(view, "brirFileInput", "room one.wav", wav);
+    give(view, "iemFileInput", "phones.txt", b"20 3\n200 1\n1000 0\n5000 -2\n20000 -6\n".to_vec());
+    wait(app, 2.5);
+    let rooms = page(view, || {
+        let o = id("ashSpaceSelect").get("options");
+        (0..webish::object::length(&o)).map(|i| o.get(&i.to_string()).get("value").text()).collect::<Vec<_>>()
+    });
+    check(rooms.len() > 8, format!("{} rooms to choose from", rooms.len()));
+    set("ashSpaceSelect", &rooms[7]);
+    set("ashDirectGainSlider", "4");
+    set("settingsAccent", "#38bdf8");
+    set("settingsHeadroom", "3");
+    set("liveIrLatencySelect", "512");
+    set("liveOutVolSlider", "-4");
+    set("spectrumDetailSelect", "3");
+    page(view, || ::page::listen(true));
+    other.plays.store(true, Relaxed);
+    press("#liveInputToggleBtn", 3.0);
+    let (first, heard) = (configuration(view), [level(false), level(true)]);
+    check(heard[0] > 0.001, format!("it is heard: {heard:?}"));
+    press("#settingsBtn", 0.3);
+    press("#settingsPanel [data-value=\"backup\"]", 0.5);
+    check(rows() == 0 && text("snapshotList").contains("No snapshots"), text("snapshotList"));
+    shot(view, &format!("{dir}/backup-empty.png"));
+    set("snapshotName", "With <b>room</b> & phones");
+    press("#snapshotCreate", 0.05);
+    let took = done(10.0);
+    wait(app, 0.3);
+    check(rows() == 1 && text("snapshotList").contains("With <b>room</b> & phones") && text("snapshotList").contains("BRIR: room one.wav"), format!("a snapshot in {took:.2} s: {}", text("snapshotList")));
+    check(configuration(view) == first, format!("taking it changes nothing: {:?}", differs(&first, &configuration(view))));
+    // Something else in all of it.
+    press("#effectsReset", 0.3);
+    press("#unloadBrirBtn", 0.3);
+    press("#unloadIemBtn", 0.3);
+    set("ashSpaceSelect", &rooms[2]);
+    set("ashDirectGainSlider", "-2");
+    set("settingsAccent", "#22c55e");
+    set("settingsHeadroom", "0");
+    set("liveIrLatencySelect", "preset");
+    set("liveOutVolSlider", "0");
+    set("spectrumDetailSelect", "12");
+    wait(app, 2.0);
+    let (second, changed) = (configuration(view), [level(false), level(true)]);
+    check(!near(heard, changed) && differs(&first, &second).len() > 12, format!("another state: {:?}, heard {changed:?}", differs(&first, &second)));
+    let restore = |n: usize| {
+        page(view, || webish::dom::document().call("querySelectorAll", &["[data-snap=\"restore\"]".into()]).unwrap_or_default().get(&n.to_string()).call("click", &[])).ok();
+        view.run();
+        let took = done(20.0);
+        wait(app, 3.0);
+        took
+    };
+    let took = restore(0);
+    let (now, is) = (configuration(view), [level(false), level(true)]);
+    check(now == first, format!("restored in {took:.2} s, everything as it was: {:?}", differs(&first, &now)));
+    check(near(heard, is), format!("and heard as before, without a restart: {is:?}"));
+    check(page(view, || webish::dom::window().get("liveRoutingState").get("active").is_truthy()), "live input went on".into());
+    check(rows() == 2 && text("snapshotList").contains("Before restore"), text("snapshotList"));
+    shot(view, &format!("{dir}/backup-dark.png"));
+    theme(view, false);
+    view.run();
+    wait(app, 0.6);
+    shot(view, &format!("{dir}/backup-light.png"));
+    theme(view, true);
+    view.run();
+    // And taken back: the newest is the one the app made.
+    restore(0);
+    check(configuration(view) == second, format!("the restore taken back: {:?}", differs(&second, &configuration(view))));
+    // A preset for the library, then all of it into a file.
+    set("libNameInput", "A preset");
+    press("#libSaveBtn", 1.0);
+    crate::logic::catch_saved();
+    let memory = usage().1;
+    press("#backupSave", 0.05);
+    let took = done(20.0);
+    wait(app, 0.3);
+    let list = crate::logic::catch_saved();
+    let Some((name, bytes)) = list.into_iter().next() else { return check(false, format!("no backup: {}", text("backupStatus"))) };
+    check(name.ends_with(".mybrirbackup") && bytes.starts_with(b"manifest.json"), format!("{name}: {:.1} MB in {took:.2} s, memory {memory:.0} -> {:.0} MB", bytes.len() as f64 / 1e6, usage().1));
+    // To look at with other programs.
+    let _ = std::fs::write(format!("{dir}/backup.tar"), &bytes);
+    let kept = rows();
+    // Everything goes, as on another Mac.
+    for _ in 0..kept {
+        press("[data-snap=\"delete\"]", 0.1);
+        done(5.0);
+        wait(app, 0.2);
+    }
+    check(rows() == 0 && std::fs::read_dir(format!("{saved}/snapshots/files")).is_ok_and(|d| d.count() == 0), "all snapshots deleted, and their files".into());
+    press("[data-call=\"libraryDelete\"]", 0.5);
+    press("#libFactoryBtn", 1.0);
+    set("settingsAccent", "#ef4444");
+    let third = configuration(view);
+    // One bit in the last file in it.
+    let mut damaged = bytes.clone();
+    let at = damaged.iter().rposition(|&b| b != 0).unwrap_or(0);
+    damaged[at] ^= 1;
+    for (name, content) in [("damaged.mybrirbackup", damaged), ("cut.mybrirbackup", bytes[..bytes.len() / 2].to_vec()), ("other.mybrirbackup", b"something else".repeat(100))] {
+        give(view, "backupFile", name, content);
+        done(20.0);
+        wait(app, 0.4);
+        check(configuration(view) == third && rows() == 0 && text("backupStatus").contains("was not used"), format!("{name}: {}", text("backupStatus")));
+    }
+    shot(view, &format!("{dir}/backup-refused.png"));
+    give(view, "backupFile", &name, bytes);
+    let took = done(20.0);
+    wait(app, 3.0);
+    crate::logic::stop_catching();
+    check(configuration(view) == second, format!("restored from the file in {took:.2} s: {:?}; {}", differs(&second, &configuration(view)), text("backupStatus")));
+    check(rows() == kept + 1 && text("libList").contains("A preset"), format!("with its {kept} snapshots and its preset: {}, {}", rows(), text("libList")));
+    let took = restore(rows() - 1);
+    check(configuration(view) == first && near(heard, [level(false), level(true)]), format!("and its oldest snapshot can be restored, in {took:.2} s: {:?}", differs(&first, &configuration(view))));
+    press("#settingsClose", 0.2);
+    press("#liveInputToggleBtn", 0.5);
+    other.plays.store(false, Relaxed);
+    page(view, || ::page::listen(false));
+    // It is on the disk: the app opened again has it.
+    page(view, || webish::dom::send(&webish::dom::window(), &webish::dom::event("beforeunload", false)));
+    view.run();
+    wait(app, 1.5);
+    let first = configuration(view);
+    let opened = |folder: &str| {
+        let again = format!("{dir}/again");
+        let _ = std::fs::create_dir_all(&again);
+        let out = std::process::Command::new(std::env::current_exe().expect("this program")).args(["--check", &again]).env("MYBRIR_PART", "opened").env("MYBRIR_SAVED", folder).output();
+        out.ok().and_then(|o| String::from_utf8_lossy(&o.stdout).lines().find_map(|l| l.strip_prefix("state ").map(String::from))).unwrap_or_default()
+    };
+    let again = opened(&saved);
+    check(again == first, format!("opened again, the same: {:?}", differs(&first, &again)));
+    // What 0.2.1a left behind without effects, on purpose: no template comes over it.
+    let old = format!("{dir}/old");
+    let _ = std::fs::remove_dir_all(&old);
+    let _ = std::fs::create_dir_all(format!("{old}/pubicBriqPersistV1"));
+    std::fs::write(format!("{old}/settings.json"), r##"{"mybrirLook":"{\"accent\":\"#38bdf8\"}"}"##).expect("the check's folder");
+    webish::files::keep_in(old.clone().into());
+    let history = |preset: &str| webish::object::from_json(&serde_json::from_str(&format!(
+        r#"{{"undo":[],"redo":[],"savedAt":1,"current":{{"j":{{"iemLoaded":false,"iemLabel":"None loaded","speakerTargetId":"flat","preset":{preset},"presetFileName":"mine"}},"b":{{"brirLoaded":false,"sampleRate":48000}},"brirBlobId":null,"chLens":null}}}}"#
+    )).expect("a history"));
+    for (preset, what) in [("null", "without effects"), (r#"{"name":"Mine","pipeline":[{"name":"Volume","enabled":true,"parameters":{"vl":-7}}]}"#, "with one effect")] {
+        webish::files::put("pubicBriqPersistV1", "kv", "historyV1", &history(preset)).expect("the check's folder");
+        let is: serde_json::Value = serde_json::from_str(&opened(&old)).unwrap_or_default();
+        let wanted: serde_json::Value = serde_json::from_str(preset).unwrap_or_default();
+        check(is["preset"] == wanted && is["speakerTargetId"] == "flat" && is["accent"] == "#38bdf8", format!("a state of 0.2.1a {what} opens as it was: {}", is["preset"]));
+    }
 }
 
 /// Only the logo of the theme in use has a place, and it is drawn there: a dark or a light tile with the blue and orange
@@ -1086,6 +1387,17 @@ pub fn run(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated) {
     let width = page(view, || webish::dom::window().get("innerWidth").number());
     let real_width = view.bounds().size.width;
     check((width * ZOOM - real_width).abs() < 1.0, format!("shown at {:.0}%: a window of {real_width} holds a page of {width}", 100.0 * real_width / width));
+    if std::env::var("MYBRIR_PART").as_deref() == Ok("opened") {
+        wait(app, 2.0);
+        // Its fields are filled when it is first seen.
+        page(view, || id("settingsBtn").call("click", &[])).ok();
+        view.run();
+        wait(app, 0.5);
+        return println!("state {}", configuration(view));
+    }
+    let first = page(view, stages);
+    let curve = page(view, loudest);
+    check(first == TEMPLATE && curve < 1e-9, format!("a first start opens with the flat template, {curve:.1e} dB: {first:?}"));
     page(view, || id("libFactoryBtn").call("click", &[])).ok();
     view.run();
     wait(app, 1.0);
@@ -1110,6 +1422,9 @@ pub fn run(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated) {
     }
     if std::env::var("MYBRIR_PART").as_deref() == Ok("effects") {
         return effects(app, view, dir, other, &check);
+    }
+    if std::env::var("MYBRIR_PART").as_deref() == Ok("backup") {
+        return backup(app, view, dir, other, &check);
     }
     if std::env::var("MYBRIR_PART").as_deref() == Ok("sweep") {
         return crate::sweep::sweep(app, view, dir, &check);
