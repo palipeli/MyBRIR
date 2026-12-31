@@ -1863,6 +1863,7 @@ dependencies = [
  "briq-surround",
  "futures-channel",
  "futures-util",
+ "libc",
  "mac-audio",
  "mac-core",
  "serde",

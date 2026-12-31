@@ -1,0 +1,654 @@
+{
+"rooms": [
+[
+"Database of single-channel and binaural room impulse responses (RIRs and BRIRs) of a 64-channel loudspeaker array for dierent room congurations",
+"V. Erbes, M. Geier, S. Weinzierl, and S. Spors, \"Single-channel and binaural room impulse responses of a 64-channel loudspeaker array for different room conﬁgurations\". depositonce, 21-Apr-2015",
+"http://dx.doi.org/10.14279/depositonce-87",
+[
+"AS-001",
+"AS-002",
+"AS-082"
+]
+],
+[
+"Spatial Room Impulse Response Dataset: A Robot's Journey Through Coupled Rooms of a Reverberant University Building",
+"G. Stolz, G. Götz, L. Treybig, S. Wernerand F. Klein, ‘Spatial Room Impulse Response Dataset: A Robot's Journey Through Coupled Rooms of a Reverberant University Building’. Zenodo, Oct. 24, 2024. doi: 10.5281/zenodo.13987509.",
+"https://doi.org/10.5281/zenodo.13987509",
+[
+"AS-003"
+]
+],
+[
+"openAIR Library",
+"Attributed to www.openairlib.net",
+"https://www.openair.hosted.york.ac.uk/",
+[
+"AS-004",
+"AS-013",
+"AS-018",
+"AS-019",
+"AS-022",
+"AS-023",
+"AS-028",
+"AS-029",
+"AS-031",
+"AS-032",
+"AS-035",
+"AS-057",
+"AS-058",
+"AS-067",
+"AS-068",
+"AS-073",
+"AS-074",
+"AS-075",
+"AS-077",
+"AS-078",
+"AS-088",
+"AS-089",
+"AS-090",
+"AS-114",
+"AS-115",
+"AS-117",
+"AS-120",
+"AS-121",
+"AS-123",
+"AS-124",
+"AS-128",
+"AS-145"
+]
+],
+[
+"Motus: A dataset of higher-order Ambisonic room impulse responses and 3D models measured in a room with varying furniture",
+"G. Götz, S. J. Schlechtand V. Pulkki, ‘Motus: A dataset of higher-order Ambisonic room impulse responses and 3D models measured in a room with varying furniture’. Zenodo, Jun. 10, 2021. doi: 10.5281/zenodo.4923187.",
+"https://doi.org/10.5281/zenodo.4923187",
+[
+"AS-005"
+]
+],
+[
+"The dEchorate dataset",
+"D. Di Carlo, P. Tandeitnik, C. Foy, N. Bertin, A. Deleforgeand S. Gannot, ‘The dEchorate dataset’. Zenodo, Mar. 22, 2021. doi: 10.5281/zenodo.5562386.",
+"https://doi.org/10.5281/zenodo.4626590",
+[
+"AS-006"
+]
+],
+[
+"MYRiAD: A Multi-Array Room Acoustic Database",
+"T. Dietzen, R. Ali, M. Taseskaand T. van Waterschoot, ‘Data Repository for MYRiAD: A Multi-Array Room Acoustic Database’. Zenodo, Nov. 17, 2022. doi: 10.5281/zenodo.7389996.",
+"",
+[
+"AS-007"
+]
+],
+[
+"RWCP Real Environment Speech and Acoustic Database (RWCP-SSD).",
+"Real World Computing Partnership (2007): RWCP Real Environment Speech and Acoustic Database (RWCP-SSD). Speech Resources Consortium, National Institute of Informatics. (dataset). https://doi.org/10.32130/src.RWCP-SSD",
+"https://doi.org/10.32130/src.RWCP-SSD",
+[
+"AS-008",
+"AS-072"
+]
+],
+[
+"Dataset of Spatial Room Impulse Responses in a Variable Acoustics Room for Six Degrees-of-Freedom Rendering and Analysis",
+"Thomas McKenzie, Leo McCormackand Christoph Hold, ‘Dataset of Spatial Room Impulse Responses in a Variable Acoustics Room for Six Degrees-of-Freedom Rendering and Analysis’. Zenodo, Mar. 24, 2022. doi: 10.5281/zenodo.6382405.",
+"",
+[
+"AS-009",
+"AS-010",
+"AS-011",
+"AS-146",
+"AS-147"
+]
+],
+[
+"EduRa database",
+"Karin Loh, Julian Burger, Lukas Aspöckand Janina Fels, ‘EduRa database: room models based on room acoustic measurements in primary and preschools’. Zenodo, Aug. 02, 2021. doi: 10.5281/zenodo.5747086.",
+"https://doi.org/10.5281/zenodo.5747086",
+[
+"AS-012"
+]
+],
+[
+"ODEON Impulse response downloads",
+"Attributed to https://odeon.dk/downloads/impulse-responses/#gsc.tab=0",
+"https://odeon.dk/downloads/impulse-responses/#gsc.tab=0",
+[
+"AS-014",
+"AS-116"
+]
+],
+[
+"A Spatial Audio Impulse Response Compilation Captured at the WDR Broadcast Studios",
+"Stade, Bernschützand Rühl, ‘A Spatial Audio Impulse Response Compilation Captured at the WDR Broadcast Studios’. Zenodo, May 11, 2020. doi: 10.5281/zenodo.3930833.",
+"doi: 10.5281/zenodo.3930833.",
+[
+"AS-015",
+"AS-016",
+"AS-017",
+"AS-080",
+"AS-081"
+]
+],
+[
+"PAN-AR: A Multimodal Dataset of Higher-Order Ambisonics Room Impulse Responses, Ambient Noise and Spherical Pictures",
+"F. Denti, D. Fantini, F. Avanziniand G. Presti, ‘PAN-AR: A Multimodal Dataset of Higher-Order Ambisonics Room Impulse Responses, Ambient Noise and Spherical Pictures’. Zenodo, Dec. 08, 2024. doi: 10.5281/zenodo.13134270.",
+"https://doi.org/10.5281/zenodo.13134270",
+[
+"AS-020",
+"AS-119"
+]
+],
+[
+"OperaRIR dataset",
+"Benoit Alary and Archontis Politis, ‘OperaRIR’. Zenodo, Jul. 07, 2023. doi: 10.5281/zenodo.8096639.",
+"https://doi.org/10.5281/zenodo.8096639",
+[
+"AS-021"
+]
+],
+[
+"Open Database of Spatial Room Impulse Responses at Detmold University of Music",
+"Sebastia Vicenc Amengual Gari, Banu Sahin, Dusty Eddyand Malte Kob, ‘Open Database of Spatial Room Impulse Responses at Detmold University of Music’. Zenodo, Oct. 21, 2020. doi: 10.5281/zenodo.4116247.",
+"https://doi.org/10.5281/zenodo.4116247",
+[
+"AS-024",
+"AS-033",
+"AS-076",
+"AS-085",
+"AS-087",
+"AS-118"
+]
+],
+[
+"Eigenmike-DRIRs, KEMAR 45BA-BRIRs, RIRs and 360° pictures captured at five positions of a small conference room",
+"A. Neidhardt, C. Schneiderwind, F. Kleinand S. Fichna, ‘Dataset: Eigenmike-DRIRs, KEMAR 45BA-BRIRs, RIRs and 360° pictures captured at five positions of a small conference room’. Zenodo, Apr. 07, 2019. doi: 10.5281/zenodo.2593714.",
+"https://doi.org/10.5281/zenodo.2593714",
+[
+"AS-025",
+"AS-083"
+]
+],
+[
+"SOUNDCAM Dataset",
+"Wang, M., Clarke, S., Wang, J., Gao, R., and Wu, J. (2023). SoundCam: A Dataset for Tasks in Tracking and Identifying Humans from Real Room Acoustics. Stanford Digital Repository. Available at https://purl.stanford.edu/xq364hd5023.",
+"https://doi.org/10.25740/xq364hd5023",
+[
+"AS-026",
+"AS-049",
+"AS-084"
+]
+],
+[
+"A Spatial Audio Impulse Response Compilation Captured at the WDR Broadcast Studios",
+"Stade, Bernschützand Rühl, ‘A Spatial Audio Impulse Response Compilation Captured at the WDR Broadcast Studios’. Zenodo, May 11, 2020. doi: 10.5281/zenodo.3930833.",
+"",
+[
+"AS-027"
+]
+],
+[
+"Derived from multiple datasets",
+"",
+"",
+[
+"AS-030",
+"AS-034",
+"AS-036",
+"AS-055",
+"AS-056",
+"AS-063",
+"AS-064",
+"AS-065",
+"AS-066",
+"AS-086"
+]
+],
+[
+"Dataset of Measured Binaural Room Transfer Functions of Individuals",
+"S. Werner and M. Böhme, ‘Dataset of Measured Binaural Room Transfer Functions of Individuals’. Zenodo, Aug. 29, 2016. doi: 10.5281/zenodo.61083.",
+"https://doi.org/10.5281/zenodo.61083",
+[
+"AS-037"
+]
+],
+[
+"Binaural room impulse responses recorded with KEMAR in a mid-size lecture hall",
+"H. Wierstorf and M. Geier, ‘Binaural room impulse responses recorded with KEMAR in a mid-size lecture hall’. Zenodo, Oct. 14, 2016. doi: 10.5281/zenodo.160749.",
+"https://doi.org/10.5281/zenodo.160749",
+[
+"AS-038"
+]
+],
+[
+"ACE Challenge database",
+"James Eaton, Nikolay D. Gaubitch, Alastair H. Mooreand Patrick A. Naylor, ‘Data Corpus for the IEEE-AASP Challenge on the Acoustic Characterization of Environments (ACE)’. Zenodo, Mar. 02, 2015. doi: 10.5281/zenodo.6257551.",
+"http://www.ee.ic.ac.uk/naylor/ACEweb/",
+[
+"AS-039",
+"AS-041",
+"AS-050",
+"AS-051"
+]
+],
+[
+"The Aachen Impulse Response (AIR) database",
+"Marco Jeub, Magnus Schäfer, and Peter Vary, A Binaural Room Impulse Response Database for the Evaluation of Dereverberation Algorithms, Proceedings of International Conference on Digital Signal Processing (DSP), July 2009",
+"https://www.iks.rwth-aachen.de/en/research/tools-downloads/databases/aachen-impulse-response-database/",
+[
+"AS-040",
+"AS-052",
+"AS-069",
+"AS-125",
+"AS-126",
+"AS-127"
+]
+],
+[
+"A high spatial resolution dataset of spatial room impulse responses for different acoustic room configurations",
+"L. Treybig, F. Klein, G. Stolzand S. Werner, ‘A high spatial resolution dataset of spatial room impulse responses for different acoustic room configurations’. Zenodo, Jan. 02, 2024. doi: 10.5281/zenodo.10450779.",
+"https://doi.org/10.5281/zenodo.10450779",
+[
+"AS-042",
+"AS-043",
+"AS-044",
+"AS-045",
+"AS-046",
+"AS-047",
+"AS-048"
+]
+],
+[
+"A dataset of measured spatial room impulse responses for the transition between coupled rooms",
+"Thomas McKenzie, Sebastian Schlechtand Ville Pulkki, ‘A dataset of measured spatial room impulse responses for the transition between coupled rooms’. Zenodo, Apr. 20, 2023. doi: 10.5281/zenodo.7848561.",
+"https://doi.org/10.5281/zenodo.7848561",
+[
+"AS-053",
+"AS-054"
+]
+],
+[
+"RSoANU: RIR Dataset",
+"G. Chesworth, A. Bastineand T. Abhayapala, ‘RSoANU: RIR Dataset’. Zenodo, 2024. doi: 10.5281/zenodo.10720345.",
+"",
+[
+"AS-059",
+"AS-060"
+]
+],
+[
+"A dataset of measured spatial room impulse responses in different rooms including visualization",
+"F. Klein, ‘A dataset of measured spatial room impulse responses in different rooms including visualization’. Zenodo, May 16, 2022. doi: 10.5281/zenodo.6541444.",
+"",
+[
+"AS-061"
+]
+],
+[
+"HOMULA-RIR",
+"F. Miotello, ‘HOMULA-RIR: A Room Impulse Response Dataset for Teleconferencing and Spatial Audio Applications Acquired Through Higher-Order Microphones and Uniform Linear Microphone Arrays’. Zenodo, Jan. 10, 2024. doi: 10.5281/zenodo.10479726.",
+"",
+[
+"AS-062"
+]
+],
+[
+"BBC Maida Vale Impulse Response Dataset",
+"Gavin Kearney, ‘BBC Maida Vale Impulse Response Dataset’, Acoustics, vol. 4, no. 3. Zenodo, pp. 783–799, Oct. 19, 2023. doi: 10.5281/zenodo.10020866.",
+"",
+[
+"AS-070",
+"AS-071"
+]
+],
+[
+"",
+"",
+"",
+[
+"AS-079",
+"AS-148",
+"AS-201",
+"AS-202",
+"AS-203"
+]
+],
+[
+"Theatre Acoustique Room IR Library",
+"Attributed to www.lieuxperdus.com",
+"https://www.lieuxperdus.com/convolver/download",
+[
+"AS-091",
+"AS-092",
+"AS-093",
+"AS-094",
+"AS-095",
+"AS-096",
+"AS-097",
+"AS-098",
+"AS-099",
+"AS-100",
+"AS-101",
+"AS-102",
+"AS-103",
+"AS-113",
+"AS-187",
+"AS-188",
+"AS-189",
+"AS-190",
+"AS-191",
+"AS-192",
+"AS-193",
+"AS-194",
+"AS-195",
+"AS-196",
+"AS-197",
+"AS-198",
+"AS-199",
+"AS-200"
+]
+],
+[
+"Conners-IR-Library",
+"Attributed to github.com/itsmusician/IR-Library",
+"https://github.com/itsmusician/IR-Library",
+[
+"AS-104",
+"AS-105",
+"AS-106",
+"AS-107",
+"AS-108",
+"AS-109",
+"AS-110",
+"AS-111",
+"AS-112"
+]
+],
+[
+"Concert Hall Impulse Responses - Pori, Finland",
+"Merimaa, J., Peltonen, T., & Lokki, T. (2005). Concert Hall Impulse Responses – Promenadikeskus, Pori, Finland. Helsinki University of Technology (TKK), Laboratory of Acoustics. Dataset available for non-commercial research use.",
+"http://legacy.spa.aalto.fi/projects/poririrs/",
+[
+"AS-129",
+"AS-130"
+]
+],
+[
+"bbcrd-brirs",
+"C. Pike and M. Romanov, “An impulse response dataset for dynamic data-based auralisation of advanced sound systems,” 142nd AES Convention, 2017.",
+"https://github.com/bbc/bbcrd-brirs",
+[
+"AS-133"
+]
+],
+[
+"Benchmark for Room Acoustical Simulation (BRAS)",
+"Aspöck, L., Vorländer, M., Brinkmann, F., Ackermann, D., & Weinzierl, S. (2020). Benchmark for Room Acoustical Simulation (BRAS): Documentation of the database. RWTH Aachen University, Institute of Technical Acoustics; TU Berlin, Audio Communication Group.",
+"https://doi.org/10.14279/depositonce-6726.3",
+[
+"AS-135",
+"AS-136",
+"AS-137"
+]
+],
+[
+"360° Binaural Room Impulse Response (BRIR) Database for 6DOF spatial perception research",
+"Bacila, B. I., & Lee, H. (2019). 360° Binaural Room Impulse Response (BRIR) Database for 6DOF Spatial Perception Research. Presented at the Audio Engineering Society Convention 146, Dublin, e-Brief 513",
+"https://doi.org/10.5281/zenodo.2641166",
+[
+"AS-138"
+]
+],
+[
+"Living room environment",
+"J. Schütze, C. Kirsch, K. C. Wagener, B. Kollmeierand S. D. Ewert, ‘Living room environment’. Zenodo, Sep. 28, 2021. doi: 10.5281/zenodo.5747753.",
+"https://doi.org/10.5281/zenodo.5747753",
+[
+"AS-139"
+]
+],
+[
+"Dataset of Room Impulse Responses from Baffled Microphone Arrays and Sound Sources at Three Elevations",
+"H. Helmholz, ‘Dataset of Room Impulse Responses from Baffled Microphone Arrays and Sound Sources at Three Elevations’. Zenodo, May 15, 2024. doi: 10.5281/zenodo.11199830.",
+"https://doi.org/10.5281/zenodo.11199830",
+[
+"AS-140",
+"AS-141",
+"AS-142"
+]
+],
+[
+"Room Impulse Response Dataset: Niels Bohr Institute - Auditorium A",
+"A. Figueroa-Duran, X. Karakonstantis, S. A. Verburgand E. Fernandez-Grande, ‘Room Impulse Response Dataset: Niels Bohr Institute - Auditorium A’. Zenodo, Nov. 24, 2024. doi: 10.5281/zenodo.14212820.",
+"https://doi.org/10.5281/zenodo.14212820",
+[
+"AS-143"
+]
+],
+[
+"The Acoustic Environment of York Minster's Chapter House",
+"L. Álvarez-Morales, M. Lopezand Á. Álvarez-Corbacho, ‘The Acoustic Environment of York Minster's Chapter House’. Zenodo, Sep. 21, 2020. doi: 10.5281/zenodo.4040994.",
+"https://doi.org/10.5281/zenodo.4040994",
+[
+"AS-144"
+]
+],
+[
+"ASH Listening Set",
+"",
+"https://github.com/ShanonPearce/ASH-Listening-Set",
+[
+"AS-149",
+"AS-150",
+"AS-151",
+"AS-152",
+"AS-153",
+"AS-154",
+"AS-155",
+"AS-156",
+"AS-157",
+"AS-158",
+"AS-159",
+"AS-160",
+"AS-161",
+"AS-162",
+"AS-163",
+"AS-164",
+"AS-165",
+"AS-166",
+"AS-167",
+"AS-168",
+"AS-169",
+"AS-170",
+"AS-171",
+"AS-172",
+"AS-173",
+"AS-174",
+"AS-175",
+"AS-176",
+"AS-177",
+"AS-178",
+"AS-179",
+"AS-180",
+"AS-181",
+"AS-182",
+"AS-183"
+]
+],
+[
+"BRUDEX Database: Binaural Room Impulse Responses with Uniformly Distributed External Microphones",
+"D. Fejgin, W. Middelbergand S. Doclo, ‘BRUDEX Database: Binaural Room Impulse Responses with Uniformly Distributed External Microphones’, Proc. ITG Conference on Speech Communication. Zenodo, Aachen, Germany, pp. 1–5, Jun. 01, 2023. doi: 10.5281/zenodo.8340195.",
+"https://doi.org/10.5281/zenodo.8340195",
+[
+"AS-184",
+"AS-185",
+"AS-186"
+]
+]
+],
+"listeners": {
+"SADIE": [
+[
+"C. Armstrong, L. Thresh, and G. Kearney, \"A Perceptual Evaluation of Individual and Non-Individual HRTFs: A Case Study of the SADIE II Database,” Appl. Sci., vol. 8, no. 11, 2018, doi: 10.3390/app8112029. Data from SADIE II HRTF Database, The Audio Lab, Department of Electronic Engineering, University of York, UK. [Online]. Available: https://www.york.ac.uk/sadie-project/database.html",
+"Copyright 2018, University of York. Licensed under the Apache License, Version 2.0 (Apache-2.0). Use of the SADIE II HRTF Database is permitted under this license for research, academic, and educational purposes. The original dataset must be referenced whenever used, and any modifications must also cite the dataset. Commercial use is subject to compliance with the Apache-2.0 license."
+]
+],
+"THK": [
+[
+"Benjamin Bernschütz (2020) ‘Spherical Far-Field HRIR Compilation of the Neumann KU100’. 39th DAGA (AIA-DAGA), Zenodo. doi: 10.5281/zenodo.3928297.",
+"Creative Commons Attribution 3.0 Unported"
+],
+[
+"J. M. Arend, A. Neidhardtand C. Pörschmann, ‘Spherical Near-Field (NF) HRIR Compilation of the Neumann KU100’, presented at the 29th Tonmeistertagung - VDT International Convention, Cologne, Germany, Jul. 2020. doi: 10.5281/zenodo.4297951.",
+"Creative Commons Attribution 4.0 International"
+],
+[
+"C. Pörschmann, J. M. Arendand R. Gillioz, ‘Spherical Headgear HRIR Compilation of the Neumann KU100 and the Head acoustics HMS II.3’. Zenodo, Jul. 02, 2020. doi: 10.5281/zenodo.3928465.",
+"Creative Commons Attribution 4.0 International"
+]
+],
+"TU-BERLIN": [
+[
+"H. Wierstorf, M. Geier, A. Raakeand S. Spors, ‘A Free Database of Head-Related Impulse Response Measurements in the Horizontal Plane with Multiple Distances’. Zenodo, Jun. 13, 2016. doi: 10.5281/zenodo.55418.",
+"Creative Commons Attribution Non Commercial Share Alike 4.0 International"
+],
+[
+"Brinkmann, Fabian & Lindau, Alexander & Weinzierl, Stefan & Geissler, Gunnar & Par, Steven & Müller-Trapet, Markus & Opdam, Rob & Vorlaender, Michael. (2017). The FABIAN head-related transfer function data base. 10.14279/depositonce-5718.",
+"Creative Commons Attribution 4.0 International"
+]
+],
+"B&K-4128": [
+[
+"Ahrens, A. (2018). Binaural Impulse Responses with and without HTC Vive HMD [Data set]. Zenodo. https://doi.org/10.5281/zenodo.1185335",
+"Creative Commons Attribution 4.0 International"
+]
+],
+"MMHR": [
+[
+"J. Thiemann and S. van de Par, ‘A multiple model high-resolution head-related impulse response database for aided and unaided ears (SOFA format)’, EURASIP Journal on Advances in Signal Processing, vol. 2019, no. 9. Zenodo, May 11, 2020. doi: 10.5281/zenodo.3767044.",
+"Creative Commons Attribution 4.0 International"
+]
+],
+"MIT-KEMAR": [
+[
+"B. Gardner and K. Martin, \"HRTF measurements of a KEMAR dummy-head microphone,” MIT Media Lab Perceptual Computing Group, Cambridge, MA, USA, Technical Report No. 280, May 1994. Data from the MIT-KEMAR HRTF Database. [Online]. Available: http://sound.media.mit.edu/resources/KEMAR.html",
+"Copyright 1994 by the MIT Media Lab. Provided free with no usage restrictions, provided appropriate citation of the authors is included when the data are used in research or commercial applications."
+]
+],
+"PKU-IOA": [
+[
+"C. Qu, \"PKU-IOA HRTF Database: High spatial resolution head-related transfer functions of a KEMAR dummy head at distances from 20 cm to 160 cm,” Peking University & Institute of Acoustics, China, 2009. Data from the PKU-IOA HRTF Database. [Online]. Available: http://www.cis.pku.edu.cn/auditory/Staff/Dr.Qu.files/Qu-HRTF-Database.html",
+"PKU-IOA HRTF Database (© 2009 Peking University & Institute of Acoustics). Free for research and educational use; proper citation of the dataset and Qu (2009) reference required. Redistribution of modified measured data not permitted without permission."
+]
+],
+"AXD (KEMAR)": [
+[
+"I. Engel, R. Daugintis, T. Vicente, A. O. T. Hogg, J. Pauwels, A. J. Tournier, and L. Picinali, \"The SONICOM HRTF Dataset,” J. Audio Eng. Soc., vol. 71, no. 5, pp. 241–253, May 2023, doi:10.17743/jaes.2022.0066. Data from the SONICOM HRTF Database, Audio Experience Design Team, Imperial College London, UK. [Online]. Available: https://transfer.ic.ac.uk:9090/#/2022_SONICOM-HRTF-DATASET/",
+"SONICOM HRTF Dataset provided by the Audio Experience Design Team (Imperial College London). Academic/research use permitted; proper citation required. [Online]. Available: https://transfer.ic.ac.uk:9090/#/2022_SONICOM-HRTF-DATASET/"
+]
+],
+"SCUT": [
+[
+"B. Xie, Y. Yu, Y. Liu, and G. Yu, \"Near-field head-related transfer function measurements using a KEMAR dummy head for multiple distances,” South China University of Technology, Guangzhou, China, 2013. Data from the SCUT near-field HRTF database. [Online]. Available: https://sofacoustics.org/mediawiki/index.php/Files",
+"Data from the SCUT near-field HRTF database. Usage subject to source repository terms and research use policies; proper citation required."
+]
+],
+"VIKING": [
+[
+"Simone Spagnol, Riccardo Micciniand Runar Unnthorsson, ‘The Viking HRTF dataset v2’. Zenodo, Oct. 30, 2020. doi: 10.5281/zenodo.4160401.",
+"Creative Commons Attribution 4.0 International"
+]
+],
+"ARI (artificial)": [
+[
+"Acoustics Research Institute (ARI), Austrian Academy of Sciences, \"ARI HRTF Database: High-resolution head-related transfer functions of more than 250 subjects,” [Online]. Available: https://www.oeaw.ac.at/isf/outreach/software/hrtf-database",
+"ARI, Austrian Academy of Sciences. Licensed for non-commercial research and educational purposes only. Redistribution and commercial use prohibited."
+]
+],
+"OlHeaD": [
+[
+"F. Denk, S.M.A. Ernst, S.D. Ewert and B. Kollmeier, (2018): Adapting hearing devices to the individual ear acoustics: Database and target response correction functions for various device styles. Trends in Hearing, vol 22, p. 1-19. DOI: 10.1177/2331216518779313",
+"The data is published under the terms of the Creative Commons BY-NC-SA 4.0 license. You are free to use, transform and redistribute the data for non-commercial purposes, provided the original source is attributed and further distribution is made under the same license as the original."
+]
+],
+"SS2": [
+[
+"M. Warnecke, S. Clapp, Z. Ben-Hur, D. L. Alon, S. V. Amengual Garí, and P. Calamia, \"Sound Sphere 2: A High-resolution HRTF Database,” in Proc. 5th AES International Conference on Audio for Virtual and Augmented Reality, Aug. 2024. Data from SS2 HRTF Database, Meta Reality Labs Research, Redmond. [Online]. Available: [https://facebookresearch.github.io/SS2_HRTF/]",
+"Creative Commons Attribution 4.0 International (CC BY 4.0). You are free to share and adapt the SS2 HRTF dataset, provided appropriate credit is given to the authors and the dataset."
+]
+],
+"ARI": [
+[
+"Acoustics Research Institute (ARI), Austrian Academy of Sciences, \"ARI HRTF Database: High-resolution head-related transfer functions of more than 250 subjects,” [Online]. Available: https://www.oeaw.ac.at/isf/outreach/software/hrtf-database",
+"ARI, Austrian Academy of Sciences. Licensed for non-commercial research and educational purposes only. Redistribution and commercial use prohibited."
+]
+],
+"ARI (ALTB)": [
+[
+"Majdak, Piotr & Masiero, Bruno & Fels, Janina. (2013). Sound localization in individualized and non-individualized crosstalk cancellation systems. The Journal of the Acoustical Society of America. 133. 2055-68. 10.1121/1.4792355.",
+"ARI, Austrian Academy of Sciences. Licensed for non-commercial research and educational purposes only. Redistribution and commercial use prohibited."
+]
+],
+"ARI (LAS)": [
+[
+"Majdak, Piotr & Masiero, Bruno & Fels, Janina. (2013). Sound localization in individualized and non-individualized crosstalk cancellation systems. The Journal of the Acoustical Society of America. 133. 2055-68. 10.1121/1.4792355.",
+"ARI, Austrian Academy of Sciences. Licensed for non-commercial research and educational purposes only. Redistribution and commercial use prohibited."
+]
+],
+"Crossmod": [
+[
+"V. Bonnet, S. Boutillon, and P. Vandewalle, \"IRCAM Binaural HRTF Database (BILI set),” IRCAM, Paris, France. [Online]. Available: http://opendap.ircam.fr/download/SimpleFreeFieldHRIR/",
+"IRCAM, Paris, France. Licensed for non-commercial research and educational purposes only. Redistribution and commercial use prohibited."
+]
+],
+"HUTUBS": [
+[
+"F. Brinkmann, R. Pelzer, J. J. Wohlgemuth, F. Seipel, S. Weinzierl, M. Dinakaran, P. Grosche, and D. Voss, \"The HUTUBS HRTF Database: Head-related transfer functions, anthropometric data, headphone impulse responses, and 3D head models from 96 listeners,” Audio Communication Group, Technical University Berlin and partners, 2019. [Online]. Available: https://depositonce.tu-berlin.de/items/dc2a3076-a291-417e-97f0-7697e332c960",
+"Creative Commons Attribution 4.0 International (CC BY 4.0). You are free to share and adapt, provided appropriate credit is given."
+]
+],
+"Listen": [
+[
+"V. Bonnet, S. Boutillon, and P. Vandewalle, \"IRCAM Binaural HRTF Database (BILI set),” IRCAM, Paris, France. [Online]. Available: http://opendap.ircam.fr/download/SimpleFreeFieldHRIR/",
+"IRCAM, Paris, France. Licensed for non-commercial research and educational purposes only. Redistribution and commercial use prohibited."
+]
+],
+"RIEC": [
+[
+"K. Watanabe, Y. Iwaya, Y. Suzuki, S. Takane, and S. Sato, \"Dataset of head-related transfer functions measured with a circular loudspeaker array,” Acoust. Sci. & Tech., vol. 35, no. 3, pp. 159–165, 2014. Data from RIEC HRTF Database, Advanced Acoustic Information Systems Laboratory, Research Institute of Electrical Communication, Tohoku University, Japan. [Online]. Available: http://www.riec.tohoku.ac.jp/pub/hrtf/index.html",
+"Copyright 2013 by Advanced Acoustic Information Systems Laboratory, RIEC, Tohoku University. Free for research, academic, and educational use only under the following conditions: (1) cite this webpage and the above paper; (2) modifications of the dataset cannot be shared. Commercial use prohibited without prior permission."
+]
+],
+"CIPIC": [
+[
+"V. R. Algazi, R. O. Duda, D. M. Thompson, and C. Avendaño, \"The CIPIC HRTF Database,” in Proc. IEEE Workshop on the Applications of Signal Processing to Audio and Acoustics (WASPAA), New Paltz, NY, USA, Oct. 2001, pp. 99–102, doi:10.1109/ASPAA.2001.969552. Data from the CIPIC HRTF Database, Center for Image Processing and Integrated Computing, University of California, Davis. [Online]. Available: http://interface.cipic.ucdavis.edu/Research/HRTFDatabase/",
+"Public domain (The Regents of the University of California, 2001). Free for research, academic, and educational use. Proper citation of the dataset and original paper is required."
+]
+],
+"3D3A": [
+[
+"R. Sridhar, J. Tylka, and E. Choueiri, \"A database of head-related transfer function and morphological measurements,” presented at the 143rd Audio Engineering Society (AES) Convention, New York, USA, 2017. [Online]. Available: https://www.princeton.edu/3D3A/",
+"R. Sridhar, J. Tylka, and E. Choueiri, Princeton University, USA. Licensed for non-commercial research and educational purposes only. Redistribution and commercial use prohibited."
+]
+],
+"AACHEN": [
+[
+"Ramona Bomhardt, Matias de la Fuente Klein, and Janina Fels: A high-resolution head-related transfer function and three-dimensional ear model database, Proceedings of Meetings on Acoustics 29, 050002 (2016); doi: 10.1121/2.0000467",
+"The database is provided as Open Academic Resource. No commercial exploitation of this database is permitted. Feel free to use the database for your own purposes. The text is licensed under Creative Commons Attribution-NonCommercial-ShareAlike 4.0 (CC BY-NC-SA 4.0)."
+]
+],
+"BiLi": [
+[
+"V. Bonnet, S. Boutillon, and P. Vandewalle, \"IRCAM Binaural HRTF Database (BILI set),” IRCAM, Paris, France. [Online]. Available: http://opendap.ircam.fr/download/SimpleFreeFieldHRIR/BILI/",
+"IRCAM, Paris, France. Licensed for non-commercial research and educational purposes only. Redistribution and commercial use prohibited."
+]
+],
+"COAT": [
+[
+"M. Kohnen, F. Denk, J. Llorca-Bofí, B. Kollmeierand M. Vorländer, ‘COAT - Cross-site Oldenburg-Aachener transfer-functions’. Zenodo, Nov. 03, 2020. doi: 10.5281/zenodo.4556707.",
+"Creative Commons Attribution 4.0 International (CC BY 4.0). You are free to share and adapt"
+]
+]
+}
+}

@@ -1,0 +1,28 @@
+      <div id="settingsData" class="set-grid" hidden>
+        <div class="lg-subcard p-4 space-y-3" data-wide>
+          <h3 class="flex items-center gap-2 text-sm font-semibold text-white"><span class="fold-dot bg-emerald-400"></span>ASH-Toolset</h3>
+          <p class="text-[11px] text-slate-400">Rooms and heads stored on this Mac need no download when a room is made, and work without a network. A head's SOFA file is used instead of the ready-made one if it is stored too.</p>
+          <div id="dataAsh" class="data-list"></div>
+        </div>
+        <div class="lg-subcard p-4 space-y-3">
+          <h3 class="flex items-center gap-2 text-sm font-semibold text-white"><span class="fold-dot bg-amber-400"></span>Version of ASH-Toolset's data</h3>
+          <div class="set-row"><span>In use</span><span id="dataVersion" class="font-mono text-[11px]"></span></div>
+          <p id="dataVersionNote" class="text-[11px] text-slate-200" hidden></p>
+          <div class="flex flex-wrap gap-1.5">
+            <button id="dataCheck" type="button" class="lg-btn px-2.5 py-1.5 text-xs font-semibold" title="Asks GitHub; nothing about you is sent">Check for updates</button>
+            <button id="dataUpdate" type="button" class="lg-btn px-2.5 py-1.5 text-xs font-semibold" hidden>Download update…</button>
+            <button id="dataUpdateCancel" type="button" class="lg-btn px-2.5 py-1.5 text-xs font-semibold" hidden>Cancel update</button>
+            <button id="dataBack" type="button" class="lg-btn px-2.5 py-1.5 text-xs font-semibold" hidden>Back to the app's version…</button>
+          </div>
+        </div>
+        <div class="lg-subcard p-4 space-y-3">
+          <h3 class="flex items-center gap-2 text-sm font-semibold text-white"><span class="fold-dot bg-purple-400"></span>On this Mac</h3>
+          <div class="set-row"><span title="Loaded when a room or listener was chosen that is not stored">Loaded one by one</span><span class="set-field"><span id="dataCache" class="font-mono text-[11px]"></span><button id="dataCacheClear" type="button" class="lg-btn px-2.5 py-1.5 text-xs font-semibold" hidden>Remove</button></span></div>
+          <p id="dataAgreed" class="text-[11px] text-slate-400"></p>
+        </div>
+        <div class="lg-subcard p-4 space-y-3" data-wide>
+          <h3 class="flex items-center gap-2 text-sm font-semibold text-white"><span class="fold-dot bg-sky-400"></span>Listeners from SOFA files</h3>
+          <p class="text-[11px] text-slate-400">From sofacoustics.org, by dataset. Each has a licence and credits of its own.</p>
+          <div id="dataSofa" class="data-list"></div>
+        </div>
+      </div>

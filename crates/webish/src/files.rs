@@ -22,6 +22,25 @@ pub fn folder() -> PathBuf {
     FOLDER.with_borrow(|f| f.clone()).unwrap_or_else(std::env::temp_dir)
 }
 
+/// The app's folder, if there is one: only then anything can be stored for good.
+pub fn kept() -> Option<PathBuf> {
+    FOLDER.with_borrow(Clone::clone)
+}
+
+/// Whether a table has something under this key, without reading it.
+pub fn has(db: &str, name: &str, key: &str) -> bool {
+    match table(db, name) {
+        Some(t) => t.join(file_name(key)).is_file(),
+        None => TABLES.with_borrow(|t| t.contains_key(&format!("{db}/{name}/{key}"))),
+    }
+}
+
+/// Files and bytes of a table on the disk.
+pub fn size(db: &str, name: &str) -> (usize, u64) {
+    let files = table(db, name).and_then(|t| std::fs::read_dir(t).ok()).into_iter().flatten().flatten();
+    files.filter_map(|e| e.metadata().ok()).filter(|m| m.is_file()).fold((0, 0), |(n, all), m| (n + 1, all + m.len()))
+}
+
 /// A file on the disk, not read into memory. It must not be changed while this is used.
 pub fn on_disk(path: &std::path::Path, name: &str, kind: &str) -> std::io::Result<JsValue> {
     let file = std::fs::File::open(path)?;

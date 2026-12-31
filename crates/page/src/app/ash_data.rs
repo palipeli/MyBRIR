@@ -2,7 +2,8 @@
 //! listener and the filters chosen in the Room panel.
 //!
 //! Pinned to the upstream commit the goldens were made with (metadata v4.2.2); bump
-//! it only with new goldens.
+//! it only with new goldens, and run `tools/datasets.py` then. The user can choose a
+//! newer one for their own rooms (`datasets.rs`).
 
 use std::{cell::{Cell, RefCell}, collections::HashMap, rc::Rc};
 
@@ -12,7 +13,7 @@ use rexie::{ObjectStore, Rexie, TransactionMode};
 use serde_json::{json, Value};
 use wasm_bindgen::JsValue;
 
-use super::{ash_synth, brir, cores, files, persist, toast};
+use super::{ash_synth, brir, cores, datasets, files, persist, toast};
 use crate::{args, arr, js::*, obj};
 
 pub const COMMIT: &str = "8e36665b24880e4abd73f6dd924f1d839a2aab0e";
@@ -21,7 +22,7 @@ const PRECOMPILED: [&str; 7] = ["B&K-4128", "MMHR-B&K-4128C", "MMHR-DADEC", "MMH
 const PARSED_KEPT: usize = 6;
 
 fn repo(path: &str) -> String {
-    format!("https://raw.githubusercontent.com/ShanonPearce/ASH-Toolset/{COMMIT}/{path}")
+    format!("https://raw.githubusercontent.com/ShanonPearce/ASH-Toolset/{}/{path}", datasets::commit())
 }
 
 /// Path in the repository of a link into it.
@@ -133,6 +134,20 @@ pub async fn cached_file(key: &str) -> Option<J> {
 pub async fn cache_file(key: &str, buffer: &J) {
     if buffer.f64_or("byteLength", f64::INFINITY) <= 96.0 * 1024.0 * 1024.0 {
         let _ = FILES.put(key, &obj! { "buf" => buffer }).await;
+    }
+}
+
+/// Files and bytes that were loaded one by one.
+pub fn cache_size() -> (usize, u64) {
+    let (a, b) = (webish::files::size(FILES.db, FILES.store), webish::files::size(PARSED.db, PARSED.store));
+    (a.0 + b.0, a.1 + b.1)
+}
+
+pub fn clear_cache() {
+    for c in [FILES, PARSED] {
+        for key in webish::files::keys(c.db, c.store) {
+            webish::files::delete(c.db, c.store, &key);
+        }
     }
 }
 
@@ -322,10 +337,16 @@ async fn download(url: &str, cache: bool) -> R<Download> {
 async fn download_shown(url: &str, cache: bool, what: Option<String>) -> R<Download> {
     let lock = BUSY.with_borrow_mut(|b| b.entry(url.into()).or_default().clone());
     let _one = lock.lock().await;
+    if let Some(file) = datasets::stored(url)? {
+        // The SOFA reader takes a file in pieces, the others want it whole.
+        let bytes = if url.to_lowercase().ends_with(".sofa") { file } else { file.ask("arrayBuffer", &[]).await? };
+        return Ok(Download { bytes, cached: true });
+    }
     if cache {
         if let Some(bytes) = cached_file(url).await {
             return Ok(Download { bytes, cached: true });
         }
+        datasets::offer();
     }
     let _loading = Loading::new();
     let shown = what.map(Shown::new);
@@ -550,6 +571,14 @@ fn use_catalog(spaces: J, datasets: J) {
 
 /// The catalog that comes with the page is the pinned commit's, entry for entry.
 fn use_built_in() {
+    if !datasets::is_ours() {
+        if let Err(e) = use_stored_catalog() {
+            warn("The newer catalog cannot be read:", &e);
+            toast(&format!("The catalog of the newer datasets cannot be read: {}. The app's own is used.", message(&e)), "error");
+        } else {
+            return;
+        }
+    }
     let (spaces, datasets) = built_in();
     text_of("ashSyncBadge", &format!("Saved catalog (v4.2.2): {} spaces, {} listeners", spaces.len(), count_listeners(&datasets)));
     use_catalog(spaces, datasets);
@@ -577,26 +606,110 @@ fn category(name: &str, col1: &str, col2: &str) -> &'static str {
     }
 }
 
+const ROOMS_TABLE: (&str, &str) = ("data/interim/reverberation/reverberation_metadata_v3.csv",
+    "id,name_gui,ghub_link,collection_1,collection_2,meas_rt60,f_crossover,order_crossover,fade_start,low_rt60");
+const LISTENERS_TABLE: (&str, &str) = ("data/interim/hrir/hrir_metadata.csv", "id,name_gui,name_short,dataset,url,url_alternative,flip_polarity,hrtf_type");
+
+/// The tables of a newer version, stored with it.
+fn use_stored_catalog() -> R<()> {
+    let read = |(path, columns): (&str, &str)| -> R<Vec<Value>> {
+        let file = datasets::stored(&repo(path))?.and_then(|f| webish::files::shared(&f.0)).ok_or_else(|| error(&format!("{path} is not stored")))?;
+        rows(path, (*file).as_ref(), columns)
+    };
+    let (rooms, listeners) = (read(ROOMS_TABLE)?, read(LISTENERS_TABLE)?);
+    let (spaces, datasets) = (rooms_of(&rooms), listeners_of(&listeners, &built_in().1));
+    text_of("ashSyncBadge", &format!("Stored catalog ({}): {} spaces, {} listeners", &datasets::commit()[..7], spaces.len(), count_listeners(&datasets)));
+    use_catalog(spaces, datasets);
+    Ok(())
+}
+
+/// Another version of the datasets is in use: nothing of the old one is to be mixed with it.
+pub fn version_changed() {
+    MATRICES.take();
+    ROWS.take();
+    LF.set(None);
+    crate::ash_host::release_grid();
+    use_built_in();
+    if own_room().is_none() {
+        ash().set("loadedRoomIr", NULL);
+    }
+    if text_value("ashListenerTypeSelect") != "user_sofa" {
+        ash().set("loadedListenerSofa", NULL);
+    }
+    crate::spatial::room_changed(true);
+    // A room is made anew only if there was one.
+    if state().bool("brirProvenance") {
+        id("ashSpaceSelect").call("dispatchEvent", args![webish::dom::event("change", true)]);
+    }
+}
+
 /// Rows of an upstream table as `{column: text}`.
-async fn table(path: &str, columns: &str) -> R<Vec<Value>> {
-    let bytes = js_sys::Uint8Array::new(&download(&repo(path), false).await?.bytes.0).to_vec();
-    let rows: Value = serde_json::from_str(&app_core::csv::csv_json(&String::from_utf8_lossy(&bytes), columns)).unwrap_or_default();
+async fn table((path, columns): (&str, &str)) -> R<Vec<Value>> {
+    rows(path, &js_sys::Uint8Array::new(&download(&repo(path), false).await?.bytes.0).to_vec(), columns)
+}
+
+fn rows(path: &str, bytes: &[u8], columns: &str) -> R<Vec<Value>> {
+    let rows: Value = serde_json::from_str(&app_core::csv::csv_json(&String::from_utf8_lossy(bytes), columns)).unwrap_or_default();
     match rows {
         Value::Array(rows) if !rows.is_empty() => Ok(rows),
         _ => Err(error(&format!("{path} has no rows"))),
     }
 }
 
-async fn sync_catalog() -> R<()> {
-    text_of("ashSyncBadge", "Syncing ShanonPearce/ASH-Toolset CSV catalogs...");
-    let (spaces, datasets) = built_in();
+fn rooms_of(rows: &[Value]) -> J {
+    let mut list: Vec<Value> = rows.iter().filter_map(|r| {
+        let t = |k: &str| r[k].as_str().unwrap_or("");
+        let n = |k: &str| t(k).trim().parse::<f64>().unwrap_or(0.0);
+        let id = Some(t("id")).filter(|id| !id.is_empty())?;
+        let name = if t("name_gui").is_empty() { id } else { t("name_gui") };
+        let path = Some(repo_path(t("ghub_link"))).filter(|p| !p.is_empty() && id != "AS-148" && t("collection_1").to_lowercase() != "anechoic");
+        Some(json!({
+            "id": id, "code": id, "name": name, "category": category(name, t("collection_1"), t("collection_2")),
+            "col1": t("collection_1"), "col2": t("collection_2"), "rt60": round(n("meas_rt60")) / 1000.0,
+            // 0 switches the sub off, as upstream: never invent another.
+            "fCrossover": n("f_crossover").trunc(), "orderCrossover": if n("order_crossover") >= 1.0 { n("order_crossover").trunc() } else { 9.0 },
+            "fadeStart": n("fade_start"), "lowRt60": t("low_rt60").eq_ignore_ascii_case("yes"), "path": path,
+        }))
+    }).collect();
+    list.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
+    from_value(&Value::Array(list))
+}
+
+/// `ours`: the catalog that comes with the app.
+fn listeners_of(rows: &[Value], ours: &J) -> J {
     // Precompiled files are listed only in the built-in catalog.
     let mut files: HashMap<String, String> = HashMap::new();
     for kind in ["dummy", "human"] {
-        for listener in datasets.get(kind).iter().flat_map(|d| d.get("listeners").iter().collect::<Vec<_>>()) {
+        for listener in ours.get(kind).iter().flat_map(|d| d.get("listeners").iter().collect::<Vec<_>>()) {
             files.insert(listener.str("id"), listener.str("npyPath"));
         }
     }
+    let mut groups: [Vec<(String, Vec<Value>)>; 2] = Default::default();
+    for r in rows {
+        let t = |k: &str| r[k].as_str().unwrap_or("");
+        let first = |keys: &[&str]| keys.iter().map(|k| t(k)).find(|v| !v.is_empty()).unwrap_or("").to_string();
+        let id = first(&["name_short", "name_gui", "id"]);
+        let set = Some(t("dataset")).filter(|d| !d.is_empty()).unwrap_or("Other");
+        let item = json!({
+            "id": id, "name": first(&["name_gui", "name_short", "id"]),
+            "url": if t("url").starts_with("N/A") { "" } else { t("url") },
+            "urlAlt": if t("url_alternative").contains("drive.google.com") { "" } else { t("url_alternative") },
+            "npyPath": files.get(&id).cloned().unwrap_or_default(), "flipPolarity": t("flip_polarity").eq_ignore_ascii_case("yes"),
+        });
+        let group = &mut groups[t("hrtf_type").to_lowercase().contains("human") as usize];
+        match group.iter_mut().find(|g| g.0 == set) {
+            Some(g) => g.1.push(item),
+            None => group.push((set.into(), vec![item])),
+        }
+    }
+    let [dummy, human] = groups.map(|g| from_value(&Value::Array(g.into_iter()
+        .map(|(id, l)| json!({ "id": id, "name": format!("{id} ({})", l.len()), "listeners": l })).collect())));
+    obj! { "dummy" => dummy, "human" => human }
+}
+
+async fn sync_catalog() -> R<()> {
+    text_of("ashSyncBadge", "Syncing ShanonPearce/ASH-Toolset CSV catalogs...");
+    let (spaces, datasets) = built_in();
     let version = match download(&repo("metadata.json"), false).await {
         Ok(d) => {
             let text = String::from_utf8_lossy(&js_sys::Uint8Array::new(&d.bytes.0).to_vec()).into_owned();
@@ -604,55 +717,11 @@ async fn sync_catalog() -> R<()> {
         }
         Err(_) => None,
     };
-    let rooms = table("data/interim/reverberation/reverberation_metadata_v3.csv",
-        "id,name_gui,ghub_link,collection_1,collection_2,meas_rt60,f_crossover,order_crossover,fade_start,low_rt60").await;
-    let spaces = match rooms {
-        Err(_) => spaces,
-        Ok(rows) => {
-            let mut list: Vec<Value> = rows.iter().filter_map(|r| {
-                let t = |k: &str| r[k].as_str().unwrap_or("");
-                let n = |k: &str| t(k).trim().parse::<f64>().unwrap_or(0.0);
-                let id = Some(t("id")).filter(|id| !id.is_empty())?;
-                let name = if t("name_gui").is_empty() { id } else { t("name_gui") };
-                let path = Some(repo_path(t("ghub_link"))).filter(|p| !p.is_empty() && id != "AS-148" && t("collection_1").to_lowercase() != "anechoic");
-                Some(json!({
-                    "id": id, "code": id, "name": name, "category": category(name, t("collection_1"), t("collection_2")),
-                    "col1": t("collection_1"), "col2": t("collection_2"), "rt60": round(n("meas_rt60")) / 1000.0,
-                    // 0 switches the sub off, as upstream: never invent another.
-                    "fCrossover": n("f_crossover").trunc(), "orderCrossover": if n("order_crossover") >= 1.0 { n("order_crossover").trunc() } else { 9.0 },
-                    "fadeStart": n("fade_start"), "lowRt60": t("low_rt60").eq_ignore_ascii_case("yes"), "path": path,
-                }))
-            }).collect();
-            list.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
-            from_value(&Value::Array(list))
-        }
-    };
-    let listeners = table("data/interim/hrir/hrir_metadata.csv", "id,name_gui,name_short,dataset,url,url_alternative,flip_polarity,hrtf_type").await;
-    let datasets = match listeners {
+    // Without a table, the catalog that comes with the app stays.
+    let spaces = table(ROOMS_TABLE).await.map_or(spaces, |rows| rooms_of(&rows));
+    let datasets = match table(LISTENERS_TABLE).await {
+        Ok(rows) => listeners_of(&rows, &datasets),
         Err(_) => datasets,
-        Ok(rows) => {
-            let mut groups: [Vec<(String, Vec<Value>)>; 2] = Default::default();
-            for r in &rows {
-                let t = |k: &str| r[k].as_str().unwrap_or("");
-                let first = |keys: &[&str]| keys.iter().map(|k| t(k)).find(|v| !v.is_empty()).unwrap_or("").to_string();
-                let id = first(&["name_short", "name_gui", "id"]);
-                let set = Some(t("dataset")).filter(|d| !d.is_empty()).unwrap_or("Other");
-                let item = json!({
-                    "id": id, "name": first(&["name_gui", "name_short", "id"]),
-                    "url": if t("url").starts_with("N/A") { "" } else { t("url") },
-                    "urlAlt": if t("url_alternative").contains("drive.google.com") { "" } else { t("url_alternative") },
-                    "npyPath": files.get(&id).cloned().unwrap_or_default(), "flipPolarity": t("flip_polarity").eq_ignore_ascii_case("yes"),
-                });
-                let group = &mut groups[t("hrtf_type").to_lowercase().contains("human") as usize];
-                match group.iter_mut().find(|g| g.0 == set) {
-                    Some(g) => g.1.push(item),
-                    None => group.push((set.into(), vec![item])),
-                }
-            }
-            let [dummy, human] = groups.map(|g| from_value(&Value::Array(g.into_iter()
-                .map(|(id, l)| json!({ "id": id, "name": format!("{id} ({})", l.len()), "listeners": l })).collect())));
-            obj! { "dummy" => dummy, "human" => human }
-        }
     };
     let (rooms, people) = (spaces.len(), count_listeners(&datasets));
     use_catalog(spaces, datasets);
@@ -977,13 +1046,19 @@ pub async fn load_listener() {
     if listener.bool("npyPath") {
         sources.push(("npy", repo(&listener.str("npyPath"))));
     }
+    // What is here comes before what has to be loaded.
+    let here = |kind: &str, url: &str| {
+        let url = String::from(js_sys::encode_uri(url));
+        datasets::have(&url) || webish::files::has(FILES.db, FILES.store, &url) || webish::files::has(PARSED.db, PARSED.store, &listener_key(kind, &url, flip))
+    };
+    sources.sort_by_key(|(kind, url)| !here(kind, url));
     let _loading = Loading::new();
     pill("Fetching SOFA...");
     info(&format!("Downloading {name}..."));
     let mut last = NULL;
     for (kind, url) in sources {
         let url = String::from(js_sys::encode_uri(&url));
-        let key = format!("listener|{url}|{kind}|{}|v1", flip as u8);
+        let key = listener_key(kind, &url, flip);
         match read_listener(kind, &url, &key, &name, flip).await {
             Ok(sofa) => {
                 sofa.set("loadedKind", kind);
@@ -1003,6 +1078,10 @@ pub async fn load_listener() {
     pill("SOFA Fetch Failed");
     info(&format!("Could not fetch {name} ({}). Generation is blocked — check the network, or upload the .sofa file.", message(&last.0)));
     ash().set("loadedListenerSofa", NULL);
+}
+
+fn listener_key(kind: &str, url: &str, flip: bool) -> String {
+    format!("listener|{url}|{kind}|{}|v1", flip as u8)
 }
 
 async fn read_listener(kind: &str, url: &str, key: &str, name: &str, flip: bool) -> R {
@@ -1178,6 +1257,7 @@ pub fn init_state() {
 }
 
 pub fn init() {
+    datasets::init();
     use_built_in();
     id("ashSpaceSelect").set("value", "AS-148"); // the anechoic room, until one is chosen
     sync_crossover();

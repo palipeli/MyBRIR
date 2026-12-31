@@ -103,9 +103,12 @@ def ours(html):
     assert dark and html.count("media/favicon.png") == 1, "the logo is not where it was"
     light_tag = '<img class="logo-light" src="media/favicon-light.png" alt="" width="40" height="40">'
     html = html.replace(dark.group(0), dark.group(0).replace("<img", '<img class="logo-dark"', 1) + light_tag, 1)
+    settings = part("settings")
+    at = settings.index('      <div id="settingsAbout"')
+    settings = settings[:at] + part("settings-data") + settings[at:] + part("data-ask")
     # Over everything, like the page's own dialogs, which come first.
     at = html.rindex("\n", 0, html.index('<div id="pasteModal"')) + 1
-    return html[:at] + part("settings") + html[at:]
+    return html[:at] + settings + html[at:]
 
 
 def surround(html):

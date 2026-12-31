@@ -1,15 +1,17 @@
 //! The network behind `fetch`: macOS's URL loading. Nothing is kept here; the page keeps the
 //! datasets as files of its own.
 
+use std::sync::OnceLock;
+
 use block2::DynBlock;
 use futures_channel::mpsc::{unbounded, UnboundedSender};
 use objc2::{define_class, msg_send, rc::Retained, runtime::ProtocolObject, AnyThread, DefinedClass};
 use objc2_foundation::{
-    NSData, NSError, NSHTTPURLResponse, NSObject, NSObjectProtocol, NSString, NSURL, NSURLRequest, NSURLResponse, NSURLSession,
-    NSURLSessionConfiguration, NSURLSessionDataDelegate, NSURLSessionDataTask, NSURLSessionDelegate, NSURLSessionResponseDisposition,
+    NSData, NSError, NSHTTPURLResponse, NSObject, NSObjectProtocol, NSString, NSURL, NSURLResponse, NSURLSession,
+    NSMutableURLRequest, NSURLSessionConfiguration, NSURLSessionDataDelegate, NSURLSessionDataTask, NSURLSessionDelegate, NSURLSessionResponseDisposition,
     NSURLSessionTask, NSURLSessionTaskDelegate,
 };
-use webish::net::{Part, Parts};
+use webish::net::{Part, Parts, Request};
 
 /// Seconds without a byte after which a download has failed.
 const PATIENCE: f64 = 30.0;
@@ -38,7 +40,11 @@ define_class!(
         fn answered(&self, _: &NSURLSession, _: &NSURLSessionDataTask, r: &NSURLResponse, go_on: &DynBlock<dyn Fn(NSURLSessionResponseDisposition)>) {
             let status = r.downcast_ref::<NSHTTPURLResponse>().map_or(0, |r| r.statusCode());
             let length = u64::try_from(r.expectedContentLength()).ok();
-            let _ = self.ivars().unbounded_send(Part::Head { status: status as u16, length });
+            let says = |k: &str| r.downcast_ref::<NSHTTPURLResponse>()?.valueForHTTPHeaderField(&NSString::from_str(k)).map(|v| v.to_string());
+            // A weak tag does not promise the same bytes.
+            let tag = says("ETag").filter(|t| !t.starts_with("W/")).or_else(|| says("Last-Modified"));
+            let wait = says("Retry-After").and_then(|t| t.trim().parse().ok());
+            let _ = self.ivars().unbounded_send(Part::Head { status: status as u16, length, tag, wait });
             go_on.call((NSURLSessionResponseDisposition::Allow,));
         }
 
@@ -59,19 +65,41 @@ impl Receiver {
     }
 }
 
-pub fn download(url: &str) -> Parts {
+/// One for all requests: they share their connections. It keeps nothing.
+fn session() -> &'static NSURLSession {
+    static SESSION: OnceLock<Retained<NSURLSession>> = OnceLock::new();
+    SESSION.get_or_init(|| {
+        let config = NSURLSessionConfiguration::ephemeralSessionConfiguration();
+        config.setTimeoutIntervalForRequest(PATIENCE);
+        config.setURLCache(None);
+        NSURLSession::sessionWithConfiguration(&config)
+    })
+}
+
+pub fn load(wanted: &Request) -> Parts {
     let (tx, rx) = unbounded();
-    let Some(address) = NSURL::URLWithString(&NSString::from_str(url)) else {
-        let _ = tx.unbounded_send(Part::Failed(format!("Not an address: {url}")));
+    let Some(address) = NSURL::URLWithString(&NSString::from_str(&wanted.url)) else {
+        let _ = tx.unbounded_send(Part::Failed(format!("Not an address: {}", wanted.url)));
         return rx;
     };
-    let config = NSURLSessionConfiguration::ephemeralSessionConfiguration();
-    config.setTimeoutIntervalForRequest(PATIENCE);
-    let receiver = Receiver::new(tx);
-    let session = unsafe { NSURLSession::sessionWithConfiguration_delegate_delegateQueue(&config, Some(ProtocolObject::from_ref(&*receiver)), None) };
-    session.dataTaskWithRequest(&NSURLRequest::requestWithURL(&address)).resume();
-    // It lets go of the receiver when the task is done.
-    session.finishTasksAndInvalidate();
+    let request = NSMutableURLRequest::requestWithURL(&address);
+    let say = |k: &str, v: &str| request.setValue_forHTTPHeaderField(Some(&NSString::from_str(v)), &NSString::from_str(k));
+    say("User-Agent", "audio-dataset-client");
+    if let Some(kind) = &wanted.accept {
+        say("Accept", kind);
+    }
+    if wanted.exact {
+        say("Accept-Encoding", "identity");
+    }
+    if wanted.from > 0 {
+        say("Range", &format!("bytes={}-", wanted.from));
+        if let Some(tag) = &wanted.tag {
+            say("If-Range", tag);
+        }
+    }
+    let task = session().dataTaskWithRequest(&request);
+    task.setDelegate(Some(ProtocolObject::from_ref(&*Receiver::new(tx))));
+    task.resume();
     rx
 }
 
@@ -83,12 +111,12 @@ mod tests {
 
     /// All parts of an answer.
     fn collect(url: &str) -> (Option<(u16, Option<u64>)>, Vec<u8>, Option<String>) {
-        let mut rx = download(url);
+        let mut rx = load(&Request::plain(url));
         let (mut head, mut bytes, mut failed) = (None, Vec::new(), None);
         let end = Instant::now() + Duration::from_secs(10);
         loop {
             match rx.try_recv() {
-                Ok(Part::Head { status, length }) => head = Some((status, length)),
+                Ok(Part::Head { status, length, .. }) => head = Some((status, length)),
                 Ok(Part::Bytes(b)) => bytes.extend(b),
                 Ok(Part::Failed(e)) => failed = Some(e),
                 Err(e) if e.is_closed() => return (head, bytes, failed),
@@ -131,5 +159,33 @@ mod tests {
         // Nobody there.
         assert!(collect("http://127.0.0.1:1/").2.is_some());
         assert!(collect("").2.is_some());
+    }
+
+    /// What the bulk download counts on: the rest of a file, uncompressed, and how long to wait.
+    #[test]
+    fn the_rest_of_a_file_is_asked_for() {
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/a", server.local_addr().unwrap());
+        let asked = std::thread::spawn(move || {
+            let (mut s, _) = server.accept().unwrap();
+            let mut request = [0; 4096];
+            let n = s.read(&mut request).unwrap();
+            s.write_all(b"HTTP/1.1 206 Partial Content\r\nContent-Length: 3\r\nETag: \"x\"\r\nRetry-After: 7\r\nConnection: close\r\n\r\nabc").unwrap();
+            String::from_utf8_lossy(&request[..n]).to_lowercase()
+        });
+        let mut rx = load(&Request { from: 5, tag: Some("\"x\"".into()), exact: true, ..Request::plain(&url) });
+        let end = Instant::now() + Duration::from_secs(10);
+        let first = loop {
+            if let Ok(p) = rx.try_recv() {
+                break p;
+            }
+            assert!(Instant::now() < end, "no answer");
+            std::thread::sleep(Duration::from_millis(2));
+        };
+        assert!(matches!(first, Part::Head { status: 206, length: Some(3), tag: Some(t), wait: Some(7) } if t == "\"x\""));
+        let asked = asked.join().unwrap();
+        for line in ["range: bytes=5-", "if-range: \"x\"", "accept-encoding: identity", "user-agent: audio-dataset-client"] {
+            assert!(asked.contains(line), "{line} is not in {asked}");
+        }
     }
 }

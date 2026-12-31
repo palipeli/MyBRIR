@@ -1,0 +1,21 @@
+  <div id="dataAsk" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4">
+    <div id="dataAskPanel" class="lg-panel lg-modal-card w-full p-6 space-y-4" role="dialog" aria-modal="true" aria-labelledby="dataAskTitle">
+      <h3 id="dataAskTitle" class="text-base font-semibold tracking-tight text-white"></h3>
+      <div id="dataAskAsh" class="space-y-3">
+        <p class="text-xs text-slate-200">Loading rooms and heads is the slowest part of making a room. MyBRIR can store them on this Mac, from ASH-Toolset by Shanon Pearce on GitHub (AGPL-3.0). The measurements in it are by many authors, with licences and credits of their own.</p>
+        <label class="set-row cursor-pointer"><span class="data-pick"><input id="dataAskRooms" type="checkbox" class="w-3.5 h-3.5 rounded accent-purple-400 cursor-pointer" checked />Rooms</span><span id="dataAskRoomsSize" class="font-mono text-[11px]"></span></label>
+        <label class="set-row cursor-pointer"><span class="data-pick"><input id="dataAskHeads" type="checkbox" class="w-3.5 h-3.5 rounded accent-purple-400 cursor-pointer" checked />Ready-made heads</span><span id="dataAskHeadsSize" class="font-mono text-[11px]"></span></label>
+        <p id="dataAskTables" class="text-[11px] text-slate-400"></p>
+      </div>
+      <div id="dataAskSofa" class="space-y-3" hidden>
+        <p id="dataAskSofaWhat" class="text-xs text-slate-200"></p>
+      </div>
+      <button id="dataAskShow" type="button" class="lg-btn px-2.5 py-1.5 text-xs font-semibold" aria-expanded="false" aria-controls="dataAskCredits">Show licences and credits</button>
+      <div id="dataAskCredits" class="data-credits" hidden></div>
+      <p class="text-[11px] text-slate-400">By downloading you agree to use the data under these licences. You can cancel at any time, and remove or update the files in Settings, Data. Without them, each file is loaded when it is needed.</p>
+      <div class="flex items-center justify-end gap-2.5 pt-1">
+        <button id="dataAskNo" type="button" class="lg-btn px-4 py-2 text-xs font-medium text-slate-200">Not now</button>
+        <button id="dataAskYes" type="button" class="lg-btn data-yes px-4 py-2 text-xs font-semibold">Agree and download</button>
+      </div>
+    </div>
+  </div>

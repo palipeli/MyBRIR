@@ -57,7 +57,7 @@ pub fn local(data: &str, url: &str) -> webish::net::Parts {
     let (tx, rx) = futures_channel::mpsc::unbounded();
     let file = url.strip_prefix(TOOLSET).and_then(|p| p.split_once("/data/")).map(|(_, p)| format!("{data}/{p}"));
     let _ = match file.map(std::fs::read) {
-        Some(Ok(b)) => tx.unbounded_send(webish::net::Part::Head { status: 200, length: Some(b.len() as u64) }).and_then(|_| tx.unbounded_send(webish::net::Part::Bytes(b))),
+        Some(Ok(b)) => tx.unbounded_send(webish::net::Part::Head { status: 200, length: Some(b.len() as u64), tag: None, wait: None }).and_then(|_| tx.unbounded_send(webish::net::Part::Bytes(b))),
         _ => tx.unbounded_send(webish::net::Part::Failed(format!("not here: {url}"))),
     };
     rx
@@ -1123,6 +1123,9 @@ pub fn run(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated) {
     if std::env::var("MYBRIR_PART").as_deref() == Ok("settings") {
         return settings(app, view, dir, other, &check);
     }
+    if std::env::var("MYBRIR_PART").as_deref() == Ok("data") {
+        return data(app, view, dir, &check);
+    }
     // The target's own case and nothing before it: live sound, graph and meters shown.
     if std::env::var("MYBRIR_PART").as_deref() == Ok("live") {
         other.plays.store(true, Relaxed);
@@ -1415,6 +1418,275 @@ fn room(app: &NSApplication, view: &PageView, level: &dyn Fn(&str) -> f32, check
     let off = want.iter().zip(&is).map(|(a, b)| (20.0 * (b / a).log10()).abs()).fold(0.0, f32::max);
     check(frames as usize == desk.plays().1 && frames > 0.0, format!("the room has {frames} frames, by the files {}", desk.plays().1));
     check(off < 0.01, format!("with the room: {is:?}, by the files {want:?}"));
+}
+
+/// The datasets: the question, the download of all rooms and what can go wrong with it, a room without a network, an update
+/// and back, removing. Files come from a local copy of ASH-Toolset (`ASH_TOOLSET`, else beside this project).
+fn data(app: &NSApplication, view: &PageView, dir: &str, check: &dyn Fn(bool, String)) {
+    use std::sync::{atomic::{AtomicBool, AtomicU64, AtomicUsize}, Mutex};
+    use webish::net::{Part, Parts, Request};
+    /// The simulated servers.
+    #[derive(Default)]
+    struct Net {
+        off: AtomicBool,
+        /// Milliseconds for 64 kB.
+        slow: AtomicU64,
+        /// Asks once to wait.
+        busy: AtomicBool,
+        files: AtomicUsize,
+        /// Requests for the rest of a file.
+        rests: AtomicUsize,
+        most: AtomicUsize,
+        now: AtomicUsize,
+        asked: Mutex<Vec<String>>,
+    }
+    const LIST: &str = include_str!("../../page/src/app/datasets/files.txt");
+    let newer = "b".repeat(40);
+    let toolset = std::env::var("ASH_TOOLSET").unwrap_or_else(|_| format!("{}/../ASH-Toolset", project()));
+    let places = [format!("{}/target/ash-data/{}", project(), LIST.lines().next().unwrap()), toolset];
+    let folder = std::path::PathBuf::from(format!("{dir}/data-kept"));
+    if !places.iter().all(|p| std::path::Path::new(&format!("{p}/data/interim")).is_dir()) {
+        return check(false, format!("needs ASH-Toolset's files in {places:?}; tests/ash-golden.sh makes the first"));
+    }
+    let _ = std::fs::remove_dir_all(&folder);
+    let net = std::sync::Arc::new(Net::default());
+    let serve = {
+        let (net, newer) = (net.clone(), newer.clone());
+        move |r: &Request| -> Parts {
+            let (tx, rx) = futures_channel::mpsc::unbounded();
+            let say = |p: Part| drop(tx.unbounded_send(p));
+            let whole = |b: Vec<u8>| {
+                say(Part::Head { status: 200, length: Some(b.len() as u64), tag: None, wait: None });
+                say(Part::Bytes(b));
+            };
+            net.asked.lock().unwrap().push(r.url.clone());
+            if net.off.load(Relaxed) {
+                say(Part::Failed("The Internet connection appears to be offline.".into()));
+                return rx;
+            }
+            if r.url.ends_with("/commits/main") {
+                whole(newer.clone().into_bytes());
+                return rx;
+            }
+            // The newer version has the room AS-006 also under the name of AS-003.
+            if r.url.contains("/git/trees/") {
+                let of = |n: &str| LIST.lines().find(|l| l.ends_with(n)).unwrap().split(' ').collect::<Vec<_>>();
+                let six = of("/AS-006.npy");
+                let nodes: Vec<String> = LIST.lines().skip(1).map(|l| {
+                    let f: Vec<&str> = l.splitn(3, ' ').collect();
+                    let (sum, size) = if l.ends_with("/AS-003.npy") { (six[0], six[1]) } else { (f[0], f[1]) };
+                    format!(r#"{{"path":"{}","sha":"{sum}","size":{size}}}"#, f[2].trim_start_matches("data/interim/"))
+                }).collect();
+                whole(format!(r#"{{"truncated":false,"tree":[{}]}}"#, nodes.join(",")).into_bytes());
+                return rx;
+            }
+            let Some((commit, path)) = r.url.strip_prefix(TOOLSET).and_then(|p| p.split_once('/')) else {
+                say(Part::Failed(format!("not here: {}", r.url)));
+                return rx;
+            };
+            let path = webish::files::unescaped(path);
+            let path = if commit == newer { path.replace("AS-003", "AS-006") } else { path };
+            let Some(mut file) = places.iter().find_map(|p| std::fs::File::open(format!("{p}/{path}")).ok()) else {
+                say(Part::Head { status: 404, length: Some(0), tag: None, wait: None });
+                return rx;
+            };
+            if net.busy.swap(false, Relaxed) {
+                say(Part::Head { status: 429, length: None, tag: None, wait: Some(1) });
+                return rx;
+            }
+            net.files.fetch_add(1, Relaxed);
+            let size = file.metadata().map_or(0, |m| m.len());
+            if r.from > 0 {
+                net.rests.fetch_add(1, Relaxed);
+                let _ = std::io::Seek::seek(&mut file, std::io::SeekFrom::Start(r.from));
+            }
+            say(Part::Head { status: if r.from > 0 { 206 } else { 200 }, length: Some(size - r.from), tag: Some("\"1\"".into()), wait: None });
+            let (net, tx) = (net.clone(), tx.clone());
+            std::thread::spawn(move || {
+                net.most.fetch_max(net.now.fetch_add(1, Relaxed) + 1, Relaxed);
+                let mut piece = vec![0; 65536];
+                while let Ok(n @ 1..) = std::io::Read::read(&mut file, &mut piece) {
+                    std::thread::sleep(std::time::Duration::from_millis(net.slow.load(Relaxed)));
+                    if tx.unbounded_send(Part::Bytes(piece[..n].into())).is_err() {
+                        break;
+                    }
+                }
+                net.now.fetch_sub(1, Relaxed);
+            });
+            rx
+        }
+    };
+    page(view, || {
+        webish::files::keep_in(folder.clone());
+        webish::net::set_loader(serve);
+    });
+    let query = |q: &str| webish::dom::document().call("querySelector", &[q.into()]).unwrap_or_default();
+    let press = |q: &str| {
+        page(view, || query(q).call("click", &[])).ok();
+        view.run();
+        wait(app, 0.4);
+    };
+    let text = |q: &str| page(view, || query(q).get("textContent").text());
+    let shown = |q: &str| page(view, || query(q).call("getBoundingClientRect", &[]).unwrap_or_default().get("height").number()) > 0.0;
+    let until = |seconds: f64, done: &dyn Fn() -> bool| {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs_f64(seconds);
+        while !done() && std::time::Instant::now() < end {
+            wait(app, 0.05);
+        }
+        done()
+    };
+    let word = |key: &str| text(&format!("[data-group=\"{key}\"] .data-state"));
+    let row = |key: &str, act: &str| format!("[data-group=\"{key}\"] [data-act=\"{act}\"]");
+    let both = |name: &str| for dark in [true, false] {
+        theme(view, dark);
+        wait(app, 0.7);
+        shot(view, &format!("{dir}/data-{name}-{}.png", if dark { "dark" } else { "light" }));
+    };
+
+    // The question.
+    check(!shown("#dataAskPanel"), "nothing is asked at the start".into());
+    press("[data-drawer=room]");
+    check(shown("#dataAskPanel") && text("#dataAskRoomsSize") == "199 files · 606.0 MB" && text("#dataAskHeadsSize") == "18 files · 66.4 MB",
+        format!("the Room drawer asks once: rooms {}, heads {}", text("#dataAskRoomsSize"), text("#dataAskHeadsSize")));
+    wait(app, 0.5);
+    both("ask");
+    press("#dataAskShow");
+    wait(app, 0.3);
+    shot(view, &format!("{dir}/data-ask-credits.png"));
+    press("#dataAskNo");
+    check(!shown("#dataAskPanel") && net.files.load(Relaxed) == 0 && !folder.join("datasets").exists(), "“Not now” downloads nothing".into());
+    press("[data-drawer=files]");
+    press("[data-drawer=room]");
+    check(!shown("#dataAskPanel"), "and it is not asked again".into());
+    press("[data-drawer=files]");
+
+    // All rooms: cancelled in the middle, gone on with, and the server asks to wait.
+    press("#settingsBtn");
+    press("#settingsPages [data-value=data]");
+    wait(app, 0.5);
+    check(word("rooms") == "missing" && word("heads") == "missing" && page(view, || webish::dom::document().call("querySelectorAll", &["#dataSofa .data-row".into()]).unwrap_or_default().get("length").number()) > 20.0,
+        "Settings, Data shows rooms, heads and the SOFA datasets as missing".into());
+    both("missing");
+    let asked = net.files.load(Relaxed);
+    press(&row("rooms", "get"));
+    check(shown("#dataAskPanel") && net.files.load(Relaxed) == asked, "without consent, “Download” asks first".into());
+    page(view, || query("#dataAskHeads").set("checked", false));
+    net.slow.store(12, Relaxed);
+    net.busy.store(true, Relaxed);
+    let (before, most, pending) = (usage(), std::cell::Cell::new(0f64), std::time::Instant::now());
+    press("#dataAskYes");
+    until(20.0, &|| {
+        most.set(most.get().max(usage().1));
+        net.files.load(Relaxed) > 45
+    });
+    println!("     at some 20 MB/s: {:.0}% CPU; memory {:.1} MB before, at most {:.1}", 100.0 * (usage().0 - before.0) / pending.elapsed().as_secs_f64(), before.1, most.get());
+    both("loading");
+    press(&row("rooms", "cancel"));
+    until(3.0, &|| !shown(&row("rooms", "cancel")));
+    let (half, parts) = (word("rooms"), std::fs::read_dir(folder.join("datasets/ash")).map_or(0, |d| d.flatten().filter(|e| e.file_name().to_string_lossy().ends_with(".part")).count()));
+    let asked = net.files.load(Relaxed);
+    wait(app, 0.5);
+    check(half.ends_with(" of 199 stored") && parts > 0 && net.files.load(Relaxed) == asked, format!("cancelled: {half}, {parts} files half there"));
+    let there: usize = half.split(' ').next().and_then(|n| n.parse().ok()).unwrap_or(0);
+    net.slow.store(1, Relaxed);
+    let (before, start) = (usage(), std::time::Instant::now());
+    press(&row("rooms", "get"));
+    let most = std::cell::Cell::new(before.1);
+    until(120.0, &|| {
+        most.set(most.get().max(usage().1));
+        !shown(&row("rooms", "cancel"))
+    });
+    let most = most.get();
+    let time = start.elapsed().as_secs_f64();
+    check(word("rooms") == "stored" && net.files.load(Relaxed) - asked == 199 - there && net.rests.load(Relaxed) == parts && net.most.load(Relaxed) <= 4,
+        format!("gone on with: {}, {} requests for the {} files left, {} of them for the rest of a file, at most {} at once", word("rooms"), net.files.load(Relaxed) - asked, 199 - there, net.rests.load(Relaxed), net.most.load(Relaxed)));
+    println!("     {time:.1} s, {:.0}% CPU; memory {:.1} MB before, at most {most:.1} meanwhile", 100.0 * (usage().0 - before.0) / time, before.1);
+    press(&row("heads", "get"));
+    check(shown("#dataAskPanel"), "heads were not agreed to: asked".into());
+    press("#dataAskYes");
+    until(30.0, &|| word("heads") == "stored");
+    check(word("heads") == "stored" && word("tables") == "stored", format!("heads {}, tables {}", word("heads"), word("tables")));
+    press(&row("sofa:SADIE", "credits"));
+    wait(app, 0.3);
+    both("stored");
+    let credits = text("[data-group=\"sofa:SADIE\"] .data-credits");
+    check(credits.contains("Apache License"), format!("licence and credits of SADIE: {} letters", credits.len()));
+
+    // A SOFA dataset that cannot be had, asked for twice: the first question is left with Escape.
+    press(&row("sofa:THK", "get"));
+    page(view, || {
+        let e = webish::dom::event("keydown", true);
+        e.set("key", "Escape");
+        webish::dom::document().call("dispatchEvent", &[e])
+    }).ok();
+    wait(app, 0.3);
+    check(!shown("#dataAskPanel") && shown("#settingsPanel"), "Escape closes the question, not the settings".into());
+    net.off.store(true, Relaxed);
+    press(&row("sofa:THK", "get"));
+    check(shown("#dataAskSofa") && !shown("#dataAskAsh"), format!("a SOFA dataset has its own question: {}", text("#dataAskSofaWhat")));
+    wait(app, 0.4);
+    shot(view, &format!("{dir}/data-ask-sofa.png"));
+    press("#dataAskYes");
+    until(3.0, &|| text("[data-group=\"sofa:THK\"] .data-note").contains("offline"));
+    let said = text("[data-group=\"sofa:THK\"] .data-note");
+    check(said.contains("offline"), format!("the error is shown: {said}"));
+    press(&row("sofa:THK", "cancel"));
+
+    // A room without a network.
+    press("#settingsClose");
+    net.asked.lock().unwrap().clear();
+    let made = || page(view, || webish::dom::window().get("state").get("brirProvenance").get("spaceId").text());
+    let choose = |space: &str| {
+        page(view, || {
+            id("ashSpaceSelect").set("value", space);
+            id("ashSpaceSelect").call("dispatchEvent", &[webish::dom::event("change", true)])
+        }).ok();
+        view.run();
+    };
+    choose("AS-043");
+    until(15.0, &|| made() == "AS-043");
+    let asked = net.asked.lock().unwrap().iter().filter(|u| u.starts_with(TOOLSET)).count();
+    check(made() == "AS-043" && asked == 0, format!("a room is made without the network: {}, {asked} requests, {}", made(), text("#ashListenerStatusPill")));
+
+    // An update, and back.
+    press("#settingsBtn");
+    press("#dataCheck");
+    until(2.0, &|| text("#dataVersionNote").starts_with("Not checked"));
+    check(text("#dataVersionNote").starts_with("Not checked"), text("#dataVersionNote"));
+    net.off.store(false, Relaxed);
+    press("#dataCheck");
+    until(3.0, &|| text("#dataVersionNote").starts_with("Update"));
+    check(text("#dataVersionNote").starts_with("Update: 1 file changed") && word("rooms") == "update" || text("#dataVersionNote").contains("0 files"), format!("{} Rooms: {}", text("#dataVersionNote"), word("rooms")));
+    both("update");
+    let question = answer(view, "OK");
+    press("#dataUpdate");
+    until(5.0, &|| text("#dataVersion").starts_with("bbbbbbb"));
+    check(text("#dataVersion").starts_with("bbbbbbb") && word("rooms") == "stored", format!("after “{}”: {}", question.borrow().clone().unwrap_or_default(), text("#dataVersion")));
+    until(10.0, &|| text("#ashSyncBadge").starts_with("Stored"));
+    check(text("#ashSyncBadge").starts_with("Stored catalog (bbbbbbb): 199 spaces, 1171"), text("#ashSyncBadge"));
+    let _question = answer(view, "OK");
+    press("#dataBack");
+    until(3.0, &|| text("#dataVersion").starts_with("8e36665"));
+    check(text("#dataVersion").starts_with("8e36665") && word("rooms") == "stored", format!("and back: {}", text("#dataVersion")));
+
+    // Removing asks first.
+    let question = answer(view, "Cancel");
+    press(&row("rooms", "remove"));
+    wait(app, 0.5);
+    check(word("rooms") == "stored", format!("asked “{}”, kept", question.borrow().clone().unwrap_or_default()));
+    let _question = answer(view, "OK");
+    press(&row("rooms", "remove"));
+    until(5.0, &|| word("rooms") == "missing");
+    check(word("rooms") == "missing" && word("heads") == "stored", format!("removed: rooms {}, heads {}", word("rooms"), word("heads")));
+    for (name, w, h) in [("narrow", 700.0, 800.0)] {
+        if let Some(window) = view.window() {
+            window.setContentSize(CGSize { width: w, height: h });
+        }
+        wait(app, 0.8);
+        shot(view, &format!("{dir}/data-{name}.png"));
+    }
+    press("#settingsClose");
+    let _ = std::fs::remove_dir_all(&folder);
 }
 
 /// While Spatial plays, its tab opens from the other pages, by the mouse as a hand moves it.
