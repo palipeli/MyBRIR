@@ -1,19 +1,19 @@
 #!/bin/sh
 # Builds the app target/MyBRIR.app, complete: it runs without this folder. macOS gives permissions to apps, and every
 # rebuild of an ad-hoc signed app loses them.
-# `PROFILE=quick` builds in seconds; measure with the default, `release`.
+# `PROFILE=quick` builds in seconds; measure with the default, `release`. `APP=target/try/MyBRIR.app` leaves the other alone.
 set -eu
 cd "$(dirname "$0")/../.."
 PROFILE=${PROFILE:-release}
 VERSION=$(cat VERSION)
 cargo build --locked --profile "$PROFILE" -p mac-app --bin mybrir
-APP=target/MyBRIR.app
+APP=${APP:-target/MyBRIR.app}
 # All anew. A running app keeps its old files open.
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/test_suite"
 cp "target/$PROFILE/mybrir" "$APP/Contents/MacOS/"
 cp -R crates/mac-app/ui "$APP/Contents/Resources/ui"
-cp "test_suite/Michelle's RED tuning.effetune_preset" "$APP/Contents/Resources/test_suite/"
+cp "test_suite/Michelle's RED tuning.effetune_preset" "test_suite/20 - 看花.flac" "$APP/Contents/Resources/test_suite/"
 cp crates/mac-app/icon/MyBRIR.icns LICENSE "$APP/Contents/Resources/"
 python3 tools/licences.py "$APP/Contents/Resources/THIRD-PARTY-LICENSES.txt"
 find "$APP" -name .DS_Store -delete

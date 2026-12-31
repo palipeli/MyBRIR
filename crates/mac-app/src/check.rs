@@ -554,7 +554,7 @@ pub fn run(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated) {
     st("factory preset, at rest");
     let bands = page(view, || webish::dom::window().get("state").get("preset").get("pipeline").get("length").number());
     check(bands == 15.0, format!("the factory preset has {bands} stages"));
-    if std::env::var("MYBRIR_PART").as_deref() == Ok("tracks") {
+    if matches!(std::env::var("MYBRIR_PART").as_deref(), Ok("tracks" | "song")) {
         return tracks(app, view, dir, &part, &check);
     }
     if std::env::var("MYBRIR_PART").as_deref() == Ok("spatial") {
@@ -948,6 +948,20 @@ fn tracks(app: &NSApplication, view: &PageView, dir: &str, part: &dyn Fn(&str, f
     press("uiTabBtn-mushra");
     page(view, || ::page::listen(true));
     wait(app, 0.6);
+    // The app's own track, also where there is no project: `MYBRIR_PART=song`.
+    let own = page(view, || webish::object::length(&webish::dom::window().get("audioEngine").get("tracks")));
+    press("audioPlayPauseBtn");
+    let end = Instant::now() + Duration::from_secs(5);
+    while at() < 0.5 && Instant::now() < end {
+        wait(app, 0.05);
+    }
+    let heard = loud().max(loud());
+    check(own == 1 && at() >= 0.5 && heard > 1e-3 && el("duration").number() > 180.0, format!("the app's own track plays: {own} in the list, {:.0} s long, at {:.1}, peak {heard:.3} {}", el("duration").number(), at(), said()));
+    press("audioPlayPauseBtn");
+    wait(app, 0.3);
+    if std::env::var("MYBRIR_PART").as_deref() == Ok("song") {
+        return page(view, || ::page::listen(false));
+    }
     // A file dropped on the player bar.
     let song = format!("{}/test_suite/20 - 看花.flac", project());
     let (x, y) = place(view, "audioTrackDot", 0.5, 0.5);
