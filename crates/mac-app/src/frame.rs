@@ -1,7 +1,7 @@
 //! What a frame draws, as a list of commands, and where two frames differ: only that is drawn anew.
 
 use anyrender::{recording::RenderCommand, PaintScene, Scene};
-use kurbo::{Affine, Rect, Shape};
+use kurbo::{Affine, BezPath, PathEl, Point, Rect, Shape};
 
 use crate::screen::Screen;
 
@@ -10,6 +10,8 @@ use crate::screen::Screen;
 pub struct Frame {
     scene: Scene,
     bounds: Vec<Rect>,
+    /// Of what can hide something, or lets it through: its form.
+    forms: Vec<Option<Form>>,
     pub lives: Vec<Live>,
     /// Draws what is hidden, too: for checks.
     pub all: bool,
@@ -70,6 +72,99 @@ fn area(c: &RenderCommand) -> Rect {
     }
 }
 
+/// A box, perhaps with round corners, in device pixels: all of it, and a part that surely has no corner in it.
+#[derive(Clone, Copy)]
+struct Form {
+    all: Rect,
+    inner: Rect,
+}
+
+fn form(shape: &BezPath, at: Affine) -> Option<Form> {
+    let [_, b, c, ..] = at.as_coeffs();
+    if b != 0.0 || c != 0.0 || shape.elements().len() > 11 {
+        return None;
+    }
+    let (bounds, area) = (shape.bounding_box(), shape.area().abs());
+    // Convex by its form: at most four straight sides and four corners, and nearly all of its box.
+    if area < 0.9 * bounds.area() {
+        return None;
+    }
+    // What is missing at the corners, as if it were missing at one: no corner is rounder than that.
+    let round = ((bounds.area() - area).max(0.0) / (1.0 - std::f64::consts::FRAC_PI_4)).sqrt();
+    let inner = bounds.inset(-0.3 * round);
+    Some(Form { all: at.transform_rect_bbox(bounds), inner: at.transform_rect_bbox(inner) })
+}
+
+/// Where one shape differs from another with the same kinds of parts, if one becomes the other: what its sides pass over. A
+/// place that none of them passes stays inside or outside. `None`: they have nothing in common.
+fn swept(a: (&BezPath, Affine), b: (&BezPath, Affine), reach: f64) -> Option<Vec<Rect>> {
+    let (p, q) = (a.0.elements(), b.0.elements());
+    if p.len() != q.len() || p.len() > 64 {
+        return None;
+    }
+    let mut out = Vec::new();
+    let (mut start, mut last) = ([Point::ZERO; 2], [Point::ZERO; 2]);
+    for (x, y) in p.iter().zip(q) {
+        let (n, [x, y]) = match (*x, *y) {
+            (PathEl::MoveTo(x), PathEl::MoveTo(y)) => {
+                start = [a.1 * x, b.1 * y];
+                last = start;
+                continue;
+            }
+            (PathEl::LineTo(x), PathEl::LineTo(y)) => (1, [[x; 3], [y; 3]]),
+            (PathEl::QuadTo(x, x1), PathEl::QuadTo(y, y1)) => (2, [[x1, x, x], [y1, y, y]]),
+            (PathEl::CurveTo(x, x1, x2), PathEl::CurveTo(y, y1, y2)) => (3, [[x2, x, x1], [y2, y, y1]]),
+            (PathEl::ClosePath, PathEl::ClosePath) => (0, [[Point::ZERO; 3]; 2]),
+            _ => return None,
+        };
+        // Its points, the last one first.
+        let (x, y) = if n == 0 { ([start[0]; 3], [start[1]; 3]) } else { (x.map(|p| a.1 * p), y.map(|p| b.1 * p)) };
+        let (up, level) = ([last[0], last[1], x[0], y[0]].iter().all(|p| p.x == last[0].x), [last[0], last[1], x[0], y[0]].iter().all(|p| p.y == last[0].y));
+        if n < 2 && (up || level) {
+            // A side that got longer or shorter passes only what is between its old end and the new one.
+            for (p, q) in [(last[0], last[1]), (x[0], y[0])] {
+                if p != q {
+                    out.push(Rect::from_points(p, q).inflate(reach + 1.5, reach + 1.5));
+                }
+            }
+        } else if last[0] != last[1] || x != y {
+            let first = Rect::from_points(last[0], last[1]);
+            let r = x.iter().chain(&y).fold(first, |r, p| r.union_pt(*p));
+            out.push(r.inflate(reach + 1.5, reach + 1.5));
+        }
+        last = [x[0], y[0]];
+    }
+    Some(out)
+}
+
+/// Where a command looks different from another of its kind, if less than all of both.
+fn between(a: &RenderCommand, b: &RenderCommand) -> Option<Vec<Rect>> {
+    use RenderCommand as C;
+    match (a, b) {
+        (C::Fill(a), C::Fill(b)) if a.brush == b.brush && a.fill == b.fill && a.anti_aliasing == b.anti_aliasing => {
+            // A brush with places of its own has to lie as it did.
+            let still = matches!(a.brush, anyrender::Paint::Solid(_)) || (a.transform, a.brush_transform) == (b.transform, b.brush_transform);
+            still.then(|| swept((&a.shape, a.transform), (&b.shape, b.transform), 0.0)).flatten()
+        }
+        (C::Stroke(a), C::Stroke(b)) if a.brush == b.brush && a.style == b.style && a.style.dash_pattern.is_empty() && matches!(a.brush, anyrender::Paint::Solid(_)) => {
+            let scale = |t: Affine| t.determinant().abs().sqrt();
+            let same = (scale(a.transform) - scale(b.transform)).abs() < 1e-9;
+            let reach = a.style.width * a.style.miter_limit.max(1.0) / 2.0 * scale(a.transform);
+            same.then(|| swept((&a.shape, a.transform), (&b.shape, b.transform), reach)).flatten()
+        }
+        (C::PushClipLayer(a), C::PushClipLayer(b)) if a.fill == b.fill => swept((&a.clip, a.transform), (&b.clip, b.transform), 0.0),
+        (C::PushLayer(a), C::PushLayer(b)) if (a.fill, a.blend, a.alpha) == (b.fill, b.blend, b.alpha) && [&a.filter, &a.backdrop_filter, &b.filter, &b.backdrop_filter].iter().all(|f| f.is_none()) => {
+            swept((&a.clip, a.transform), (&b.clip, b.transform), 0.0)
+        }
+        (C::BoxShadow(a), C::BoxShadow(b)) if (a.offset, a.spread, a.std_dev, a.color, a.kind, a.box_shape.radii) == (b.offset, b.spread, b.std_dev, b.color, b.kind, b.box_shape.radii) => {
+            let scale = |t: Affine| t.determinant().abs().sqrt();
+            let reach = (3.0 * a.std_dev + a.spread.abs() + a.offset.hypot()) * scale(a.transform).max(scale(b.transform));
+            swept((&a.box_shape.to_path(0.1), a.transform), (&b.box_shape.to_path(0.1), b.transform), reach)
+        }
+        _ => None,
+    }
+}
+
 impl Frame {
     pub fn record(draw: impl FnOnce(&mut Scene)) -> Frame {
         let mut scene = Scene::new();
@@ -93,7 +188,13 @@ impl Frame {
                 }
             })
             .collect();
-        let mut frame = Frame { scene, bounds, lives: Vec::new(), all: false };
+        let forms = scene.commands.iter().map(|c| match c {
+            RenderCommand::PushClipLayer(c) => form(&c.clip, c.transform),
+            RenderCommand::PushLayer(c) if c.alpha >= 0.998 && c.blend == Default::default() && c.filter.is_none() && c.backdrop_filter.is_none() => form(&c.clip, c.transform),
+            RenderCommand::Fill(c) if opaque(&c.brush) => form(&c.shape, c.transform),
+            _ => None,
+        }).collect();
+        let mut frame = Frame { scene, bounds, forms, lives: Vec::new(), all: false };
         frame.lives = frame.scene.commands.iter().zip(&frame.bounds).enumerate().filter_map(|(at, (c, seen))| {
             let RenderCommand::Fill(c) = c else { return None };
             let anyrender::Paint::Solid(colour) = &c.brush else { return None };
@@ -144,30 +245,49 @@ impl Frame {
             }
             dirty.push(r);
         };
+        // One command in the place of another: all of both, or only what lies between them.
+        let mut pair = |i: usize, j: usize| match between(&a[i], &b[j]) {
+            Some(list) => {
+                let seen = old.bounds[i].union(self.bounds[j]);
+                list.iter().for_each(|r| mark(r.intersect(seen)));
+            }
+            None => {
+                mark(old.bounds[i]);
+                mark(self.bounds[j]);
+            }
+        };
         // Alike at the beginning and at the end; what lies between is compared one by one.
         let start = a.iter().zip(b).take_while(|(x, y)| x == y).count();
         let rest = a.len().min(b.len()) - start;
         let end = a.iter().rev().zip(b.iter().rev()).take(rest).take_while(|(x, y)| x == y).count();
         let (a_end, b_end) = (a.len() - end, b.len() - end);
         let (mut i, mut j) = (start, start);
-        let together = a_end == b_end;
-        while i < a_end || j < b_end {
-            if i < a_end && j < b_end && a[i] == b[j] {
+        let mut plain: Vec<&Rect> = Vec::new();
+        let kind = |c: &RenderCommand| std::mem::discriminant(c);
+        while i < a_end && j < b_end {
+            if a[i] == b[j] {
                 (i, j) = (i + 1, j + 1);
                 continue;
             }
-            let (p, q) = if together {
-                (i + 1, j + 1)
-            } else {
-                // Something came or went: where both go on alike, if that is near.
-                const LOOK: usize = 48;
-                let same = |p: usize, q: usize| p + 1 < a_end && q + 1 < b_end && a[p] == b[q] && a[p + 1] == b[q + 1];
-                (1..LOOK).find_map(|d| (0..=d).map(|x| (i + x, j + d - x)).find(|&(p, q)| same(p, q))).unwrap_or((a_end, b_end))
-            };
-            old.bounds[i..p.min(a_end)].iter().for_each(|r| mark(*r));
-            self.bounds[j..q.min(b_end)].iter().for_each(|r| mark(*r));
-            (i, j) = (p, q);
+            if a_end == b_end {
+                pair(i, j);
+                (i, j) = (i + 1, j + 1);
+                continue;
+            }
+            // Something came or went: where both go on alike, if that is near; else where they go on with the same kinds.
+            const LOOK: usize = 48;
+            let near = |same: &dyn Fn(usize, usize) -> bool| (0..LOOK).find_map(|d| (0..=d).map(|x| (i + x, j + d - x)).find(|&(p, q)| same(p, q)));
+            let same = |p: usize, q: usize| p + 1 < a_end && q + 1 < b_end && a[p] == b[q] && a[p + 1] == b[q + 1];
+            let like = |p: usize, q: usize| p + 4 < a_end && q + 4 < b_end && (0..5).all(|k| kind(&a[p + k]) == kind(&b[q + k]));
+            let Some((p, q)) = near(&like).or_else(|| near(&same)) else { break };
+            plain.extend(old.bounds[i..p].iter().chain(&self.bounds[j..q]));
+            if a[p] != b[q] {
+                pair(p, q);
+            }
+            (i, j) = (p + 1, q + 1);
         }
+        plain.extend(old.bounds[i..a_end].iter().chain(&self.bounds[j..b_end]));
+        plain.into_iter().for_each(|r| mark(*r));
         dirty
     }
 
@@ -230,8 +350,8 @@ impl Frame {
         let (mut open, mut barred, mut from) = (Vec::new(), 0usize, 0);
         for (i, (c, r)) in self.scene.commands.iter().zip(&self.bounds).enumerate().take(until) {
             let free = match c {
-                RenderCommand::PushClipLayer(c) => holds(&c.clip, c.transform, area),
-                RenderCommand::PushLayer(c) => c.alpha >= 0.998 && c.blend == Default::default() && c.filter.is_none() && c.backdrop_filter.is_none() && holds(&c.clip, c.transform, area),
+                RenderCommand::PushClipLayer(c) => self.holds(i, &c.clip, c.transform, area),
+                RenderCommand::PushLayer(c) => self.holds(i, &c.clip, c.transform, area),
                 RenderCommand::PushMaskLayer(_) => false,
                 RenderCommand::PopLayer => {
                     barred -= (open.pop() == Some(false)) as usize;
@@ -239,7 +359,7 @@ impl Frame {
                 }
                 RenderCommand::Fill(c) => {
                     let covers = r.contains_rect(area) && barred == 0;
-                    if covers && opaque(&c.brush) && holds(&c.shape, c.transform, area) {
+                    if covers && self.holds(i, &c.shape, c.transform, area) {
                         from = i;
                     }
                     continue;
@@ -250,6 +370,11 @@ impl Frame {
             barred += !free as usize;
         }
         from
+    }
+
+    /// Whether command `i` is a box, perhaps with round corners, that has `area` inside.
+    fn holds(&self, i: usize, shape: &BezPath, at: Affine, area: Rect) -> bool {
+        self.forms[i].is_some_and(|f| f.inner.contains_rect(area) || f.all.contains_rect(area) && holds(shape, at, area))
     }
 
     /// The same; notes the milliseconds, area and beginning of each command.
@@ -354,6 +479,48 @@ mod tests {
         });
         let far = whole.iter().zip(&parted).map(|(a, b)| a.abs_diff(*b)).max();
         assert!(far <= Some(1), "{far:?}");
+    }
+
+    /// Boxes, clips, borders and shadows that change their size: outside of what is said to have changed, nothing has.
+    #[test]
+    fn what_did_not_change_is_not_dirty() {
+        use peniko::BlendMode;
+        let frame = |w: f64, h: f64, more: bool| Frame::record(|s| {
+            let (id, aa, one) = (Affine::IDENTITY, AntiAliasing::Enabled, Fill::NonZero);
+            let round = |x: f64, y: f64, w: f64, h: f64, r: f64| kurbo::RoundedRect::new(x, y, x + w, y + h, r);
+            s.fill(one, id, Color::from_rgb8(10, 20, 40), None, &Rect::new(0.0, 0.0, w, h), aa);
+            s.push_clip_layer(one, id, &round(20.0, 20.0, w - 40.0, h - 40.0, 16.0));
+            s.fill(one, Affine::translate((20.0, 20.0)), Color::from_rgb8(200, 90, 30), None, &round(0.0, 0.0, w - 40.0, h - 40.0, 16.0), aa);
+            s.draw_box_shadow(id, &round(60.0, 60.0, w - 160.0, 60.0, 8.0).into(), (0.0, 4.0).into(), 1.0, 5.0, Color::BLACK, anyrender::BoxShadowKind::Outset);
+            s.push_layer(one, BlendMode::default(), 0.5, id, &Rect::new(60.0, 60.0, w - 100.0, 120.0), None, None);
+            s.fill(one, id, Color::WHITE, None, &Rect::new(50.0, 70.0, w, 100.0), aa);
+            s.pop_layer();
+            if more {
+                s.fill(one, id, Color::from_rgb8(0, 200, 0), None, &Rect::new(70.0, 150.0, 90.0, 160.0), aa);
+            }
+            s.stroke(&kurbo::Stroke::new(3.0), id, Color::from_rgb8(90, 90, 250), None, &round(40.0, 40.0, w - 80.0, h - 80.0, 10.0), aa);
+            let mut ring = round(30.0, 30.0, w - 60.0, h - 60.0, 12.0).to_path(0.1);
+            ring.extend(round(32.0, 32.0, w - 64.0, h - 64.0, 10.0).to_path(0.1));
+            s.fill(Fill::EvenOdd, id, Color::WHITE, None, &ring, aa);
+            s.pop_layer();
+        });
+        let res = crate::screen::Resources::default();
+        for (a, b, least) in [((400.0, 300.0, false), (392.5, 300.0, false), 0.45), ((400.0, 300.0, false), (400.0, 280.0, true), 0.0), ((380.0, 290.0, true), (400.0, 300.0, false), 0.0)] {
+            let (a, b) = (frame(a.0, a.1, a.2), frame(b.0, b.1, b.2));
+            let all = Rect::new(0.0, 0.0, 400.0, 300.0);
+            let dirty = b.changed_from(&a);
+            let picture = |f: &Frame| crate::screen::picture(400, 300, &res, |s| f.draw(s, all));
+            let (was, is) = (picture(&a), picture(&b));
+            let mut clean = 0;
+            for i in 0..400 * 300 {
+                let p = Rect::new((i % 400) as f64, (i / 400) as f64, (i % 400 + 1) as f64, (i / 400 + 1) as f64);
+                if !dirty.iter().any(|d| d.overlaps(p)) {
+                    clean += 1;
+                    assert_eq!(was[4 * i..4 * i + 4], is[4 * i..4 * i + 4], "at {p:?}, {dirty:?}");
+                }
+            }
+            assert!(clean as f64 >= least * 120_000.0, "only {clean} pixels stay, {dirty:?}");
+        }
     }
 
     #[test]

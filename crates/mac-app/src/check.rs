@@ -20,10 +20,13 @@ pub fn wait(app: &NSApplication, seconds: f64) {
     while Instant::now() < end {
         // Sleeps until something happens, as the app does by itself.
         // SAFETY: a constant of the framework.
+        // What is made for an event goes after it, as in the app's own loop.
+        objc2::rc::autoreleasepool(|_| {
         let event = app.nextEventMatchingMask_untilDate_inMode_dequeue(NSEventMask::Any, Some(&NSDate::dateWithTimeIntervalSinceNow((end - Instant::now()).as_secs_f64().min(0.25))), unsafe { NSDefaultRunLoopMode }, true);
         if let Some(e) = event {
             app.sendEvent(&e);
         }
+        });
     }
 }
 
@@ -96,6 +99,44 @@ fn pixels(view: &PageView) -> Option<(usize, usize, Vec<u8>)> {
     Some((w, h, out))
 }
 
+/// The window has to look as if it were drawn at once. `holes`: also where live canvases are.
+fn as_new(app: &NSApplication, view: &PageView, dir: &str, what: &str, holes: bool, check: &dyn Fn(bool, String)) {
+    // Until the last frame is there and scroll bars, hints and transitions are at rest.
+    wait(app, 0.7);
+    // macOS may show the window smaller for a moment (all windows at once): then again.
+    let whole = || (0..20).find_map(|_| {
+        let s = view.state().size.get();
+        let p = pixels(view).filter(|p| p.0 == (s.width * s.scale).round() as usize);
+        if p.is_none() {
+            wait(app, 0.5);
+        }
+        p
+    });
+    let Some((w, h, a)) = whole() else { return check(false, "no picture of the window".into()) };
+    let lives: Vec<kurbo::Rect> = view.state().frame.borrow().lives.iter().map(|l| l.hole).collect();
+    view.state().frame.take();
+    view.soon();
+    wait(app, 0.4);
+    let Some((_, _, b)) = whole() else { return check(false, "no picture of the window".into()) };
+    let (mut off, mut around) = (0usize, None::<kurbo::Rect>);
+    for i in 0..a.len().min(b.len()) / 4 {
+        if (0..3).any(|k| a[4 * i + k].abs_diff(b[4 * i + k]) > 12) {
+            let p = kurbo::Rect::new((i % w) as f64, (i / w) as f64, (i % w + 1) as f64, (i / w + 1) as f64);
+            if holes || !lives.iter().any(|l| l.overlaps(p)) {
+                off += 1;
+                around = Some(around.map_or(p, |r| r.union(p)));
+            }
+        }
+    }
+    check(off == 0, format!("{what}: {off} of {} pixels differ from a whole new drawing {around:?}", w * h));
+    if off > 0 {
+        let count = what.replace(|c: char| !c.is_alphanumeric(), "-");
+        for (name, p) in [("was", &a), ("is", &b)] {
+            let _ = std::fs::write(format!("{dir}/wrong-{count}-{name}-{w}x{h}.rgba"), p);
+        }
+    }
+}
+
 /// Everything is moved as fast as a hand does it; then the window has to look as if it were drawn at once.
 fn drawn(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated, check: &dyn Fn(bool, String)) {
     use NSEventType as E;
@@ -104,43 +145,7 @@ fn drawn(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated, che
         view.run();
         wait(app, 0.4);
     };
-    let mut count = 0;
-    let mut same = |what: &str, holes: bool| {
-        // Until the last frame is there and scroll bars, hints and transitions are at rest.
-        wait(app, 0.7);
-        // macOS may show the window smaller for a moment (all windows at once): then again.
-        let whole = || (0..20).find_map(|_| {
-            let s = view.state().size.get();
-            let p = pixels(view).filter(|p| p.0 == (s.width * s.scale).round() as usize);
-            if p.is_none() {
-                wait(app, 0.5);
-            }
-            p
-        });
-        let Some((w, h, a)) = whole() else { return check(false, "no picture of the window".into()) };
-        let lives: Vec<kurbo::Rect> = view.state().frame.borrow().lives.iter().map(|l| l.hole).collect();
-        view.state().frame.take();
-        view.soon();
-        wait(app, 0.4);
-        let Some((_, _, b)) = whole() else { return check(false, "no picture of the window".into()) };
-        let (mut off, mut around) = (0usize, None::<kurbo::Rect>);
-        for i in 0..a.len().min(b.len()) / 4 {
-            if (0..3).any(|k| a[4 * i + k].abs_diff(b[4 * i + k]) > 12) {
-                let p = kurbo::Rect::new((i % w) as f64, (i / w) as f64, (i % w + 1) as f64, (i / w + 1) as f64);
-                if holes || !lives.iter().any(|l| l.overlaps(p)) {
-                    off += 1;
-                    around = Some(around.map_or(p, |r| r.union(p)));
-                }
-            }
-        }
-        check(off == 0, format!("{what}: {off} of {} pixels differ from a whole new drawing {around:?}", w * h));
-        if off > 0 {
-            count += 1;
-            for (name, p) in [("was", &a), ("is", &b)] {
-                let _ = std::fs::write(format!("{dir}/wrong-{count}-{name}-{w}x{h}.rgba"), p);
-            }
-        }
-    };
+    let same = |what: &str, holes: bool| as_new(app, view, dir, what, holes, check);
     let clashes = |what: &str| {
         let twice = crate::metal::CLASHES.take();
         check(twice == 0, format!("{what}: {twice} pictures filled again before they were shown"));
@@ -218,6 +223,46 @@ fn drawn(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated, che
     press("liveInputToggleBtn");
     other.lively.store(false, Relaxed);
     other.plays.store(false, Relaxed);
+}
+
+/// The window is made smaller and larger as by hand, step by step. Each step has to fit into a frame of the display.
+fn resize(app: &NSApplication, view: &PageView, dir: &str, check: &dyn Fn(bool, String)) {
+    let Some(window) = view.window() else { return };
+    page(view, || id("libFactoryBtn").call("click", &[])).ok();
+    view.run();
+    wait(app, 3.5);
+    let (w, h) = (view.bounds().size.width, view.bounds().size.height);
+    // SAFETY: only counted.
+    let layers = || view.layer().and_then(|l| unsafe { l.sublayers() }).map_or(0, |s| s.len());
+    let (spent, tiles) = (usage().0, layers());
+    for (name, across, down) in [("width", 1.0, 0.0), ("height", 0.0, 1.0), ("both", 1.0, 1.0)] {
+        let (mut times, mut work) = (Vec::new(), Vec::new());
+        let spent_ms = |v: &PageView| { let (n, t) = v.state().spent.take(); 1e3 * t / n.max(1) as f64 };
+        spent_ms(view);
+        for i in 0..120 {
+            let t = (1.0 - (i as f64 / 120.0 * std::f64::consts::TAU).cos()) / 2.0;
+            let begun = Instant::now();
+            objc2::rc::autoreleasepool(|_| window.setContentSize(CGSize { width: (w - across * 420.0 * t).round(), height: (h - down * 260.0 * t).round() }));
+            times.push(begun.elapsed().as_secs_f64() * 1e3);
+            work.push(spent_ms(view));
+            if i == 60 && name == "both" {
+                shot(view, &format!("{dir}/resized.png"));
+            }
+            // The next one comes with the display's next frame.
+            wait(app, (1.0 / 60.0 - begun.elapsed().as_secs_f64()).max(0.001));
+        }
+        let behind = crate::metal::LATE.take();
+        times.sort_by(f64::total_cmp);
+        work.sort_by(f64::total_cmp);
+        let (middle, late, most) = (times[60], times[113], times[119]);
+        // Where the page changes its arrangement a frame may be left out; nothing takes two.
+        check(middle < 14.0 && times[107] < 16.7 && times[118] < 33.0, format!("{name}: {middle:.1} ms a step, 90% below {:.1}, 95% below {late:.1}, at most {most:.1}; {behind} of 120 one frame behind; ours of it {:.1} and {:.1}", times[107], work[60], work[113]));
+    }
+    println!("CPU for 360 steps: {:.2} s, {:.1} MB right after", usage().0 - spent, usage().1);
+    wait(app, 5.0);
+    println!("at rest again: {:.1} MB", usage().1);
+    as_new(app, view, dir, "resized", true, check);
+    check(layers() == tiles, "as many layers as before".into());
 }
 
 /// CPU seconds of the window server so far: what is shown in layers costs it, not us.
@@ -338,12 +383,15 @@ pub fn run(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated) {
         wait(app, 0.4);
     };
     wait(app, 1.0);
+    if std::env::var_os("STAGES").is_some() { wait(app, 2.0); eprintln!("stage {:>6.1} MB  shown, at rest", usage().1); }
     let width = page(view, || webish::dom::window().get("innerWidth").number());
     let real_width = view.bounds().size.width;
     check((width * ZOOM - real_width).abs() < 1.0, format!("shown at {:.0}%: a window of {real_width} holds a page of {width}", 100.0 * real_width / width));
     page(view, || id("libFactoryBtn").call("click", &[])).ok();
     view.run();
     wait(app, 1.0);
+    let st = |t: &str| if std::env::var_os("STAGES").is_some() { wait(app, 2.0); eprintln!("stage {:>6.1} MB  {t}", usage().1); };
+    st("factory preset, at rest");
     let bands = page(view, || webish::dom::window().get("state").get("preset").get("pipeline").get("length").number());
     check(bands == 15.0, format!("the factory preset has {bands} stages"));
     if std::env::var("MYBRIR_PART").as_deref() == Ok("tracks") {
@@ -354,6 +402,22 @@ pub fn run(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated) {
     }
     if std::env::var("MYBRIR_PART").as_deref() == Ok("drawn") {
         return drawn(app, view, dir, other, &check);
+    }
+    // The target's own case and nothing before it: live sound, graph and meters shown.
+    if std::env::var("MYBRIR_PART").as_deref() == Ok("live") {
+        other.plays.store(true, Relaxed);
+        other.lively.store(true, Relaxed);
+        page(view, || id("liveInputToggleBtn").call("click", &[])).ok();
+        view.run();
+        wait(app, 7.0);
+        if let Some(s) = std::env::var("MYBRIR_HOLD_LIVE").ok().and_then(|s| s.parse().ok()) {
+            println!("holding");
+            wait(app, s);
+        }
+        return part("live, graph and meters open", 15.0);
+    }
+    if std::env::var("MYBRIR_PART").as_deref() == Ok("resize") {
+        return resize(app, view, dir, &check);
     }
     if std::env::var("MYBRIR_PART").as_deref() == Ok("window") {
         return top_row(app, view, dir, &check);
@@ -559,6 +623,11 @@ fn sound(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated, par
     shot(view, &format!("{dir}/live-sine.png"));
     other.lively.store(true, Relaxed);
     wait(app, 0.5);
+    // For `footprint`, `vmmap` and `sample` from outside.
+    if let Some(s) = std::env::var("MYBRIR_HOLD_LIVE").ok().and_then(|s| s.parse().ok()) {
+        println!("holding");
+        wait(app, s);
+    }
     part("live and heard, graph and meters open", 10.0);
     shot(view, &format!("{dir}/live.png"));
     other.lively.store(false, Relaxed);

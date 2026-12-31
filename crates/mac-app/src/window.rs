@@ -72,6 +72,8 @@ pub struct State {
     lives: RefCell<Lives>,
     painter: RefCell<Painter>,
     pub size: Cell<Size>,
+    /// When it got that.
+    sized: Cell<Instant>,
     buttons: Cell<MouseEventButtons>,
     begun: Instant,
     /// The theme whose picture is shown.
@@ -581,6 +583,7 @@ impl PageView {
         if f.width < 1.0 || s.size.replace(size) == size {
             return;
         }
+        s.sized.set(Instant::now());
         {
             let mut doc = s.doc.borrow_mut();
             doc.set_viewport(size.viewport());
@@ -592,6 +595,8 @@ impl PageView {
             s.backdrop(dark);
         }
         self.refresh();
+        RESTS.set(objc2::rc::Weak::from(self));
+        settle_later();
     }
 
     /// `refresh` with the display's next frame, once for all that happens before.
@@ -635,7 +640,10 @@ impl PageView {
             s.lives.borrow_mut().canvases(&layer, size.scale / ZOOM, &next, &res, &mut painter);
             let empty = s.tiles.borrow_mut().show(&layer, (w, h), size.scale / ZOOM, &next, &dirty, &mut painter);
             s.lives.borrow_mut().on_top(&layer, size.scale / ZOOM, &next, &dirty, &mut painter);
-            painter.flush(&next, &res, empty);
+            // What changes with the window's edge is shown together with it, if there is time for that in this frame.
+            let changes = s.sized.get().elapsed().as_millis() < 100 && s.frame.borrow().len() > 0;
+            let most = std::time::Duration::from_micros(if changes { 14_500 } else { 1_000_000 });
+            painter.flush(&next, &res, empty.then(|| begun + most));
         }
         *s.frame.borrow_mut() = next;
         // The display calls only while something moves.
@@ -644,7 +652,10 @@ impl PageView {
         } else if let Some(l) = s.link.borrow_mut().take() {
             l.invalidate();
             s.tiles.borrow_mut().rest();
+            RESTS.set(objc2::rc::Weak::from(self));
             give_back_soon();
+            rest_later();
+            settle_later();
         }
         if std::env::var_os("MYBRIR_TIMES").is_some() {
             let area: f64 = dirty.iter().map(|r| r.area()).sum();
@@ -674,6 +685,40 @@ impl State {
         layer.setContentsGravity(unsafe { objc2_quartz_core::kCAGravityResizeAspectFill });
         layer.setMasksToBounds(true);
     }
+}
+
+thread_local!(static RESTS: RefCell<objc2::rc::Weak<PageView>> = RefCell::default());
+
+/// Half a second after the window's last new size.
+fn settle_later() {
+    let Ok(at) = dispatch2::DispatchTime::try_from(std::time::Duration::from_millis(500)) else { return };
+    let _ = dispatch2::DispatchQueue::main().after(at, || {
+        let Some(v) = RESTS.with_borrow(objc2::rc::Weak::load) else { return };
+        let s = v.ivars();
+        // Held still for a moment is not let go.
+        if s.sized.get().elapsed().as_millis() < 450 || v.inLiveResize() {
+            if v.inLiveResize() {
+                settle_later();
+            }
+            return;
+        }
+        if s.tiles.borrow_mut().settle() {
+            v.soon();
+        }
+    });
+}
+
+/// Some seconds after the last frame the GPU's part of the drawing goes. What is live does not need it.
+fn rest_later() {
+    let Ok(at) = dispatch2::DispatchTime::try_from(std::time::Duration::from_millis(3200)) else { return };
+    let _ = dispatch2::DispatchQueue::main().after(at, || {
+        if let Some(v) = RESTS.with_borrow(objc2::rc::Weak::load) {
+            if let Ok(mut p) = v.ivars().painter.try_borrow_mut() {
+                p.rest();
+            }
+            give_back_soon();
+        }
+    });
 }
 
 /// A second after the last frame the memory that was freed goes back to macOS: the allocator would keep
@@ -744,7 +789,7 @@ pub fn open(mtm: MainThreadMarker, doc: BaseDocument, logic: Box<dyn Logic>, tit
     let state = State {
         behind: behind.clone(), pictures, shown: Cell::new(None),
         doc: RefCell::new(doc), logic: RefCell::new(logic), frame: RefCell::default(), res: RefCell::default(), tiles: RefCell::default(), lives: RefCell::default(), painter: RefCell::default(),
-        size: Cell::new(Size { width: 0.0, height: 0.0, scale: 2.0, dark: true }), buttons: Cell::new(MouseEventButtons::None), begun: Instant::now(), link: RefCell::default(), spent: Cell::default(), hint: RefCell::default(),
+        sized: Cell::new(Instant::now()), size: Cell::new(Size { width: 0.0, height: 0.0, scale: 2.0, dark: true }), buttons: Cell::new(MouseEventButtons::None), begun: Instant::now(), link: RefCell::default(), spent: Cell::default(), hint: RefCell::default(),
     };
     let view = PageView::alloc(mtm).set_ivars(Rc::new(state));
     // SAFETY: the superclass's initializer.

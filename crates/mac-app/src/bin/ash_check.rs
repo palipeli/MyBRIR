@@ -72,7 +72,7 @@ fn check(data: &str, key: &str, exp: &Value, sofa: Option<(&str, &str)>) -> bool
     let ui = concat!(env!("CARGO_MANIFEST_DIR"), "/ui");
     let read = |n: &str| std::fs::read_to_string(format!("{ui}/{n}")).unwrap();
     let html = read("index.html").replacen("</head>", &format!("<style>{}{}</style></head>", read("style.css"), read("app.css")), 1);
-    let mut doc = load(&html, ui.into(), &[], Size { width: 1440.0, height: 900.0, scale: 1.0, dark: true });
+    let mut doc = load(&html, ui.into(), Vec::new(), Size { width: 1440.0, height: 900.0, scale: 1.0, dark: true });
     let root = doc.root_element().id;
     doc.mutate().set_attribute(root, name("data-theme"), "dark");
     let folder = data.to_string();

@@ -476,7 +476,7 @@ clipping of the graph's legend, sizes in narrow windows.
   give promises. Before, AppKit told the window about its lost focus while the page was in use, and the app ended ("System").
   Checks that answer questions by themselves hid it: `check::answer` presses the buttons of the real dialog.
 - **A surface is not free because `is_in_use` says so**: it says that only once the window server has begun to show it. Tiles were
-  filled again while they waited for the GPU (some hundred times in a few seconds of dragging or scrolling). `metal::Pool` gives them out 40 ms after
+  filled again while they waited for the GPU (some hundred times in a few seconds of dragging or scrolling). `metal::Pool` gives them out 25 ms after
   another took their place on the screen, and `metal::BATCHES` shows everything in the order it was begun, also what was drawn
   without the GPU. Live canvases that only move go with the picture around them.
 - **`getBoundingClientRect` of something scrolled** was off by its own scrolling (`blitz-dom` takes it off); corrected in
@@ -486,10 +486,30 @@ clipping of the graph's legend, sizes in narrow windows.
   `MYBRIR_TRACK=FILE MYBRIR_PART=spatial` plays a real track on the simulated output. Done with one of the owner's E-AC-3 JOC tracks:
   15 objects, six places, no dropout.
 
+### Resizing, 2026-12-31
+
+- **Owner**: smooth at the full frame rate, scaled properly, without many resources. The page is laid out anew at every step.
+- Tiles stay while the size changes; those at the edge are whole ones until half a second after the last step (`Tiles::settle`).
+  `Frame::changed_from` marks only what the sides of a box, clip, border or shadow pass over (`swept`), tested by pixels.
+- The GPU begins with the first half of the tiles while the second is prepared. A frame waits for its picture only if that will be
+  there in time (`TAKES`): on the M1 at 1440 x 900 it mostly is not, so the content is one frame behind the window's edge.
+- `MYBRIR_PART=resize`, `release`: 10-12 ms a step, 90% below 15.4; at the page's breakpoints one frame is left out (up to 26 ms).
+
 ### Next target for CPU and memory (owner, 2026-12-31)
 
-**Below 2% CPU and 50 MB**, taken as: window open, live sound, graph and meters shown. **Only after the porting is complete**
-(owner, same day). Last measured there, `release`, simulated sound: 3.9% (another app was busy) and 67 MB.
+**Below 2% CPU and 40 MB, in total** (first 50 MB): all of our processes together, the guard as well. Taken as: window open, live
+sound, graph and meters shown. The window server is reported beside it.
+
+| `MYBRIR_PART=live`, `release`, simulated sound, factory preset without a room, 1440 x 900 at 2x | CPU | Memory |
+|---|---|---|
+| Main process | 2.4% | 57-58 MB, of it 21 the window's picture, 29 the heap, no GPU |
+| Guard (only with real sound) | not measured again | 1.4 MB, from phase 2 |
+
+- **The window's picture alone is 20.7 MB** at this size (four bytes a pixel); hardly any of it is one colour.
+- What the GPU needs goes 3 s after the last frame (15 MB) and is back in 1 ms (`Painter::rest`). Anything live that draws more than
+  40,000 pixels keeps it awake: the meters' numbers did, now their picture is as small as they are.
+- Page text and fonts are dropped after loading. Tests need an autorelease pool per event, as in `check::wait`.
+- Of the heap no part is large: background 2.7 MB, page elements 1.7, fonts 1.3, the shadows' patches 0.9.
 
 ### Next steps, written 2026-12-31 for a new session
 

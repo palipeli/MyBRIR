@@ -5,7 +5,7 @@
 //! All beyond the tiles themselves lives in the GPU's tile memory: layers, coverage and clips cost none
 //! of ours. Needs Apple silicon, as the app does.
 
-use std::{cell::{Cell, RefCell}, collections::{HashMap, VecDeque}, ffi::c_void, ptr::NonNull, rc::Rc, sync::{Arc, Mutex}, time::Instant};
+use std::{cell::{Cell, RefCell}, collections::{HashMap, VecDeque}, ffi::c_void, ptr::NonNull, rc::Rc, sync::{atomic::{AtomicU32, Ordering::Relaxed}, Arc, Mutex}, time::Instant};
 
 use anyrender::{recording::RenderCommand, BoxShadowKind, Paint};
 use kurbo::{Affine, BezPath, PathEl, Point, Rect, Shape, Stroke};
@@ -111,6 +111,8 @@ pub struct Metal {
     patches: HashMap<usize, (Texture, u32)>,
     pictures: HashMap<u64, (Texture, u32)>,
     frame: u32,
+    /// Their memory, for the next frame.
+    lists: Lists,
 }
 
 /// A frame made ready for the GPU: may be drawn in any number of parts.
@@ -332,7 +334,7 @@ const SUMS: MTLPixelFormat = MTLPixelFormat::R16Float;
 impl Metal {
     pub fn new() -> Result<Metal, String> {
         let device = MTLCreateSystemDefaultDevice().ok_or("Metal: there is no GPU")?;
-        let queue = device.newCommandQueueWithMaxCommandBufferCount(3).ok_or("Metal: no command queue")?;
+        let queue = device.newCommandQueueWithMaxCommandBufferCount(6).ok_or("Metal: no command queue")?;
         // macOS keeps what it has compiled, so this takes time at the first start only.
         let library = device.newLibraryWithSource_options_error(&NSString::from_str(include_str!("shaders.metal")), None).map_err(why("the shaders"))?;
         let function = |name: &str| library.newFunctionWithName(&NSString::from_str(name)).ok_or(format!("Metal: no {name}"));
@@ -360,7 +362,7 @@ impl Metal {
         };
         let (edge, cover, letter) = (pipeline("edge", "edge_area", Some([3, 3]))?, pipeline("corner_of", "cover", None)?, pipeline("letter", "letter_cover", None)?);
         let plain = pipeline("corner_of", "cover_plain", Some([0, 3]))?;
-        Ok(Metal { device, queue, edge, cover, plain, letter, sheet: None, patches: HashMap::new(), pictures: HashMap::new(), frame: 0 })
+        Ok(Metal { device, queue, edge, cover, plain, letter, sheet: None, patches: HashMap::new(), pictures: HashMap::new(), frame: 0, lists: Lists::default() })
     }
 
     fn texture(&self, format: MTLPixelFormat, w: usize, h: usize, levels: bool, bytes: Option<(&[u8], usize)>) -> Option<Texture> {
@@ -457,7 +459,9 @@ impl Metal {
             Default::default()
         });
         let buffer = |bytes: &[u8]| self.buffer(bytes);
-        Ready { steps, draws: buffer(bytes(&l.draws)), edges: buffer(bytes(&l.edges)), stops: buffer(bytes(&l.stops)), letters: buffer(bytes(&l.letters)) }
+        let ready = Ready { steps, draws: buffer(bytes(&l.draws)), edges: buffer(bytes(&l.edges)), stops: buffer(bytes(&l.stops)), letters: buffer(bytes(&l.letters)) };
+        self.lists = l;
+        ready
     }
 
     fn buffer(&self, b: &[u8]) -> Option<Buffer> {
@@ -469,7 +473,11 @@ impl Metal {
     }
 
     fn lists(&mut self, frame: &Frame, res: &Resources, areas: &[Rect]) -> Result<(Vec<Step>, Lists), ()> {
-        let mut l = Lists::default();
+        let mut l = std::mem::take(&mut self.lists);
+        l.draws.clear();
+        l.edges.clear();
+        l.stops.clear();
+        l.letters.clear();
         let mut steps: Vec<Step> = Vec::with_capacity(frame.len());
         let everywhere = Rect::new(-1e6, -1e6, 1e6, 1e6);
         // Of the open layers: the straight clip, the curved ones, the level.
@@ -845,6 +853,9 @@ struct Job {
     old: Option<(CFRetained<IOSurfaceRef>, Pool)>,
 }
 
+/// How long it took lately until the GPU was done, in microseconds, after the last of a frame's commands.
+static TAKES: AtomicU32 = AtomicU32::new(0);
+
 /// What becomes visible at once: pictures, layers that go, and layers that move.
 struct Batch {
     number: u64,
@@ -858,6 +869,8 @@ thread_local! {
     /// Batches that are not on the screen yet, in their order. None is shown before those ahead of it.
     static BATCHES: RefCell<VecDeque<Batch>> = const { RefCell::new(VecDeque::new()) };
     /// How often a picture was to be filled again before it was shown: never, if all is right.
+    /// Frames that were waited for and came too late for it: they are shown with the next.
+    pub static LATE: Cell<u32> = const { Cell::new(0) };
     pub static CLASHES: Cell<u32> = const { Cell::new(0) };
 }
 
@@ -871,30 +884,40 @@ fn done(number: u64) {
 
 /// Pictures that were on the screen and can be filled again, for tiles of the same kind.
 #[derive(Clone, Default)]
-pub struct Pool(Rc<RefCell<Vec<(CFRetained<IOSurfaceRef>, Instant)>>>);
+pub struct Pool(Rc<(RefCell<Vec<(CFRetained<IOSurfaceRef>, Instant)>>, Cell<usize>)>);
 
 impl Pool {
     /// One of this size, old or new. That another picture took its place is not enough: the window server may show it for
-    /// some frames more, and says so (`is_in_use`) only once it has begun.
+    /// some frames more, and says so (`is_in_use`) only once it has begun. After a frame on the screen and these milliseconds it has.
     pub fn take(&self, w: u32, h: u32) -> Option<CFRetained<IOSurfaceRef>> {
-        let mut list = self.0.borrow_mut();
-        let fits = |(s, since): &(CFRetained<IOSurfaceRef>, Instant)| (s.width(), s.height()) == (w as usize, h as usize) && since.elapsed().as_millis() >= 40 && !s.is_in_use();
+        let mut list = self.0.0.borrow_mut();
+        let fits = |(s, since): &(CFRetained<IOSurfaceRef>, Instant)| (s.width(), s.height()) == (w as usize, h as usize) && since.elapsed().as_millis() >= 25 && !s.is_in_use();
         match list.iter().position(fits) {
             Some(i) => Some(list.swap_remove(i).0),
             None => crate::tiles::surface(w, h),
         }
     }
 
+    /// Not more than these, neither now nor when others come back.
     pub fn keep(&self, most: usize) {
-        let mut list = self.0.borrow_mut();
+        self.0.1.set(most);
+        let mut list = self.0.0.borrow_mut();
         let more = list.len().saturating_sub(most);
         list.drain(..more);
+    }
+
+    fn put(&self, surface: CFRetained<IOSurfaceRef>) {
+        self.0.0.borrow_mut().push((surface, Instant::now()));
+        self.keep(self.0.1.get());
     }
 }
 
 /// Draws by the GPU, or by Core Graphics where that is not possible or not wanted (`MYBRIR_CPU=1`).
 pub struct Painter {
     gpu: Option<Metal>,
+    /// The GPU can be used, also if there is nothing for it now.
+    wanted: bool,
+    used: Option<Instant>,
     jobs: Vec<Job>,
     /// Layers that go when those are shown.
     gone: Vec<Retained<CALayer>>,
@@ -908,7 +931,7 @@ impl Default for Painter {
     fn default() -> Painter {
         let wanted = std::env::var_os("MYBRIR_CPU").is_none();
         let gpu = wanted.then(|| Metal::new().map_err(|e| eprintln!("{e}; the window is drawn without the GPU")).ok()).flatten();
-        Painter { gpu, jobs: Vec::new(), gone: Vec::new(), moved: Vec::new(), number: 0, failed: Arc::default() }
+        Painter { wanted: gpu.is_some(), used: None, gpu, jobs: Vec::new(), gone: Vec::new(), moved: Vec::new(), number: 0, failed: Arc::default() }
     }
 }
 
@@ -925,7 +948,7 @@ fn shown(b: Batch) {
         // SAFETY: a layer takes a surface as its contents.
         unsafe { j.layer.setContents(Some(&*(CFRetained::as_ptr(&j.surface).as_ptr() as *const AnyObject))) };
         if let Some((old, pool)) = j.old {
-            pool.0.borrow_mut().push((old, Instant::now()));
+            pool.put(old);
         }
     }
     CATransaction::commit();
@@ -944,19 +967,26 @@ impl Painter {
         self.moved.push((layer.clone(), to));
     }
 
+    /// Nothing was drawn for a while: what the GPU needs for it (letters, shadows, pipelines, 15 MB) goes until then.
+    pub fn rest(&mut self) {
+        if BATCHES.with_borrow(VecDeque::is_empty) && self.used.is_none_or(|t| t.elapsed().as_secs() >= 3) {
+            self.gpu = None;
+        }
+    }
+
     /// This layer goes with the next `flush`.
     pub fn remove(&mut self, layer: Retained<CALayer>) {
         self.gone.push(layer);
     }
 
-    /// Fills all that was added from `frame`. `wait`: it is on the screen when this returns; else when the
-    /// GPU is done, and this thread can go on.
-    pub fn flush(&mut self, frame: &Frame, res: &Resources, wait: bool) {
+    /// Fills all that was added from `frame`. `until`: waits for it, but not longer; it is on the screen when this returns, or
+    /// else as soon as the GPU is done.
+    pub fn flush(&mut self, frame: &Frame, res: &Resources, until: Option<Instant>) {
         // What Metal and AppKit make on the way goes at once.
-        objc2::rc::autoreleasepool(|_| self.fill(frame, res, wait));
+        objc2::rc::autoreleasepool(|_| self.fill(frame, res, until));
     }
 
-    fn fill(&mut self, frame: &Frame, res: &Resources, wait: bool) {
+    fn fill(&mut self, frame: &Frame, res: &Resources, until: Option<Instant>) {
         let (jobs, gone, moved) = (std::mem::take(&mut self.jobs), std::mem::take(&mut self.gone), std::mem::take(&mut self.moved));
         self.number += 1;
         let number = self.number;
@@ -970,38 +1000,54 @@ impl Painter {
         if let Some(e) = failed {
             eprintln!("{e}; the window is drawn without the GPU from now on");
             self.gpu = None;
+            self.wanted = false;
         }
         // A few numbers are not worth waking the GPU for.
         let small = list.iter().map(|j| j.1.area()).sum::<f64>() < 40_000.0;
+        if self.wanted && !small && self.gpu.is_none() {
+            let t = Instant::now();
+            match Metal::new() {
+                Ok(m) => self.gpu = Some(m),
+                Err(e) => {
+                    eprintln!("{e}; the window is drawn without the GPU from now on");
+                    self.wanted = false;
+                }
+            }
+            if std::env::var_os("MYBRIR_TIMES").is_some() {
+                println!("GPU: ready again after {:.1} ms", t.elapsed().as_secs_f64() * 1e3);
+            }
+        }
         if let Some(gpu) = self.gpu.as_mut().filter(|_| !small) {
+            self.used = Some(Instant::now());
             let areas: Vec<Rect> = list.iter().map(|j| j.1).collect();
             let prepared = gpu.prepare(frame, res, &areas);
             let to: Vec<_> = list.iter().map(|j| (&*j.0, j.1, j.2.clone())).collect();
-            match gpu.commands(frame, &prepared, &to) {
-                Ok(commands) if wait => match finished(&commands) {
-                    Ok(()) => return done(number),
-                    Err(e) => {
-                        eprintln!("{e}; the window is drawn without the GPU from now on");
-                        self.gpu = None;
-                    }
-                },
+            // The GPU begins with the first half while the second is written down.
+            let half = if to.len() > 7 { to.len() / 2 } else { 0 };
+            let made = if half == 0 { Ok(()) } else { gpu.commands(frame, &prepared, &to[..half]).map(|c| watch(&self.failed, &c, None)) };
+            match made.and_then(|()| gpu.commands(frame, &prepared, &to[half..])) {
                 Ok(commands) => {
-                    let failed = self.failed.clone();
-                    let finished = RcBlock::new(move |c: NonNull<ProtocolObject<dyn MTLCommandBuffer>>| {
-                        // SAFETY: Metal gives the commands that are done.
-                        if let Some(e) = unsafe { c.as_ref() }.error() {
-                            *failed.lock().unwrap_or_else(|e| e.into_inner()) = Some(format!("Metal: {}", e.localizedDescription()));
+                    let there = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+                    watch(&self.failed, &commands, Some((number, there.clone())));
+                    if let Some(until) = until {
+                        // Waiting for what will not be there in time would only cost the next frame some of its own.
+                        let left = until.saturating_duration_since(Instant::now());
+                        let left = if TAKES.load(Relaxed) as u128 * 3 / 2 > left.as_micros() { Default::default() } else { left };
+                        let lock = there.0.lock().unwrap_or_else(|e| e.into_inner());
+                        let (ready, _) = there.1.wait_timeout_while(lock, left, |d| !*d).unwrap_or_else(|e| e.into_inner());
+                        if *ready {
+                            drop(ready);
+                            done(number);
+                        } else {
+                            LATE.set(LATE.get() + 1);
                         }
-                        dispatch2::DispatchQueue::main().exec_async(move || done(number));
-                    });
-                    // SAFETY: the block is copied, and called once.
-                    unsafe { commands.addCompletedHandler(RcBlock::as_ptr(&finished)) };
-                    commands.commit();
+                    }
                     return;
                 }
                 Err(e) => {
                     eprintln!("{e}; the window is drawn without the GPU from now on");
                     self.gpu = None;
+                    self.wanted = false;
                 }
             }
         }
@@ -1014,6 +1060,28 @@ impl Painter {
         }
         ready(number);
     }
+}
+
+/// Has the commands done. When they are, whoever waits hears of it, and the batch is shown.
+fn watch(failed: &Arc<Mutex<Option<String>>>, commands: &ProtocolObject<dyn MTLCommandBuffer>, last: Option<(u64, Arc<(Mutex<bool>, std::sync::Condvar)>)>) {
+    let (failed, begun) = (failed.clone(), Instant::now());
+    let finished = RcBlock::new(move |c: NonNull<ProtocolObject<dyn MTLCommandBuffer>>| {
+        // SAFETY: Metal gives the commands that are done.
+        if let Some(e) = unsafe { c.as_ref() }.error() {
+            *failed.lock().unwrap_or_else(|e| e.into_inner()) = Some(format!("Metal: {}", e.localizedDescription()));
+        }
+        if let Some((number, there)) = &last {
+            let took = begun.elapsed().as_micros() as u32;
+            TAKES.store((took + 300 + 3 * TAKES.load(Relaxed)) / 4, Relaxed);
+            *there.0.lock().unwrap_or_else(|e| e.into_inner()) = true;
+            there.1.notify_all();
+            let number = *number;
+            dispatch2::DispatchQueue::main().exec_async(move || done(number));
+        }
+    });
+    // SAFETY: the block is copied, and called once.
+    unsafe { commands.addCompletedHandler(RcBlock::as_ptr(&finished)) };
+    commands.commit();
 }
 
 /// This batch has its pictures. It is shown now, or with the last of those ahead of it.

@@ -13,7 +13,7 @@ fn main() {
     let html = read(&a[0]).replacen("</head>", &format!("<style>{css}</style></head>"), 1);
     let fonts: Vec<Vec<u8>> = ["regular", "bold"].iter().map(|n| std::fs::read(format!("{}/meslo-{n}.ttf", a[3])).unwrap()).collect();
     let (width, height) = (a[4].parse().unwrap(), a[5].parse().unwrap());
-    let mut doc = load(&html, a[2].clone().into(), &fonts, Size { width, height, scale: 2.0, dark: a[6] == "dark" });
+    let mut doc = load(&html, a[2].clone().into(), fonts, Size { width, height, scale: 2.0, dark: a[6] == "dark" });
     let (w, h) = ((width * 2.0) as usize, (height * 2.0) as usize);
     let all = Rect::new(0.0, 0.0, w as f64, h as f64);
     let ms = |t: Instant| t.elapsed().as_secs_f64() * 1e3;

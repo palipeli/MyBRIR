@@ -19,7 +19,7 @@ fn main() {
     let scale: f64 = std::env::var("SCALE").ok().and_then(|s| s.parse().ok()).unwrap_or(2.0);
     let begun = Instant::now();
     let ms = |t: Instant| t.elapsed().as_secs_f64() * 1e3;
-    let mut doc = load(&html, ui.into(), &fonts, Size { width, height, scale, dark: a[2] == "dark" });
+    let mut doc = load(&html, ui.into(), fonts, Size { width, height, scale, dark: a[2] == "dark" });
     let root = doc.root_element().id;
     doc.mutate().set_attribute(root, mac_app::page::name("data-theme"), &a[2]);
     println!("page loaded in {:.0} ms", ms(begun));

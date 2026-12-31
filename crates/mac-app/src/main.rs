@@ -13,10 +13,12 @@ fn main() {
     let mtm = MainThreadMarker::new().expect("the main thread");
     let ui = std::env::var("MYBRIR_UI").unwrap_or_else(|_| concat!(env!("CARGO_MANIFEST_DIR"), "/ui").into());
     let read = |n: &str| std::fs::read_to_string(format!("{ui}/{n}")).unwrap_or_else(|e| panic!("{n}: {e}"));
-    let page = read("index.html");
-    let html = page.replacen("</head>", &format!("<style>{}{}</style></head>", read("style.css"), read("app.css")), 1);
-    let fonts: Vec<Vec<u8>> = ["regular", "bold"].iter().map(|n| std::fs::read(format!("{ui}/fonts/meslo-{n}.ttf")).expect("font")).collect();
-    let mut doc = load(&html, ui.clone().into(), &fonts, Size { width: 1440.0, height: 900.0, scale: 2.0, dark: true });
+    // Read, used and gone: the app never leaves this function.
+    let mut doc = {
+        let html = read("index.html").replacen("</head>", &format!("<style>{}{}</style></head>", read("style.css"), read("app.css")), 1);
+        let fonts: Vec<Vec<u8>> = ["regular", "bold"].iter().map(|n| std::fs::read(format!("{ui}/fonts/meslo-{n}.ttf")).expect("font")).collect();
+        load(&html, ui.clone().into(), fonts, Size { width: 1440.0, height: 900.0, scale: 2.0, dark: true })
+    };
     let root = doc.root_element().id;
     doc.mutate().set_attribute(root, name("data-picture"), "");
     let args: Vec<String> = std::env::args().collect();

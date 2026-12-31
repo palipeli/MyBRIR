@@ -95,7 +95,7 @@ pub fn name(s: &str) -> blitz_dom::QualName {
 }
 
 /// `html` with its styles inside. `folder` has the pictures it names, `fonts` are TTF files.
-pub fn load(html: &str, folder: PathBuf, fonts: &[Vec<u8>], size: Size) -> BaseDocument {
+pub fn load(html: &str, folder: PathBuf, fonts: Vec<Vec<u8>>, size: Size) -> BaseDocument {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
         // The page's rules use both; `blitz-dom` leaves them off.
@@ -104,7 +104,7 @@ pub fn load(html: &str, folder: PathBuf, fonts: &[Vec<u8>], size: Size) -> BaseD
     });
     let mut context = FontContext::new();
     for font in fonts {
-        context.collection.register_fonts(font.clone().into(), None);
+        context.collection.register_fonts(font.into(), None);
     }
     webish::canvas::set_fonts(context.clone());
     let config = DocumentConfig {

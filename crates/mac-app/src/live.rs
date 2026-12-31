@@ -207,12 +207,24 @@ impl Shown {
             self.holder.addSublayer(&l);
             l
         });
-        let size = (hole.width() as u32, hole.height() as u32);
+        let (frame, all) = (Frame::record(|s| *s = placed), Rect::new(0.0, 0.0, hole.width(), hole.height()));
+        // Only as large as what is drawn, in steps: numbers of another width need no other picture.
+        let drawn = frame.list().map(|(_, r)| *r).filter(|r| r.area() > 0.0).reduce(|a, b| a.union(b)).unwrap_or_default();
+        const STEP: f64 = 16.0;
+        let area = Rect::new((drawn.x0 / STEP).floor() * STEP, (drawn.y0 / STEP).floor() * STEP, (drawn.x1 / STEP).ceil() * STEP, (drawn.y1 / STEP).ceil() * STEP).intersect(all);
+        if area.area() <= 0.0 {
+            // Nothing is seen of it.
+            if let Some(p) = self.picture.take() {
+                p.removeFromSuperlayer();
+            }
+            self.shown = None;
+            return;
+        }
+        let size = (area.width() as u32, area.height() as u32);
         let Some(to) = self.spare.take(size.0, size.1) else { return };
         let old = self.shown.replace(to.clone()).map(|o| (o, self.spare.clone()));
-        let (frame, area) = (Frame::record(|s| *s = placed), Rect::new(0.0, 0.0, hole.width(), hole.height()));
         painter.add(&to, area, vec![(area, Which::All)], layer, Some(cg(area, scale)), old);
-        painter.flush(&frame, res, false);
+        painter.flush(&frame, res, None);
         self.spare.keep(2);
     }
 }

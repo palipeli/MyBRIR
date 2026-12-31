@@ -22,6 +22,10 @@ struct Tile {
 #[derive(Default)]
 pub struct Tiles {
     size: (u32, u32),
+    scale: f64,
+    /// See `lay_out`; and the next frame ends that.
+    loose: bool,
+    settled: bool,
     tiles: Vec<Tile>,
     spare: Pool,
 }
@@ -38,24 +42,37 @@ pub fn surface(w: u32, h: u32) -> Option<CFRetained<IOSurfaceRef>> {
 }
 
 impl Tiles {
-    fn lay_out(&mut self, parent: &CALayer, size: (u32, u32), scale: f64) {
-        for t in self.tiles.drain(..) {
+    /// The tiles for this size: those that are there stay with their pictures. `loose`: the ones at the right and at the
+    /// bottom are whole, too, beyond the window's edge, so that the next size needs no others.
+    fn lay_out(&mut self, parent: &CALayer, size: (u32, u32), scale: f64, loose: bool) {
+        if self.scale != scale {
+            self.tiles.drain(..).for_each(|t| t.layer.removeFromSuperlayer());
+        }
+        (self.size, self.scale, self.loose) = (size, scale, loose);
+        let end = |from: u32, most: u32| if loose { from + SIDE } else { (from + SIDE).min(most) };
+        let wanted: Vec<Rect> = (0..size.1).step_by(SIDE as usize).flat_map(|y| (0..size.0).step_by(SIDE as usize).map(move |x| (x, y)))
+            .map(|(x, y)| Rect::new(x as f64, y as f64, end(x, size.0) as f64, end(y, size.1) as f64)).collect();
+        for t in self.tiles.extract_if(.., |t| !wanted.contains(&t.area)) {
             t.layer.removeFromSuperlayer();
         }
-        // What is still on its way goes to the old one.
-        self.spare = Pool::default();
-        self.size = size;
-        for y in (0..size.1).step_by(SIDE as usize) {
-            for x in (0..size.0).step_by(SIDE as usize) {
-                let area = Rect::new(x as f64, y as f64, (x + SIDE).min(size.0) as f64, (y + SIDE).min(size.1) as f64);
-                let layer = CALayer::new();
-                let k = 1.0 / scale;
-                layer.setFrame(CGRect { origin: CGPoint { x: area.x0 * k, y: area.y0 * k }, size: CGSize { width: area.width() * k, height: area.height() * k } });
-                layer.setContentsScale(scale);
-                parent.addSublayer(&layer);
-                self.tiles.push(Tile { layer, surface: None, area });
+        let k = 1.0 / scale;
+        for area in wanted {
+            if self.tiles.iter().any(|t| t.area == area) {
+                continue;
             }
+            let layer = CALayer::new();
+            layer.setFrame(CGRect { origin: CGPoint { x: area.x0 * k, y: area.y0 * k }, size: CGSize { width: area.width() * k, height: area.height() * k } });
+            layer.setContentsScale(scale);
+            parent.addSublayer(&layer);
+            self.tiles.push(Tile { layer, surface: None, area });
         }
+    }
+
+    /// The window has kept its size: tiles as small as it needs them. True: a frame is needed for that.
+    pub fn settle(&mut self) -> bool {
+        let was = self.loose;
+        self.settled |= was;
+        was
     }
 
     /// Has `painter` fill what has changed. `size` in device pixels; outside `dirty` it is as before. True: some
@@ -63,10 +80,15 @@ impl Tiles {
     pub fn show(&mut self, parent: &CALayer, size: (u32, u32), scale: f64, frame: &Frame, dirty: &[Rect], painter: &mut Painter) -> bool {
         CATransaction::begin();
         CATransaction::setDisableActions(true);
-        if self.size != size {
-            self.lay_out(parent, size, scale);
-        }
         let (mut used, mut empty) = (0, false);
+        if self.size != size || self.scale != scale {
+            // The first size is no change of one. What changes with the window's edge is shown together with it.
+            empty = !self.tiles.is_empty();
+            self.settled = false;
+            self.lay_out(parent, size, scale, empty);
+        } else if std::mem::take(&mut self.settled) {
+            self.lay_out(parent, size, scale, false);
+        }
         for i in 0..self.tiles.len() {
             let area = self.tiles[i].area;
             if self.tiles[i].surface.is_some() && !dirty.iter().any(|d| d.inflate(1.0, 1.0).overlaps(area)) {
@@ -87,7 +109,7 @@ impl Tiles {
 
     /// Nothing moves any more: the memory for it goes.
     pub fn rest(&mut self) {
-        self.spare.keep(2);
+        self.spare.keep(0);
     }
 }
 
