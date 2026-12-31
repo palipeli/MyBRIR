@@ -1,0 +1,163 @@
+//! What the meters see: the last samples that were played, and the level of what came in. The audio
+//! thread writes, the window reads, and neither waits. A read during a write can hold a few samples
+//! of the next block, which no meter shows.
+
+use std::{f32::consts::TAU, sync::{atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering::{Acquire, Relaxed, Release}}, Arc}};
+
+use realfft::{num_complex::Complex, RealFftPlanner, RealToComplex};
+
+/// Twice what the largest reader takes, so that it reads behind the writer.
+const HELD: usize = 16384;
+
+pub struct Scope {
+    on: AtomicBool,
+    /// Frames written so far.
+    at: AtomicUsize,
+    sides: [Box<[AtomicU32]>; 2],
+    input: AtomicU32,
+}
+
+impl Default for Scope {
+    fn default() -> Scope {
+        let side = || (0..HELD).map(|_| AtomicU32::new(0)).collect();
+        Scope { on: AtomicBool::new(false), at: AtomicUsize::new(0), sides: [side(), side()], input: AtomicU32::new(0) }
+    }
+}
+
+impl Scope {
+    /// Off, it costs the audio thread nothing.
+    pub fn watch(&self, on: bool) {
+        if self.on.swap(on, Relaxed) != on {
+            self.clear();
+        }
+    }
+
+    /// Nothing plays any more.
+    pub fn clear(&self) {
+        self.sides.iter().flat_map(|s| s.iter()).for_each(|x| x.store(0, Relaxed));
+        self.input.store(0, Relaxed);
+    }
+
+    pub(crate) fn goes_in(&self, left: &[f32], right: &[f32]) {
+        if self.on.load(Relaxed) {
+            let peak = left.iter().chain(right).fold(0f32, |m, x| m.max(x.abs()));
+            self.input.store(peak.to_bits(), Relaxed);
+        }
+    }
+
+    pub(crate) fn goes_out(&self, left: &[f32], right: &[f32]) {
+        if !self.on.load(Relaxed) {
+            return;
+        }
+        let at = self.at.load(Relaxed);
+        for (side, from) in self.sides.iter().zip([left, right]) {
+            for (i, x) in from.iter().enumerate() {
+                side[(at + i) % HELD].store(x.to_bits(), Relaxed);
+            }
+        }
+        self.at.store(at.wrapping_add(left.len()), Release);
+    }
+
+    /// Highest sample of the last block that came in, before effects and gain.
+    pub fn input(&self) -> f32 {
+        f32::from_bits(self.input.load(Relaxed))
+    }
+
+    /// The last samples of a side, oldest first.
+    pub fn last(&self, side: usize, to: &mut [f32]) {
+        to.fill(0.0);
+        self.add_last(side, to);
+    }
+
+    /// The same, added to what is in `to`: several players are heard together.
+    pub fn add_last(&self, side: usize, to: &mut [f32]) {
+        let (at, n) = (self.at.load(Acquire), to.len());
+        for (i, x) in to.iter_mut().enumerate() {
+            *x += f32::from_bits(self.sides[side][at.wrapping_sub(n).wrapping_add(i) % HELD].load(Relaxed));
+        }
+    }
+}
+
+/// Levels by frequency as Web Audio's AnalyserNode defines them: both sides mixed, a Blackman
+/// window, amplitudes smoothed from one read to the next, in dB.
+pub struct Analyser {
+    scopes: Vec<Arc<Scope>>,
+    fft: Arc<dyn RealToComplex<f32>>,
+    window: Vec<f32>,
+    side: Vec<f32>,
+    mixed: Vec<f32>,
+    bins: Vec<Complex<f32>>,
+    smooth: Vec<f32>,
+}
+
+impl Analyser {
+    /// Of all these together.
+    pub fn new(scopes: Vec<Arc<Scope>>, size: usize) -> Analyser {
+        let fft = RealFftPlanner::new().plan_fft_forward(size);
+        let window = (0..size).map(|i| {
+            let x = TAU * i as f32 / size as f32;
+            0.42 - 0.5 * x.cos() + 0.08 * (2.0 * x).cos()
+        });
+        Analyser { scopes, window: window.collect(), side: vec![0.0; size], mixed: vec![0.0; size], bins: fft.make_output_vec(), smooth: vec![0.0; size / 2], fft }
+    }
+
+    /// `keep`: share of the last read that stays.
+    pub fn read(&mut self, keep: f32, to: &mut [f32]) {
+        self.mixed.fill(0.0);
+        self.side.fill(0.0);
+        for s in &self.scopes {
+            s.add_last(0, &mut self.mixed);
+            s.add_last(1, &mut self.side);
+        }
+        for ((x, r), w) in self.mixed.iter_mut().zip(&self.side).zip(&self.window) {
+            *x = 0.5 * (*x + r) * w;
+        }
+        let scale = 1.0 / self.mixed.len() as f32;
+        // Fails only for buffers of another length.
+        if self.fft.process(&mut self.mixed, &mut self.bins).is_err() {
+            return to.fill(f32::NEG_INFINITY);
+        }
+        for ((s, c), out) in self.smooth.iter_mut().zip(&self.bins).zip(to) {
+            *s = keep * *s + (1.0 - keep) * c.norm() * scale;
+            *out = 20.0 * s.log10();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shows_the_last_samples_and_only_when_watched() {
+        let s = Scope::default();
+        let ramp = |from: usize| (0..500).map(|i| (from + i) as f32).collect::<Vec<_>>();
+        s.goes_out(&ramp(0), &ramp(0));
+        let mut out = [1.0; 4];
+        s.last(0, &mut out);
+        assert_eq!(out, [0.0; 4]);
+        s.watch(true);
+        for i in 0..100 {
+            s.goes_out(&ramp(i * 500), &ramp(i * 500 + 1));
+        }
+        s.last(0, &mut out);
+        assert_eq!(out, [49996.0, 49997.0, 49998.0, 49999.0]);
+        s.last(1, &mut out);
+        assert_eq!(out[3], 50000.0);
+    }
+
+    /// A sine in the middle of a bin: half its amplitude times the window's mean, 0.42.
+    #[test]
+    fn a_sine_has_the_level_of_the_web_audio_analyser() {
+        let scope = Arc::new(Scope::default());
+        scope.watch(true);
+        let sine: Vec<f32> = (0..8192).map(|i| 0.5 * (TAU * 171.0 * (i % 8192) as f32 / 8192.0).sin()).collect();
+        scope.goes_out(&sine, &sine);
+        let (mut a, mut out) = (Analyser::new(vec![scope], 8192), vec![0.0; 4096]);
+        a.read(0.0, &mut out);
+        let want = 20.0 * (0.5f32 * 0.5 * 0.42).log10();
+        assert!((out[171] - want).abs() < 0.01 && out[400] < -120.0, "{} for {want}, {}", out[171], out[400]);
+        a.read(0.5, &mut out);
+        assert!((out[171] - want).abs() < 0.01);
+    }
+}

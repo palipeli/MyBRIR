@@ -1,0 +1,519 @@
+//! A run of the window without anybody: a pretended pointer, pictures of the window and figures.
+
+use std::{sync::atomic::Ordering::Relaxed, time::{Duration, Instant}};
+
+use blitz_traits::events::*;
+use objc2::AnyThread;
+use objc2_app_kit::{NSApplication, NSBitmapImageFileType, NSBitmapImageRep, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType};
+use objc2_core_foundation::{CFRetained, CGPoint, CGRect, CGSize};
+use objc2_core_graphics::CGImage;
+use objc2_foundation::{NSDate, NSDefaultRunLoopMode, NSDictionary};
+
+use mac_core::simulated::Simulated;
+use webish::JsValue;
+
+use crate::window::{PageView, ZOOM};
+
+/// Lets the app live for a while.
+pub fn wait(app: &NSApplication, seconds: f64) {
+    let end = Instant::now() + Duration::from_secs_f64(seconds);
+    while Instant::now() < end {
+        // Sleeps until something happens, as the app does by itself.
+        // SAFETY: a constant of the framework.
+        let event = app.nextEventMatchingMask_untilDate_inMode_dequeue(NSEventMask::Any, Some(&NSDate::dateWithTimeIntervalSinceNow((end - Instant::now()).as_secs_f64().min(0.25))), unsafe { NSDefaultRunLoopMode }, true);
+        if let Some(e) = event {
+            app.sendEvent(&e);
+        }
+    }
+}
+
+/// CPU seconds and memory footprint (MB) of this process so far.
+pub fn usage() -> (f64, f64) {
+    extern "C" {
+        fn proc_pid_rusage(pid: i32, flavor: i32, info: *mut u64) -> i32;
+        fn mach_timebase_info(info: *mut [u32; 2]) -> i32;
+    }
+    let (mut u, mut base) = ([0u64; 64], [0u32; 2]);
+    // SAFETY: larger than the structure asked for.
+    unsafe {
+        proc_pid_rusage(std::process::id() as i32, 4, u.as_mut_ptr());
+        mach_timebase_info(&mut base);
+    }
+    ((u[2] + u[3]) as f64 * base[0] as f64 / base[1] as f64 / 1e9, u[9] as f64 / 1048576.0)
+}
+
+/// Our own window as the window server shows it: no permission needed for that.
+/// `MYBRIR_NO_PICTURES`: none, for they add 20 MB each to what is measured.
+pub fn shot(view: &PageView, path: &str) {
+    if std::env::var_os("MYBRIR_NO_PICTURES").is_some() {
+        return;
+    }
+    extern "C" {
+        fn CGWindowListCreateImage(bounds: CGRect, list: u32, window: u32, image: u32) -> *mut CGImage;
+    }
+    let Some(window) = view.window() else { return };
+    let null = CGRect { origin: CGPoint { x: f64::INFINITY, y: f64::INFINITY }, size: CGSize { width: 0.0, height: 0.0 } };
+    // SAFETY: the function gives us the image or null.
+    let image = unsafe { CGWindowListCreateImage(null, 1 << 3, window.windowNumber() as u32, 1 | 1 << 3) };
+    let Some(image) = std::ptr::NonNull::new(image) else { return println!("no picture of the window") };
+    // SAFETY: as above.
+    let image = unsafe { CFRetained::from_raw(image) };
+    let rep = NSBitmapImageRep::initWithCGImage(NSBitmapImageRep::alloc(), &image);
+    // SAFETY: no properties are given.
+    if let Some(png) = unsafe { rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new()) } {
+        let _ = std::fs::write(path, png.to_vec());
+    }
+}
+
+/// CPU seconds of the window server so far: what is shown in layers costs it, not us.
+fn window_server() -> f64 {
+    let out = std::process::Command::new("ps").args(["-axo", "time=,comm="]).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+    let time = out.lines().find(|l| l.ends_with("/WindowServer")).and_then(|l| l.split_whitespace().next()).unwrap_or("0").to_string();
+    time.split([':', '-']).fold(0.0, |t, x| t * 60.0 + x.parse::<f64>().unwrap_or(0.0))
+}
+
+pub fn pointer(view: &PageView, x: f64, y: f64, kind: fn(BlitzPointerEvent) -> UiEventData, held: MouseEventButtons) {
+    let (x, y) = (x as f32, y as f32);
+    view.send(kind(BlitzPointerEvent {
+        id: BlitzPointerId::mouse(), is_primary: true, coords: PointerCoords { page_x: x, page_y: y, screen_x: x, screen_y: y, client_x: x, client_y: y },
+        button: MouseEventButton::Main, buttons: held, mods: Default::default(), details: Default::default(), element: Default::default(), active_pointers: Default::default(),
+    }));
+}
+
+pub fn wheel(view: &PageView, x: f64, y: f64, dy: f64) {
+    let (x, y) = (x as f32, y as f32);
+    view.send(UiEventData::Wheel(BlitzWheelEvent {
+        delta: BlitzWheelDelta::Pixels(0.0, dy), phase: Default::default(), source: Default::default(),
+        coords: PointerCoords { page_x: x, page_y: y, screen_x: x, screen_y: y, client_x: x, client_y: y }, buttons: MouseEventButtons::None, mods: Default::default(), element: Default::default(),
+    }));
+}
+
+/// A mouse event as macOS sends it, at a place in the page's pixels.
+fn real(view: &PageView, kind: NSEventType, at: (f64, f64)) {
+    let Some(window) = view.window() else { return };
+    let p = view.convertPoint_toView(CGPoint { x: at.0 * ZOOM, y: at.1 * ZOOM }, None);
+    let e = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+        kind, p, NSEventModifierFlags::empty(), 0.0, window.windowNumber(), None, 0, 1, 1.0,
+    );
+    let Some(e) = e else { return };
+    match kind {
+        NSEventType::LeftMouseDown => view.mouseDown(&e),
+        NSEventType::LeftMouseUp => view.mouseUp(&e),
+        NSEventType::LeftMouseDragged => view.mouseDragged(&e),
+        _ => view.mouseMoved(&e),
+    }
+}
+
+/// Asks the page.
+fn page<T>(view: &PageView, f: impl FnOnce() -> T) -> T {
+    webish::dom::enter(&mut view.state().doc.borrow_mut(), f)
+}
+fn id(name: &str) -> JsValue {
+    webish::dom::document().call("getElementById", &[name.into()]).unwrap_or_default()
+}
+/// A place in an element, from its left and top edges as a share.
+fn place(view: &PageView, name: &str, x: f64, y: f64) -> (f64, f64) {
+    page(view, || {
+        let r = id(name).call("getBoundingClientRect", &[]).unwrap_or_default();
+        (r.get("left").number() + x * r.get("width").number(), r.get("top").number() + y * r.get("height").number())
+    })
+}
+
+/// `other`: the simulated other app.
+pub fn run(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated) {
+    use NSEventType as E;
+    let spent = || view.state().spent.take();
+    let part = |name: &str, seconds: f64| {
+        let server = window_server();
+        let (cpu, _) = usage();
+        spent();
+        wait(app, seconds);
+        let (after, memory) = usage();
+        let server = 100.0 * (window_server() - server) / seconds;
+        let (n, t) = spent();
+        println!("{name}: {:.1}% CPU, {n} frames of {:.1} ms, {memory:.1} MB; window server {server:.1}%", 100.0 * (after - cpu) / seconds, 1e3 * t / n.max(1) as f64);
+    };
+    let check = |ok: bool, what: String| println!("{} {what}", if ok { "ok  " } else { "FAIL" });
+    let click = |at: (f64, f64)| {
+        for kind in [E::MouseMoved, E::LeftMouseDown, E::LeftMouseUp] {
+            real(view, kind, at);
+        }
+        wait(app, 0.4);
+    };
+    wait(app, 1.0);
+    let width = page(view, || webish::dom::window().get("innerWidth").number());
+    let real_width = view.bounds().size.width;
+    check((width * ZOOM - real_width).abs() < 1.0, format!("shown at {:.0}%: a window of {real_width} holds a page of {width}", 100.0 * real_width / width));
+    page(view, || id("libFactoryBtn").call("click", &[])).ok();
+    view.run();
+    wait(app, 1.0);
+    let bands = page(view, || webish::dom::window().get("state").get("preset").get("pipeline").get("length").number());
+    check(bands == 15.0, format!("the factory preset has {bands} stages"));
+    if std::env::var("MYBRIR_PART").as_deref() == Ok("tracks") {
+        return tracks(app, view, dir, &part, &check);
+    }
+    if std::env::var("MYBRIR_PART").as_deref() == Ok("window") {
+        return top_row(app, view, dir, &check);
+    }
+    top_row(app, view, dir, &check);
+    // Only the part with the sound, for trying something out.
+    if std::env::var("MYBRIR_PART").as_deref() == Ok("sound") {
+        return sound(app, view, dir, other, &part, &check);
+    }
+    part("at rest", 3.0);
+    shot(view, &format!("{dir}/rest.png"));
+
+    let on = |name: &str| page(view, || id(name).get("checked").is_truthy());
+    let clicks = std::rc::Rc::new(std::cell::Cell::new(0));
+    let seen = clicks.clone();
+    page(view, || webish::dom::document().call("addEventListener", &["click".into(), JsValue::function(move |_, a| {
+        seen.set(seen.get() + 1);
+        eprintln!("click {}", a[0].get("target").get("id").text());
+        Ok(JsValue::Undefined)
+    }), true.into()])).ok();
+    let before = on("peq-en-5-0");
+    click(place(view, "peq-en-5-0", 0.5, 0.5));
+    check(on("peq-en-5-0") != before, format!("a click on a filter's box: {before} is now {}", on("peq-en-5-0")));
+    let used = page(view, || webish::dom::window().get("state").get("preset").get("pipeline").get("5").get("parameters").get("e0").is_truthy());
+    check(used != before, "and the preset has it".into());
+    click(place(view, "undoBtn", 0.5, 0.5));
+    wait(app, 0.6);
+    let said = page(view, || id("toastContainer").get("textContent").text());
+    check(on("peq-en-5-0") == before, format!("undo brings it back ({said})"));
+
+    let value = |name: &str| page(view, || id(name).get("value").text());
+    let (from, to) = (place(view, "audioOutputVolSlider", 0.5, 0.5), place(view, "audioOutputVolSlider", 0.0, 0.5));
+    let old = value("audioOutputVolSlider");
+    real(view, E::MouseMoved, from);
+    real(view, E::LeftMouseDown, from);
+    real(view, E::LeftMouseDragged, to);
+    real(view, E::LeftMouseUp, to);
+    wait(app, 0.3);
+    check(value("audioOutputVolSlider") == "-60", format!("the volume slider from {old} to {}", value("audioOutputVolSlider")));
+
+    // The graph's own answer to a place on it: 1 kHz, 0 dB, by its fixed margins.
+    let (left, top) = place(view, "frCanvas", 0.0, 0.0);
+    let (right, bottom) = place(view, "frCanvas", 1.0, 1.0);
+    let x = |f: f64| left + 54.0 + (right - left - 74.0) * (f / 20.0).log10() / 3.0;
+    let y = |db: f64| top + 28.0 + (bottom - top - 64.0) * (30.0 - db) / 60.0;
+    let band = |i: usize| page(view, || {
+        let p = webish::dom::window().get("state").get("preset").get("pipeline").get("5").get("parameters");
+        (p.get(&format!("f{i}")).number(), p.get(&format!("g{i}")).number())
+    });
+    // The first filter's node, dragged to 100 Hz and 12 dB.
+    let (f, g) = band(0);
+    real(view, E::MouseMoved, (x(f), y(g)));
+    wait(app, 0.1);
+    real(view, E::LeftMouseDown, (x(f), y(g)));
+    let (cpu, _) = usage();
+    spent();
+    for i in 1..=30 {
+        let k = i as f64 / 30.0;
+        real(view, E::LeftMouseDragged, (x(f) + (x(100.0) - x(f)) * k, y(g) + (y(12.0) - y(g)) * k));
+        wait(app, 1.0 / 60.0);
+    }
+    let (n, t) = spent();
+    println!("dragging a filter for half a second: {:.0} ms CPU, {n} frames of {:.1} ms", 1e3 * (usage().0 - cpu), 1e3 * t / n.max(1) as f64);
+    real(view, E::LeftMouseUp, (x(100.0), y(12.0)));
+    wait(app, 0.4);
+    let (f1, g1) = band(0);
+    check((f1 - 100.0).abs() < 3.0 && (g1 - 12.0).abs() < 0.4, format!("a filter dragged from {f} Hz, {g} dB to 100 Hz, 12 dB: {f1} Hz, {g1} dB"));
+    shot(view, &format!("{dir}/dragged.png"));
+
+    let (sx, sy) = place(view, "effeTuneWorkbenchContainer", 0.5, 0.0);
+    let at = (sx, sy + 200.0);
+    let (cpu, _) = usage();
+    spent();
+    for _ in 0..60 {
+        wheel(view, at.0, at.1, -12.0);
+        wait(app, 1.0 / 60.0);
+    }
+    let (n, t) = spent();
+    println!("scrolling for a second: {:.0} ms CPU, {n} frames of {:.1} ms", 1e3 * (usage().0 - cpu), 1e3 * t / n.max(1) as f64);
+    shot(view, &format!("{dir}/scrolled.png"));
+    part("at rest again", 3.0);
+    if std::env::var("MYBRIR_PART").as_deref() == Ok("moves") {
+        return;
+    }
+    sound(app, view, dir, other, &part, &check);
+    tracks(app, view, dir, &part, &check);
+    // For `vmmap` and `sample` from outside.
+    if let Some(s) = std::env::var("MYBRIR_HOLD").ok().and_then(|s| s.parse().ok()) {
+        println!("holding");
+        wait(app, s);
+    }
+}
+
+/// Live input with a simulated system: the page's way to the sound and back. Nothing is heard.
+fn sound(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated, part: &dyn Fn(&str, f64), check: &dyn Fn(bool, String)) {
+    let text = |name: &str| page(view, || id(name).get("textContent").text().split_whitespace().collect::<Vec<_>>().join(" "));
+    let press = |name: &str| {
+        page(view, || id(name).call("click", &[])).ok();
+        view.run();
+    };
+    let set = |name: &str, value: &str| {
+        page(view, || {
+            id(name).set("value", value);
+            id(name).call("dispatchEvent", &[webish::dom::event("input", true)])
+        }).ok();
+        view.run();
+    };
+    let level = |side: &str| page(view, || {
+        let mut x = [0f32; 512];
+        ::page::levels(side == "right", &mut x);
+        x.iter().fold(0f32, |m, x| m.max(x.abs()))
+    });
+    let near = |a: f32, b: f32| (a - b).abs() < 0.002 * b.max(0.01);
+    // The bare signal, to know what is to be heard.
+    let bypassed = || {
+        if text("audioDspToggleLabel") == "DSP on" {
+            press("audioDspToggleBtn");
+        }
+    };
+    bypassed();
+    press("liveInputToggleBtn");
+    wait(app, 0.5);
+    check(text("liveRoutingStatusText") == "Live: System audio (nothing plays)", format!("live without a player: {}", text("liveRoutingStatusText")));
+    part("live, nothing plays", 3.0);
+    other.plays.store(true, Relaxed);
+    wait(app, 2.6);
+    check(text("liveRoutingStatusText") == "Live: System audio", format!("another app plays: {}", text("liveRoutingStatusText")));
+    check(near(level("left"), 0.25), format!("bypassed, it is heard as it came: {}", level("left")));
+    set("liveOutVolSlider", "-20");
+    wait(app, 0.3);
+    check(near(level("left"), 0.025), format!("live volume at -20 dB: {}", level("left")));
+    press("liveMuteBtn");
+    wait(app, 0.3);
+    check(level("left") == 0.0, format!("muted: {}", level("left")));
+    set("liveOutVolSlider", "0");
+    wait(app, 0.3);
+    let bare = level("left");
+    press("audioDspToggleBtn");
+    wait(app, 0.6);
+    let (l, r) = (level("left"), level("right"));
+    check(!near(l, bare) && l > 0.0, format!("with the effects: {l} left, {r} right; {}", text("audioDspChainSummary")));
+    // The preamp of the Equalizer APO overlay is heard as it is written.
+    let preamp = |db: f64| {
+        page(view, || {
+            let apo = webish::dom::window().get("state").get("apoOverlay");
+            apo.set("enabled", true);
+            apo.set("preampDb", db);
+            webish::dom::window().call("recalculateAll", &[])
+        }).ok();
+        view.run();
+        wait(app, 0.4);
+        level("left")
+    };
+    let (a, b) = (preamp(0.0), preamp(-12.0));
+    check((20.0 * (b / a).log10() + 12.0).abs() < 0.05, format!("an edit of -12 dB: {:.2} dB", 20.0 * (b / a).log10()));
+    preamp(0.0);
+    room(app, view, &level, check);
+    // Without the messages.
+    wait(app, 2.5);
+    shot(view, &format!("{dir}/live-sine.png"));
+    other.lively.store(true, Relaxed);
+    wait(app, 0.5);
+    part("live and heard, graph and meters open", 10.0);
+    shot(view, &format!("{dir}/live.png"));
+    other.lively.store(false, Relaxed);
+    press("uiTabBtn-live");
+    wait(app, 2.2);
+    for name in ["liveInputDb", "liveLatencyReadout", "liveDetailCtx", "liveDetailInput", "liveDetailOutput", "liveDetailGraph", "liveDetailEngine", "liveDetailFps", "audioCtxRateBadge"] {
+        println!("     {name}: {}", text(name));
+    }
+    check(text("liveInputDb") == "in -12.0 dBFS", format!("the input's level: {}", text("liveInputDb")));
+    shot(view, &format!("{dir}/live-tab.png"));
+    crate::system::seen(view, false, false);
+    part("live, window hidden", 5.0);
+    crate::system::seen(view, true, true);
+    press("uiTabBtn-analyze");
+    wait(app, 0.5);
+    shot(view, &format!("{dir}/seen-again.png"));
+    other.plays.store(false, Relaxed);
+    wait(app, 5.0);
+    check(text("liveRoutingStatusText") == "Live: System audio (nothing plays)", format!("the player has stopped: {}", text("liveRoutingStatusText")));
+    part("live, nothing plays any more", 3.0);
+    press("liveInputToggleBtn");
+    wait(app, 0.5);
+    check(text("liveRoutingStatusText") == "Live input idle" && text("liveInputToggleBtn") == "Start live input", format!("stopped: {}", text("liveRoutingStatusText")));
+}
+
+/// A room file loaded in the page sounds as it does in an engine made from the files themselves.
+fn room(app: &NSApplication, view: &PageView, level: &dyn Fn(&str) -> f32, check: &dyn Fn(bool, String)) {
+    use mac_core::{brir::Brir, mixer::mixer, simulated::LEVEL, sound::Settings};
+    let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../../test_suite");
+    let file = std::fs::read_dir(folder).ok().and_then(|d| d.flatten().map(|f| f.path()).find(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("BRIR"))));
+    let Some(bytes) = file.and_then(|p| std::fs::read(p).ok()) else { return check(false, "the reference room is not there".into()) };
+    let brir = Brir::from_wav("reference", &bytes).expect("the reference room");
+    page(view, || {
+        let file = webish::files::file("room.wav", "audio/wav", bytes);
+        if let Some(field) = webish::dom::node_of(&id("brirFileInput")) {
+            webish::dom::give_files(field, vec![file]);
+        }
+    });
+    view.run();
+    wait(app, 2.5);
+    let (preset, frames) = page(view, || {
+        let w = webish::dom::window();
+        (webish::object::to_json(&w.get("state").get("preset")).unwrap_or_default(), w.get("audioEngine").get("engineInfo").get("irFrames").number())
+    });
+    let settings = Settings { preset: preset.into(), brir: Some(brir.into()), limiter: false, ..Default::default() };
+    let (mut engine, desk) = mixer(&settings, 48000.0, 512, None).expect("the reference chain");
+    let (mut l, mut r) = (vec![0f32; 512], vec![0f32; 512]);
+    for n in 0..150 {
+        for (i, (l, r)) in l.iter_mut().zip(&mut r).enumerate() {
+            *l = LEVEL * (std::f32::consts::TAU * ((n * 512 + i) % 48) as f32 / 48.0).sin();
+            *r = *l;
+        }
+        engine.process(&mut l, &mut r);
+    }
+    let peak = |x: &[f32]| x.iter().fold(0f32, |m, x| m.max(x.abs()));
+    let (want, is) = ([peak(&l), peak(&r)], [level("left"), level("right")]);
+    let off = want.iter().zip(&is).map(|(a, b)| (20.0 * (b / a).log10()).abs()).fold(0.0, f32::max);
+    check(frames as usize == desk.plays().1 && frames > 0.0, format!("the room has {frames} frames, by the files {}", desk.plays().1));
+    check(off < 0.01, format!("with the room: {is:?}, by the files {want:?}"));
+}
+
+/// The window's own buttons in the page's top row, in both layouts and with every tab.
+fn top_row(app: &NSApplication, view: &PageView, dir: &str, check: &dyn Fn(bool, String)) {
+    use objc2_app_kit::NSWindowButton as B;
+    let Some(window) = view.window() else { return };
+    let Some(frame_view) = window.contentView().and_then(|v| unsafe { v.superview() }) else { return };
+    let all = [B::CloseButton, B::MiniaturizeButton, B::ZoomButton];
+    // In the page's pixels.
+    let lights = || all.map(|b| window.standardWindowButton(b).map(|b| {
+        let r = view.convertRect_fromView(b.bounds(), Some(&b));
+        (r.origin.x / ZOOM, r.origin.y / ZOOM, (r.origin.x + r.size.width) / ZOOM, (r.origin.y + r.size.height) / ZOOM)
+    }).unwrap_or_default());
+    // Whom macOS gives a click at a place of the page.
+    let hit = |x: f64, y: f64| frame_view.hitTest(frame_view.convertPoint_fromView(CGPoint { x: x * ZOOM, y: y * ZOOM }, Some(view)));
+    let before = window.frame();
+    for (width, name) in [(1440.0, "wide"), (760.0, "narrow")] {
+        window.setContentSize(CGSize { width, height: 900.0 });
+        wait(app, 0.8);
+        for tab in ["analyze", "live", "mushra", "spatial", "analyze"] {
+            page(view, || id(&format!("uiTabBtn-{tab}")).call("click", &[])).ok();
+            view.run();
+            wait(app, 0.4);
+            let l = lights();
+            // Nothing of the page that can be clicked or read lies under them.
+            let (x0, y0, x1, y1) = (l[0].0 - 4.0, l[0].1, l[2].2 + 4.0, l[2].3);
+            let under: Vec<String> = page(view, || {
+                webish::object::items(&webish::dom::document().call("querySelectorAll", &["button, select, input, h2, img, .rail-group".into()]).unwrap_or_default()).into_iter().filter(|e| {
+                    let r = e.call("getBoundingClientRect", &[]).unwrap_or_default();
+                    let g = |k: &str| r.get(k).number();
+                    g("width") > 0.0 && g("left") < x1 && g("right") > x0 && g("top") < y1 && g("bottom") > y0
+                }).map(|e| format!("{} {}", e.get("tagName").text(), e.get("id").text())).collect()
+            });
+            let whom = |x: f64, y: f64| hit(x, y).map(|v| std::ptr::eq(&*v as *const _ as *const u8, view as *const _ as *const u8)).unwrap_or(false);
+            let gets = l.iter().all(|r| !whom((r.0 + r.2) / 2.0, (r.1 + r.3) / 2.0));
+            check(under.is_empty() && gets && x0 > 0.0, format!("{name}, {tab}: buttons at {x0:.0} to {x1:.0}, {y0:.0} to {y1:.0}, over {under:?}; clicks reach them: {gets}"));
+            if name == "wide" {
+                let (lx, ly) = page(view, || {
+                    let logo = webish::dom::document().call("querySelector", &[".rail-logo img".into()]).unwrap_or_default();
+                    let r = logo.call("getBoundingClientRect", &[]).unwrap_or_default();
+                    (r.get("left").number(), r.get("top").number())
+                });
+let end = page(view, || id("rail").call("getBoundingClientRect", &[]).unwrap_or_default().get("bottom").number());
+                check(lx < x1 && (44.0..60.0).contains(&(end - ly)), format!("the logo is in the lower left corner: at {lx:.0}, {ly:.0} of {end:.0}"));
+            }
+            if name == "wide" || tab == "analyze" {
+                shot(view, &format!("{dir}/top-{name}-{tab}.png"));
+            }
+        }
+        if name == "wide" {
+            let (x, y) = place(view, "undoBtn", 0.5, 0.5);
+            let page_has_it = hit(x, y).is_some_and(|v| std::ptr::eq(&*v as *const _ as *const u8, view as *const _ as *const u8));
+            check(page_has_it && !view.on_bar(CGPoint { x, y }), "a button of the row still gets its clicks".into());
+            check(view.on_bar(CGPoint { x: 450.0, y: 8.0 }), "an empty place of the row moves the window".into());
+            check(!view.on_bar(CGPoint { x: 450.0, y: 300.0 }), "a place further down does not".into());
+        }
+    }
+    window.setFrame_display(before, true);
+    // The top edge in the other theme.
+    // SAFETY: constants of the framework.
+    for (name, look) in unsafe { [("light", objc2_app_kit::NSAppearanceNameAqua), ("dark", objc2_app_kit::NSAppearanceNameDarkAqua)] } {
+        objc2_app_kit::NSAppearanceCustomization::setAppearance(&*window, objc2_app_kit::NSAppearance::appearanceNamed(look).as_deref());
+        wait(app, 1.0);
+        let l = lights();
+        check((l[0].0 - crate::window::CORNER).abs() < 1.0 && ((l[0].1 + l[0].3) / 2.0 - 30.0).abs() < 1.5, format!("{name}: the buttons stay in the row: {:?}", l[0]));
+        shot(view, &format!("{dir}/edge-{name}.png"));
+    }
+    objc2_app_kit::NSAppearanceCustomization::setAppearance(&*window, None);
+    wait(app, 0.6);
+}
+
+/// The player bar with the bundled track, on a simulated output.
+fn tracks(app: &NSApplication, view: &PageView, dir: &str, part: &dyn Fn(&str, f64), check: &dyn Fn(bool, String)) {
+    let press = |name: &str| {
+        page(view, || id(name).call("click", &[])).ok();
+        view.run();
+    };
+    let slide = |name: &str, value: &str| {
+        page(view, || {
+            id(name).set("value", value);
+            id(name).call("dispatchEvent", &[webish::dom::event("input", true)])?;
+            id(name).call("dispatchEvent", &[webish::dom::event("change", true)])
+        }).ok();
+        view.run();
+    };
+    let text = |name: &str| page(view, || id(name).get("textContent").text().trim().to_string());
+    let el = |k: &str| page(view, || webish::dom::window().get("audioEl").get(k));
+    let at = || el("currentTime").number();
+    // Of half a second, for music has quiet moments.
+    let loud = || (0..10).map(|_| {
+        wait(app, 0.05);
+        page(view, || {
+            let mut x = [0f32; 2048];
+            ::page::levels(false, &mut x);
+            x.iter().fold(0f32, |m, x| m.max(x.abs()))
+        })
+    }).fold(0f32, f32::max);
+    let said = || page(view, || id("toastContainer").get("textContent").text());
+    // A file dropped on the player bar.
+    let song = concat!(env!("CARGO_MANIFEST_DIR"), "/../../test_suite/20 - 看花.flac");
+    let (x, y) = place(view, "audioTrackName", 0.5, 0.5);
+    let count = || page(view, || webish::object::length(&webish::dom::window().get("audioEngine").get("tracks")));
+    let old = count();
+    let takes = view.files_at(Some(CGPoint { x, y }), None) == objc2_app_kit::NSDragOperation::Copy;
+    let marked = page(view, || id("audioPlayerSection").get("className").text().contains("lg-drop-active"));
+    let refuses = view.files_at(Some(CGPoint { x: 1000.0, y: 300.0 }), None) == objc2_app_kit::NSDragOperation::None;
+    let unmarked = page(view, || !id("audioPlayerSection").get("className").text().contains("lg-drop-active"));
+    view.files_at(Some(CGPoint { x, y }), Some(vec![song.into()]));
+    wait(app, 0.4);
+    check(takes && marked && refuses && unmarked && count() == old + 1, format!("a file dropped on the player: {old} tracks, then {}; takes {takes}, marked {marked}, elsewhere not {refuses}, {unmarked}", count()));
+    press("unloadAudioBtn");
+    // Other parts have moved it.
+    slide("audioOutputVolSlider", "0");
+    wait(app, 0.4);
+    press("audioPlayPauseBtn");
+    wait(app, 2.0);
+    check(!el("paused").is_truthy() && at() > 0.8 && at() < 2.1, format!("the track plays: {} at {:.2} s of {} {}", text("audioTrackName"), at(), text("audioDuration"), said()));
+    let full = loud();
+    check(full > 0.001, format!("it is heard: {full}"));
+    slide("audioOutputVolSlider", "-60");
+    wait(app, 0.3);
+    check(loud() < full * 0.02, "the player's volume works".into());
+    slide("audioOutputVolSlider", "0");
+    slide("audioScrubber", "500");
+    wait(app, 1.0);
+    let length = el("duration").number();
+    check((at() - length / 2.0).abs() < 1.6, format!("a jump to the middle: {:.1} s of {length:.1}", at()));
+    part("a track plays, graph and meters open", 5.0);
+    shot(view, &format!("{dir}/track.png"));
+    press("audioPlayPauseBtn");
+    wait(app, 0.4);
+    let place = at();
+    wait(app, 0.6);
+    // What a room still echoes after a second is far below hearing.
+    let rest = loud();
+    check(el("paused").is_truthy() && at() == place && rest < 1e-4, format!("paused at {place:.2} s, silent: {rest:e}"));
+    press("audioPlayPauseBtn");
+    wait(app, 0.8);
+    check(at() > place && at() < place + 1.2, format!("goes on from there: {:.2} s", at()));
+    slide("audioScrubber", "998");
+    wait(app, 1.5);
+    check(el("ended").is_truthy() && el("paused").is_truthy(), format!("ends by itself at {:.1} s", at()));
+    wait(app, 4.0);
+    part("after the track", 2.0);
+}

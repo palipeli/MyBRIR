@@ -1,0 +1,353 @@
+//! The page logic in the window: hands it the events, lets its timers and tasks run, and opens the
+//! dialogs it asks for.
+
+use std::{cell::Cell, path::PathBuf, sync::{atomic::{AtomicBool, Ordering}, Arc}, time::Instant};
+
+use blitz_dom::BaseDocument;
+use blitz_traits::{events::*, node_id::NodeId, shell::{ClipboardError, ShellProvider}};
+use dispatch2::{DispatchQueue, DispatchTime};
+use objc2::{rc::Retained, MainThreadMarker};
+use objc2_app_kit::*;
+use objc2_foundation::*;
+use webish::{dom::{self, Wish}, files, object::method, promise, JsValue};
+
+use crate::window::{Logic, PageView};
+
+thread_local! {
+    /// The window's view, for what comes from outside of an event.
+    static VIEW: std::cell::RefCell<Option<Retained<PageView>>> = const { std::cell::RefCell::new(None) };
+    /// When the next look at the timers is planned.
+    static PLANNED: Cell<Option<Instant>> = const { Cell::new(None) };
+}
+
+/// The width of a slider's knob.
+const KNOB: f64 = 24.0;
+
+pub struct Page {
+    /// The slider that is held.
+    held: Option<NodeId>,
+    /// Where files are held now.
+    over: Option<NodeId>,
+}
+
+fn run_view() {
+    let view = VIEW.with_borrow(Clone::clone);
+    if let Some(v) = view {
+        v.run();
+    }
+}
+
+/// Runs what is due and plans the next time.
+fn turn() {
+    let next = promise::run_ready();
+    let Some(next) = next else { return };
+    if PLANNED.get().is_some_and(|p| p <= next && p > Instant::now()) {
+        return;
+    }
+    PLANNED.set(Some(next));
+    let wait = next.saturating_duration_since(Instant::now());
+    let at = DispatchTime::try_from(wait).unwrap_or(DispatchTime::NOW);
+    let _ = DispatchQueue::main().after(at, move || {
+        // A later plan has replaced this one, if it differs.
+        if PLANNED.get() == Some(next) {
+            PLANNED.set(None);
+            run_view();
+        }
+    });
+}
+
+/// The clipboard, for text fields.
+struct Shell;
+impl ShellProvider for Shell {
+    fn set_clipboard_text(&self, text: String) -> Result<(), ClipboardError> {
+        put_text(&text);
+        Ok(())
+    }
+    fn request_clipboard_text(&self) -> Result<(), ClipboardError> {
+        DispatchQueue::main().exec_async(|| {
+            let view = VIEW.with_borrow(Clone::clone);
+            if let (Some(v), Some(t)) = (view, clipboard()) {
+                v.send(UiEventData::Paste(t));
+            }
+        });
+        Ok(())
+    }
+}
+
+fn clipboard() -> Option<String> {
+    // SAFETY: a constant of the framework.
+    NSPasteboard::generalPasteboard().stringForType(unsafe { NSPasteboardTypeString }).map(|s| s.to_string())
+}
+fn put_text(text: &str) {
+    let p = NSPasteboard::generalPasteboard();
+    p.clearContents();
+    // SAFETY: as above.
+    p.setString_forType(&NSString::from_str(text), unsafe { NSPasteboardTypeString });
+}
+
+/// The display stays on until `release` of the result is called.
+fn keep_awake() -> JsValue {
+    let info = NSProcessInfo::processInfo();
+    let held = Cell::new(Some(info.beginActivityWithOptions_reason(NSActivityOptions::IdleDisplaySleepDisabled, &NSString::from_str("Live input"))));
+    let lock = JsValue::new(webish::value::Kind::Plain);
+    lock.set("release", method(move |_, _| {
+        if let Some(h) = held.take() {
+            // SAFETY: what `beginActivity` gave, once.
+            unsafe { info.endActivity(&h) };
+        }
+        Ok(promise::resolved(JsValue::Undefined))
+    }));
+    lock
+}
+
+/// A question in the system's way. `field`: with a text to edit.
+fn ask(text: &str, field: Option<&str>) -> Option<String> {
+    let mtm = MainThreadMarker::new()?;
+    let alert = NSAlert::new(mtm);
+    alert.setMessageText(&NSString::from_str(text));
+    alert.addButtonWithTitle(&NSString::from_str("OK"));
+    alert.addButtonWithTitle(&NSString::from_str("Cancel"));
+    let input = field.map(|f| {
+        let t = NSTextField::textFieldWithString(&NSString::from_str(f), mtm);
+        t.setFrame(NSRect { origin: NSPoint::ZERO, size: NSSize { width: 320.0, height: 24.0 } });
+        alert.setAccessoryView(Some(&t));
+        t
+    });
+    (alert.runModal() == NSAlertFirstButtonReturn).then(|| input.map(|t| t.stringValue().to_string()).unwrap_or_default())
+}
+
+fn kind_of(name: &str) -> &'static str {
+    match name.rsplit('.').next().unwrap_or_default().to_lowercase().as_str() {
+        "wav" => "audio/wav",
+        "flac" => "audio/flac",
+        "mp3" => "audio/mpeg",
+        "m4a" | "mp4" => "audio/mp4",
+        "ogg" | "opus" => "audio/ogg",
+        "txt" | "csv" | "tsv" => "text/plain",
+        "json" | "effetune_preset" => "application/json",
+        _ => "",
+    }
+}
+
+fn read(path: &std::path::Path) -> Option<JsValue> {
+    let name = path.file_name()?.to_string_lossy().into_owned();
+    match std::fs::read(path) {
+        Ok(b) => Some(files::file(&name, kind_of(&name), b)),
+        Err(e) => {
+            eprintln!("{}: {e}", path.display());
+            None
+        }
+    }
+}
+
+fn open_files(view: &PageView, field: NodeId) {
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let s = view.state().clone();
+    let (many, accept) = dom::enter(&mut s.doc.borrow_mut(), || (dom::attr(field, "multiple").is_some(), dom::attr(field, "accept").unwrap_or_default()));
+    let panel = NSOpenPanel::openPanel(mtm);
+    panel.setAllowsMultipleSelection(many);
+    panel.setCanChooseDirectories(false);
+    if panel.runModal() != NSModalResponseOK {
+        return;
+    }
+    let wanted: Vec<String> = accept.split(',').map(|a| a.trim().to_lowercase()).filter(|a| a.starts_with('.')).collect();
+    let chosen: Vec<PathBuf> = panel.URLs().iter().filter_map(|u| u.path()).map(|p| PathBuf::from(p.to_string())).collect();
+    // The page checks what it gets; endings it never takes are left out here.
+    let fits = |p: &PathBuf| wanted.is_empty() || accept.contains("/*") || wanted.iter().any(|w| p.to_string_lossy().to_lowercase().ends_with(w.as_str()));
+    let list: Vec<JsValue> = chosen.iter().filter(|p| fits(p)).filter_map(|p| read(p)).collect();
+    if !list.is_empty() {
+        dom::enter(&mut s.doc.borrow_mut(), || dom::give_files(field, list));
+        view.run();
+    }
+}
+
+fn save(name: &str, file: &JsValue) {
+    let (Some(mtm), Some(f)) = (MainThreadMarker::new(), file.host_ref::<files::File>()) else { return };
+    let panel = NSSavePanel::savePanel(mtm);
+    panel.setNameFieldStringValue(&NSString::from_str(name));
+    if panel.runModal() != NSModalResponseOK {
+        return;
+    }
+    let Some(path) = panel.URL().and_then(|u| u.path()) else { return };
+    if let Err(e) = std::fs::write(path.to_string(), &*f.bytes.borrow()) {
+        ask(&format!("Not saved: {e}"), None);
+    }
+}
+
+impl Page {
+    /// Starts the logic. `assets`: folders with the page's files. `keep`: where settings live;
+    /// without it nothing outlasts the app.
+    pub fn start(doc: &mut BaseDocument, assets: Vec<PathBuf>, keep: Option<PathBuf>) -> Page {
+        doc.set_shell_provider(Arc::new(Shell));
+        if let Some(folder) = keep {
+            files::keep_in(folder);
+        }
+        // Tasks can become ready on any thread.
+        let rung = Arc::new(AtomicBool::new(false));
+        promise::on_ready(move || {
+            if !rung.swap(true, Ordering::AcqRel) {
+                let rung = rung.clone();
+                DispatchQueue::main().exec_async(move || {
+                    rung.store(false, Ordering::Release);
+                    run_view();
+                });
+            }
+        });
+        dom::enter(doc, || {
+            webish::globals::install(assets);
+            let w = dom::window();
+            let text = |a: &[JsValue], i: usize| a.get(i).map(JsValue::text).unwrap_or_default();
+            w.set("confirm", method(move |_, a| Ok(ask(&text(a, 0), None).is_some().into())));
+            w.set("alert", method(move |_, a| {
+                ask(&text(a, 0), None);
+                Ok(JsValue::Undefined)
+            }));
+            w.set("prompt", method(move |_, a| Ok(ask(&text(a, 0), Some(&text(a, 1))).map_or(JsValue::Null, Into::into))));
+            let board = JsValue::new(webish::value::Kind::Plain);
+            board.set("writeText", method(move |_, a| {
+                put_text(&text(a, 0));
+                Ok(promise::resolved(JsValue::Undefined))
+            }));
+            board.set("readText", method(|_, _| Ok(promise::resolved(clipboard().unwrap_or_default().into()))));
+            w.get("navigator").set("clipboard", board);
+            let awake = JsValue::new(webish::value::Kind::Plain);
+            awake.set("request", method(|_, _| Ok(promise::resolved(keep_awake()))));
+            w.get("navigator").set("wakeLock", awake);
+            page::start();
+            // `MYBRIR_ONE_PICTURE`: all in the page's picture, to compare with.
+            if std::env::var_os("MYBRIR_ONE_PICTURE").is_none() {
+                page::live_layers();
+            }
+        });
+        Page { held: None, over: None }
+    }
+
+    /// The view exists: timers and tasks may run.
+    pub fn shown_in(view: &Retained<PageView>) {
+        VIEW.set(Some(view.clone()));
+        view.run();
+    }
+
+    /// What the layout library does not do by itself: sliders and the arrows of number fields.
+    fn field(&mut self, chain: &[NodeId], event: &DomEvent) -> bool {
+        let Some(&target) = chain.iter().find(|n| !dom::tag_of(**n).is_empty()) else { return false };
+        let kind = (dom::tag_of(target) == "input").then(|| dom::attr(target, "type")).flatten().unwrap_or_default();
+        if dom::attr(target, "disabled").is_some() && self.held.is_none() {
+            return false;
+        }
+        match &event.data {
+            DomEventData::PointerDown(p) if p.button == MouseEventButton::Main => match kind.as_str() {
+                "range" => {
+                    self.held = Some(target);
+                    dom::with(|d| d.set_pointer_capture(target, p.id));
+                    dom::slide(target, p.coords.client_x as f64, KNOB);
+                }
+                "number" => {
+                    let r = webish::web::Element::from(dom::element(target)).get_bounding_client_rect();
+                    // The arrows, at the end of the field.
+                    let (x, y) = (p.coords.client_x as f64, p.coords.client_y as f64);
+                    if (r.right() - 20.0..r.right() - 5.0).contains(&x) {
+                        dom::step(target, if y < r.top() + r.height() / 2.0 { 1.0 } else { -1.0 });
+                        dom::fire(target, "change");
+                        return true;
+                    }
+                }
+                _ => {}
+            },
+            DomEventData::PointerMove(p) => {
+                if let Some(s) = self.held {
+                    dom::slide(s, p.coords.client_x as f64, KNOB);
+                }
+            }
+            DomEventData::PointerUp(_) | DomEventData::PointerCancel(_) => {
+                if let Some(s) = self.held.take() {
+                    dom::fire(s, "change");
+                }
+            }
+            DomEventData::KeyDown(k) if kind == "range" || kind == "number" => {
+                use keyboard_types::{Key, NamedKey as N};
+                let by = match &k.key {
+                    Key::Named(N::ArrowUp) => 1.0,
+                    Key::Named(N::ArrowDown) => -1.0,
+                    Key::Named(N::ArrowRight) if kind == "range" => 1.0,
+                    Key::Named(N::ArrowLeft) if kind == "range" => -1.0,
+                    _ => return false,
+                };
+                dom::step(target, by);
+                dom::fire(target, "change");
+                return true;
+            }
+            DomEventData::Click(_) => return dom::asks_window(target),
+            _ => {}
+        }
+        false
+    }
+}
+
+impl Logic for Page {
+    fn event(&mut self, doc: &mut BaseDocument, chain: &[NodeId], event: &DomEvent) -> bool {
+        dom::enter(doc, || {
+            let stop = dom::dispatch(chain, event) || self.field(chain, event);
+            turn();
+            stop
+        })
+    }
+    fn chosen(&mut self, doc: &mut BaseDocument, select: NodeId, value: &str) {
+        dom::enter(doc, || {
+            dom::chosen_by_hand(select, value);
+            turn();
+        });
+    }
+    fn files(&mut self, doc: &mut BaseDocument, at: Option<NodeId>, dropped: Option<Vec<PathBuf>>) -> bool {
+        dom::enter(doc, || {
+            let send = |to: NodeId, kind: &str, files: Vec<JsValue>| {
+                let e = dom::event(kind, true);
+                let data = JsValue::new(webish::value::Kind::Plain);
+                data.set("files", JsValue::array(files));
+                e.set("dataTransfer", data);
+                dom::send(&dom::element(to), &e)
+            };
+            if let Some(old) = self.over.take().filter(|o| Some(*o) != at) {
+                send(old, "dragleave", Vec::new());
+            }
+            let Some(at) = at else { return false };
+            let Some(paths) = dropped else {
+                self.over = Some(at);
+                return send(at, "dragover", Vec::new());
+            };
+            let list: Vec<JsValue> = paths.iter().filter_map(|p| read(p)).collect();
+            !list.is_empty() && send(at, "drop", list)
+        })
+    }
+    fn frame(&mut self, doc: &mut BaseDocument) {
+        dom::enter(doc, || {
+            dom::run_frames();
+            turn();
+            dom::show_menus();
+        });
+        dom::take_touched();
+    }
+    fn turn(&mut self, doc: &mut BaseDocument) {
+        dom::enter(doc, turn);
+    }
+    fn laid_out(&mut self, doc: &mut BaseDocument) -> bool {
+        dom::enter(doc, page::laid_out)
+    }
+    fn resized(&mut self, doc: &mut BaseDocument) {
+        dom::enter(doc, webish::globals::surroundings_changed);
+    }
+    fn wants_frame(&self) -> bool {
+        dom::frames_wanted() || dom::take_touched()
+    }
+    fn after(&mut self) -> Option<Box<dyn FnOnce(&PageView)>> {
+        let list = dom::wishes();
+        (!list.is_empty()).then(|| Box::new(move |view: &PageView| {
+            for w in list {
+                match w {
+                    Wish::Files(field) => open_files(view, field),
+                    Wish::Save(name, file) => save(&name, &file),
+                }
+            }
+        }) as Box<dyn FnOnce(&PageView)>)
+    }
+}

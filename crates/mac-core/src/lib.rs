@@ -1,0 +1,14 @@
+//! The macOS app without its window.
+
+pub mod brir;
+pub mod chain;
+#[cfg(target_os = "macos")]
+pub mod deck;
+pub mod follow;
+pub mod mixer;
+#[cfg(target_os = "macos")]
+mod real;
+pub mod scope;
+pub mod service;
+pub mod simulated;
+pub mod sound;

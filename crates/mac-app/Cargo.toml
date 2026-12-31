@@ -1,0 +1,52 @@
+[package]
+name = "mac-app"
+version = "0.1.0"
+edition = "2021"
+description = "The native macOS app: window, controls drawn to the web design, graph"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+kurbo = "0.13"
+mac-audio = { path = "../mac-audio" }
+mac-core = { path = "../mac-core" }
+page = { path = "../page" }
+webish = { path = "../webish" }
+# The page: styles (Stylo), layout (taffy) and text (parley) of the web app's own HTML and CSS,
+# and the walk over it that calls our drawing (`screen.rs`). Native Rust, no browser. A beta: exact pins.
+anyrender = "0.16.0"
+blitz-dom = { version = "=0.3.0-beta.8", default-features = false, features = ["svg", "system-fonts", "file-input", "custom-widget", "text-transform-icu"] }
+blitz-html = "=0.3.0-beta.8"
+blitz-paint = { version = "=0.3.0-beta.8", features = ["custom-widget"] }
+blitz-traits = "=0.3.0-beta.8"
+keyboard-types = "0.8"
+peniko = "0.6.1"
+skrifa = "0.50.0"
+style_config = { package = "stylo_static_prefs", version = "0.26.0" }
+serde_json.workspace = true
+block2 = "0.6"
+cursor-icon = "1.2.0"
+dispatch2 = "0.3.1"
+objc2.workspace = true
+objc2-foundation.workspace = true
+objc2-core-foundation.workspace = true
+objc2-core-graphics.workspace = true
+objc2-core-text.workspace = true
+objc2-io-surface.workspace = true
+objc2-metal = { version = "0.3.2", features = ["objc2-io-surface"] }
+objc2-app-kit.workspace = true
+objc2-quartz-core.workspace = true
+
+[[bin]]
+name = "ui-spike"
+path = "src/bin/ui_spike.rs"
+
+[[bin]]
+name = "page-shot"
+path = "src/bin/page_shot.rs"
+
+[[bin]]
+name = "mybrir"
+path = "src/main.rs"
+
+[[bin]]
+name = "page-run"
+path = "src/bin/page_run.rs"

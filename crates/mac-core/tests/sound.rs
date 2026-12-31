@@ -1,0 +1,220 @@
+//! The native chain against the web app's, and changes while it plays.
+
+use std::{alloc::{GlobalAlloc, Layout, System}, cell::Cell, path::Path, sync::Arc};
+
+
+use mac_core::{chain, brir::{resample, Brir}, mixer::mixer, sound::{load_apo, load_preset, Settings}};
+use serde_json::{json, Value};
+
+thread_local!(static COUNTED: Cell<Option<usize>> = const { Cell::new(None) });
+
+struct Counting;
+#[global_allocator]
+static MEMORY: Counting = Counting;
+
+fn count() {
+    let _ = COUNTED.try_with(|c| c.set(c.get().map(|n| n + 1)));
+}
+
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, l: Layout) -> *mut u8 {
+        count();
+        System.alloc(l)
+    }
+    unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
+        count();
+        System.dealloc(p, l)
+    }
+}
+
+fn read(path: &str) -> Vec<u8> {
+    std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(path)).unwrap()
+}
+
+fn text(path: &str) -> String {
+    String::from_utf8(read(path)).unwrap()
+}
+
+fn room() -> Arc<Brir> {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test_suite");
+    let file = std::fs::read_dir(dir).unwrap().map(|f| f.unwrap().path()).find(|p| p.file_name().unwrap().to_str().unwrap().starts_with("BRIR")).unwrap();
+    Arc::new(Brir::from_wav("reference", &std::fs::read(file).unwrap()).unwrap())
+}
+
+fn factory() -> Settings {
+    let preset = load_preset(&text("test_suite/Michelle's RED tuning.effetune_preset")).unwrap();
+    Settings { preset: Arc::new(preset), brir: Some(room()), ..Default::default() }
+}
+
+fn noise(n: usize) -> [Vec<f32>; 2] {
+    let mut seed = 7u32;
+    [(); 2].map(|_| {
+        (0..n)
+            .map(|_| {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                (seed as i32) as f32 / 2147483648.0 * 0.1
+            })
+            .collect()
+    })
+}
+
+/// The same values, 1 and 1.0 alike.
+fn same(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Number(a), Value::Number(b)) => a.as_f64() == b.as_f64(),
+        (Value::Array(a), Value::Array(b)) => a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same(a, b)),
+        (Value::Object(a), Value::Object(b)) => a.len() == b.len() && a.iter().all(|(k, v)| b.get(k).is_some_and(|w| same(v, w))),
+        _ => a == b,
+    }
+}
+
+#[test]
+fn factory_preset_gives_the_pages_chain() {
+    let reference: Value = serde_json::from_str(&text("tests/reference/briq-chain.json")).unwrap();
+    let s = factory();
+    let chain = chain::chain(&s.preset, true, &Value::Null, s.options).unwrap();
+    assert!(same(&json!(chain.stages), &reference), "{:#}\n{:#}", json!(chain.stages), reference);
+}
+
+/// Settings changed while playing end in the same sound as if they had been there from the start.
+#[test]
+fn changes_arrive_and_settle() {
+    let (rate, block) = (48000.0, 512);
+    let mut edited = factory();
+    let mut preset = (*edited.preset).clone();
+    preset["pipeline"][5]["parameters"]["g0"] = json!(-3.0);
+    edited.preset = Arc::new(preset);
+    let mut with_apo = edited.clone();
+    with_apo.apo = Arc::new(load_apo("Preamp: -4 dB\nFilter 1: ON PK Fc 1000 Hz Gain 6 dB Q 1.41"));
+    let mut quiet = with_apo.clone();
+    (quiet.gain_db, quiet.limiter) = (-6.0, false);
+    let off = Settings { on: false, ..quiet.clone() };
+    let steps = [factory(), edited, with_apo, quiet, off, factory()];
+
+    let n = 94 * block;
+    let input = noise(n);
+    let (mut playing, mut desk) = mixer(&steps[0], rate, block, None).unwrap();
+    for (i, settings) in steps.iter().enumerate() {
+        assert!(desk.apply(settings).unwrap());
+        let (mut a, mut b) = (input.clone(), input.clone());
+        let (mut fresh, _keep) = mixer(settings, rate, block, None).unwrap();
+        for at in (0..n).step_by(block) {
+            let end = (at + block).min(n);
+            COUNTED.set(Some(0));
+            let [l, r] = &mut a;
+            playing.process(&mut l[at..end], &mut r[at..end]);
+            assert_eq!(COUNTED.replace(None), Some(0), "the audio thread allocated or freed");
+            let [l, r] = &mut b;
+            fresh.process(&mut l[at..end], &mut r[at..end]);
+        }
+        // The room's tail of the input before has gone after 26,424 frames.
+        let from = 40000;
+        let (mut error, mut power) = (0.0f64, 0.0f64);
+        for (x, y) in a.iter().zip(&b).flat_map(|(a, b)| a[from..].iter().zip(&b[from..])) {
+            error += ((x - y) as f64).powi(2);
+            power += (*y as f64).powi(2);
+        }
+        let db = 10.0 * (error / power).max(1e-30).log10();
+        assert!(db < -100.0, "step {i}: {db:.1} dB");
+    }
+    desk.tidy();
+}
+
+/// A change does not click: no jump larger than the signal has anyway.
+#[test]
+fn changes_do_not_click() {
+    let rate = 48000.0;
+    let quiet = |on, apo: &str| Settings { on, apo: Arc::new(load_apo(apo)), limiter: false, ..Default::default() };
+    let steps = [quiet(true, "Preamp: 0 dB"), quiet(false, ""), quiet(true, "Preamp: -12 dB"), quiet(true, "Preamp: -1 dB"), quiet(true, "Filter: ON LS Fc 100 Hz Gain 9 dB Q 0.7")];
+    let (mut m, mut desk) = mixer(&steps[0], rate, 256, None).unwrap();
+    let mut out = Vec::new();
+    for block in 0..steps.len() * 20 {
+        if block % 20 == 7 {
+            desk.apply(&steps[block / 20]).unwrap();
+        }
+        let mut l: Vec<f32> = (0..256).map(|i| ((block * 256 + i) as f32 * 0.02).sin() * 0.3).collect();
+        let mut r = l.clone();
+        m.process(&mut l, &mut r);
+        out.extend(l);
+    }
+    // Of a sine of amplitude 0.85 at most (+9 dB): its second difference.
+    let worst = out.windows(3).skip(300).map(|w| (w[0] - 2.0 * w[1] + w[2]).abs()).fold(0.0, f32::max);
+    assert!(worst < 0.002, "{worst}");
+}
+
+#[test]
+fn a_room_at_another_rate_keeps_its_level() {
+    let x: Vec<f32> = (0..44100).map(|i| (i as f32 * 440.0 * std::f32::consts::TAU / 44100.0).sin()).collect();
+    let y = resample(&x, 44100.0, 48000.0);
+    assert_eq!(y.len(), 48000);
+    let worst = (1000..47000).map(|i| (y[i] - (i as f32 * 440.0 * std::f32::consts::TAU / 48000.0).sin()).abs()).fold(0.0, f32::max);
+    assert!(worst < 2e-3, "{worst}");
+    assert!(Brir::from_wav("x", b"nothing").is_err());
+}
+
+#[test]
+fn an_unexpected_block_is_silent_and_reported() {
+    let (mut m, desk) = mixer(&factory(), 48000.0, 512, None).unwrap();
+    let mut x = [vec![0.1; 512], vec![0.1; 512]];
+    let mut call = |m: &mut mac_core::mixer::Mixer, n: usize| {
+        let [l, r] = &mut x;
+        m.process(&mut l[..n], &mut r[..n]);
+        l[..n].iter().all(|x| *x == 0.0)
+    };
+    assert!(!call(&mut m, 512) && desk.misfit().is_none());
+    assert!(call(&mut m, 480) && desk.misfit() == Some(480));
+    // Of any length, it plays all.
+    let (mut m, desk) = mixer(&factory(), 48000.0, 0, None).unwrap();
+    for _ in 0..4 {
+        call(&mut m, 480);
+        call(&mut m, 512);
+    }
+    assert!(!call(&mut m, 333) && desk.misfit().is_none());
+}
+
+/// Volume and mute glide, and a mute is silence. Eight blocks: a fade of the engine, then one of the gain.
+#[test]
+fn volume_and_mute() {
+    let plain = Settings { limiter: false, ..Default::default() };
+    let (mut m, mut desk) = mixer(&plain, 48000.0, 512, None).unwrap();
+    let mut last = 0.5;
+    let mut play = |m: &mut mac_core::mixer::Mixer| {
+        let mut x = [vec![0.5; 512], vec![0.5; 512]];
+        for _ in 0..8 {
+            x = [vec![0.5; 512], vec![0.5; 512]];
+            let [l, r] = &mut x;
+            m.process(l, r);
+            assert_eq!(l, r);
+            for x in l {
+                assert!((*x - last).abs() < 0.002, "a jump from {last} to {x}");
+                last = *x;
+            }
+        }
+        x[0][511]
+    };
+    assert_eq!(play(&mut m), 0.5);
+    for (settings, want) in [
+        (Settings { gain_db: -20.0, ..plain.clone() }, 0.05),
+        (Settings { muted: true, ..plain.clone() }, 0.0),
+        (Settings { gain_db: 5.0, on: false, ..plain.clone() }, 0.5 * 10f32.powf(0.25)),
+        (plain.clone(), 0.5),
+    ] {
+        assert!(desk.apply(&settings).unwrap());
+        assert!((play(&mut m) - want).abs() < 1e-6);
+    }
+}
+
+/// Rendered at once it is what plays, but for the time the room's convolver needs.
+#[test]
+fn a_rendered_track_is_what_plays() {
+    let settings = Settings { limiter: false, ..factory() };
+    let [l, r] = noise(40 * 512);
+    let [a, b] = mac_core::mixer::render(&settings, 48000.0, &l, &r).unwrap();
+    let (mut m, _desk) = mixer(&settings, 48000.0, 512, None).unwrap();
+    let (mut x, mut y) = (l.clone(), r.clone());
+    for (x, y) in x.chunks_mut(512).zip(y.chunks_mut(512)) {
+        m.process(x, y);
+    }
+    let worst = a.iter().zip(&x).chain(b.iter().zip(&y)).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+    assert!(a.len() == l.len() && worst < 1e-5, "{worst}");
+}

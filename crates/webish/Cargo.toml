@@ -1,0 +1,24 @@
+[package]
+name = "webish"
+version = "0.1.0"
+edition = "2021"
+description = "Native stand-ins, by the same names, for the few browser things the page logic uses: values, promises, timers, elements, canvas. No JavaScript is run"
+
+[lib]
+bench = false
+
+[dependencies]
+indexmap = "2"
+serde.workspace = true
+serde_json.workspace = true
+blitz-dom = { version = "=0.3.0-beta.8", default-features = false, features = ["svg", "system-fonts", "file-input", "custom-widget", "text-transform-icu"] }
+blitz-traits = "=0.3.0-beta.8"
+anyrender = "0.16.0"
+kurbo = "0.13"
+peniko = "0.6.1"
+parley = "0.14.0"
+stylo = "=0.26.0"
+keyboard-types = "0.8"
+
+[dev-dependencies]
+blitz-html = "=0.3.0-beta.8"

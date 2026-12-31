@@ -1,0 +1,13 @@
+[package]
+name = "stand-in-wasm-bindgen-futures"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "Our native stand-in, see crates/webish. Not the crate of this name on crates.io"
+
+[lib]
+bench = false
+doctest = false
+
+[dependencies]
+webish = { path = "../../webish" }

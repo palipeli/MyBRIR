@@ -1,0 +1,19 @@
+[package]
+name = "mac-audio"
+version = "0.1.0"
+edition = "2021"
+description = "System audio on macOS: process tap, private aggregate device and the audio callback"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+rtrb = "0.4.1"
+briq = { path = "../briq", default-features = false }
+objc2.workspace = true
+objc2-foundation.workspace = true
+objc2-core-foundation.workspace = true
+objc2-core-audio.workspace = true
+objc2-core-audio-types.workspace = true
+
+[[bin]]
+name = "tap-spike"
+path = "src/bin/tap_spike.rs"

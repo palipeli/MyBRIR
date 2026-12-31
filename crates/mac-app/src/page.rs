@@ -1,0 +1,91 @@
+//! The page: the web app's HTML and CSS, styled and laid out by `blitz-dom`.
+
+use std::{path::PathBuf, sync::{Arc, Once}};
+
+use blitz_dom::{BaseDocument, DocumentConfig, FontContext};
+use blitz_html::HtmlDocument;
+use blitz_traits::{net::{NetHandler, NetProvider, Request}, shell::{ColorScheme, Viewport}};
+
+/// Serves the page's files from a folder; nothing is ever loaded from the network.
+struct Folder(PathBuf);
+
+impl NetProvider for Folder {
+    fn fetch(&self, _: usize, request: Request, handler: Box<dyn NetHandler>) {
+        let url = request.url.to_string();
+        if let Some(data) = url.strip_prefix("data:") {
+            let (kind, body) = data.split_once(',').unwrap_or(("", data));
+            let bytes = if kind.ends_with(";base64") { None } else { Some(unescaped(body)) };
+            return match bytes {
+                Some(b) => handler.bytes(url.clone(), b.into()),
+                None => handler.error(url.clone(), "base64 is not used here".into()),
+            };
+        }
+        let path = self.0.join(request.url.path().trim_start_matches('/'));
+        match std::fs::read(&path) {
+            Ok(b) => handler.bytes(url, b.into()),
+            Err(e) => handler.error(url, format!("{}: {e}", path.display())),
+        }
+    }
+}
+
+fn unescaped(s: &str) -> Vec<u8> {
+    let (b, mut out, mut i) = (s.as_bytes(), Vec::new(), 0);
+    while i < b.len() {
+        let code = (b[i] == b'%').then(|| s.get(i + 1..i + 3).and_then(|h| u8::from_str_radix(h, 16).ok())).flatten();
+        out.push(code.unwrap_or(b[i]));
+        i += if code.is_some() { 3 } else { 1 };
+    }
+    out
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Size {
+    /// CSS pixels.
+    pub width: f64,
+    pub height: f64,
+    pub scale: f64,
+    pub dark: bool,
+}
+
+impl Size {
+    pub fn viewport(self) -> Viewport {
+        let scheme = if self.dark { ColorScheme::Dark } else { ColorScheme::Light };
+        Viewport::new((self.width * self.scale).round() as u32, (self.height * self.scale).round() as u32, self.scale as f32, scheme)
+    }
+}
+
+/// The name of an attribute.
+pub fn name(s: &str) -> blitz_dom::QualName {
+    blitz_dom::QualName::new(None, blitz_dom::ns!(), s.into())
+}
+
+/// `html` with its styles inside. `folder` has the pictures it names, `fonts` are TTF files.
+pub fn load(html: &str, folder: PathBuf, fonts: &[Vec<u8>], size: Size) -> BaseDocument {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        // The page's rules use both; `blitz-dom` leaves them off.
+        style_config::set_pref!("layout.css.has-selector.enabled", true);
+        style_config::set_pref!("layout.css.nth-child-of.enabled", true);
+    });
+    let mut context = FontContext::new();
+    for font in fonts {
+        context.collection.register_fonts(font.clone().into(), None);
+    }
+    webish::canvas::set_fonts(context.clone());
+    let config = DocumentConfig {
+        viewport: Some(size.viewport()),
+        base_url: Some("http://app/index.html".into()),
+        net_provider: Some(Arc::new(Folder(folder))),
+        font_ctx: Some(context),
+        // For `innerHTML`.
+        html_parser_provider: Some(Arc::new(blitz_html::HtmlProvider)),
+        ..Default::default()
+    };
+    let mut doc = HtmlDocument::from_html(html, config).into_inner();
+    // Pictures arrive as messages.
+    for _ in 0..2 {
+        doc.handle_messages();
+        doc.resolve_frame(Default::default());
+    }
+    doc
+}

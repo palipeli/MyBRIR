@@ -1,0 +1,68 @@
+//! The page logic of the web app's `ui-core`, native. Its files stay as close to the original as
+//! they can, so that later changes there can be taken over (UPSTREAM.md).
+#![recursion_limit = "256"]
+
+mod app;
+mod ash_host;
+mod dom;
+mod graph_render;
+mod html;
+mod js;
+mod layout;
+mod live_island;
+mod meters;
+mod peq;
+mod peq_handlers;
+mod peq_island;
+mod preset_library;
+mod recorder;
+mod room_drawer;
+mod room_preview;
+mod spatial;
+mod spectrum;
+mod theme;
+mod track_list;
+
+/// What plays: `connect` before `start`, `end` before the app ends, `system` for what macOS tells.
+pub use app::sound::{connect, end, system};
+
+/// The last samples that were played, for checks.
+pub fn levels(right: bool, to: &mut [f32]) {
+    app::sound::last(right as usize, to);
+}
+
+/// Starts everything, in the web app's order. Call it inside of `webish::dom::enter`, after
+/// `webish::globals::install`.
+pub fn start() {
+    let window = web_sys::window().expect("the page");
+    app::init();
+    theme::init(&window);
+    peq_handlers::init(&window);
+    peq_island::init(&window);
+    preset_library::init_island(&window);
+    live_island::init(&window);
+    graph_render::init(&window);
+    spectrum::init(&window);
+    meters::init(&window);
+    layout::init(&window);
+    room_drawer::init(&window);
+    room_preview::init(&window);
+    track_list::init(&window);
+    spatial::init(&window);
+    recorder::init(&window);
+    app::begin();
+}
+
+/// For a window that shows them by itself: what moves with the sound leaves the page's picture.
+pub fn live_layers() {
+    for name in ["spectrumCanvas", "playerMeters", "audioScrubFill", "spatialSeekFill"] {
+        webish::canvas::make_live(&js::id(name).0);
+    }
+    app::live::draw_dot_by_itself();
+}
+
+/// After each layout: what depends on places and sizes. True if the page has changed by it.
+pub fn laid_out() -> bool {
+    let sizes = webish::dom::tell_sizes();
+    peq_island::fill_near() || sizes
+}

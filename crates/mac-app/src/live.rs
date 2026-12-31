@@ -1,0 +1,287 @@
+//! What moves all the time (spectrum, level meters, the blinking dot), in layers of its own over the
+//! page's picture: a new spectrum draws nothing of the graph below it. The spectrum goes to the window
+//! server as shapes, without a picture in our memory. What the page has on top of such a canvas gets
+//! small pictures over it, so that all looks as if drawn in one.
+
+use anyrender::{recording::{RenderCommand, Scene}, Paint, PaintScene};
+use kurbo::{Affine, BezPath, PathEl, Rect, Shape};
+use objc2::{rc::Retained, runtime::AnyObject};
+use objc2_core_foundation::{CFRetained, CGPoint, CGRect, CGSize};
+use objc2_core_graphics::{CGColor, CGMutablePath, CGPath};
+use objc2_foundation::{NSArray, NSNumber};
+use objc2_io_surface::IOSurfaceRef;
+use objc2_quartz_core::*;
+use peniko::{color::Srgb, Color, GradientKind};
+
+use crate::{frame::{Frame, Live, Which}, screen::Resources, metal::Painter, tiles::surface};
+
+/// A command as a layer.
+enum Piece {
+    /// Filled or stroked in one colour.
+    Plain(Retained<CAShapeLayer>),
+    /// A gradient, seen through a shape.
+    Graded(Retained<CAGradientLayer>, Retained<CAShapeLayer>),
+}
+
+struct Top {
+    layer: Retained<CALayer>,
+    area: Rect,
+    surface: CFRetained<IOSurfaceRef>,
+}
+
+struct Shown {
+    live: Live,
+    /// Lets nothing out of the hole.
+    holder: Retained<CALayer>,
+    pieces: Vec<Piece>,
+    /// Two pictures in turn, for what is no shape: text. And what it shows.
+    picture: Option<Retained<CALayer>>,
+    drawn: Vec<RenderCommand>,
+    surfaces: Vec<CFRetained<IOSurfaceRef>>,
+    top: Vec<Top>,
+}
+
+#[derive(Default)]
+pub struct Lives {
+    all: Vec<Shown>,
+    /// Device pixels to a point.
+    scale: f64,
+}
+
+fn cg(r: Rect, scale: f64) -> CGRect {
+    CGRect { origin: CGPoint { x: r.x0 / scale, y: r.y0 / scale }, size: CGSize { width: r.width() / scale, height: r.height() / scale } }
+}
+
+fn colour(c: Color) -> CFRetained<CGColor> {
+    let [r, g, b, a] = c.components;
+    CGColor::new_srgb(r as f64, g as f64, b as f64, a as f64)
+}
+
+fn path(p: &BezPath, at: Affine) -> CFRetained<CGMutablePath> {
+    let out = CGMutablePath::new();
+    let (o, t) = (Some(&*out), std::ptr::null());
+    for e in (at * p.clone()).elements() {
+        // SAFETY: no transform is given.
+        unsafe {
+            match *e {
+                PathEl::MoveTo(p) => CGMutablePath::move_to_point(o, t, p.x, p.y),
+                PathEl::LineTo(p) => CGMutablePath::add_line_to_point(o, t, p.x, p.y),
+                PathEl::QuadTo(a, p) => CGMutablePath::add_quad_curve_to_point(o, t, a.x, a.y, p.x, p.y),
+                PathEl::CurveTo(a, b, p) => CGMutablePath::add_curve_to_point(o, t, a.x, a.y, b.x, b.y, p.x, p.y),
+                PathEl::ClosePath => CGMutablePath::close_subpath(o),
+            }
+        }
+    }
+    out
+}
+
+/// Whether layers can show it: fills and undashed lines in one colour, and fills with an upright or
+/// level gradient.
+fn is_shape(c: &RenderCommand) -> bool {
+    match c {
+        RenderCommand::Fill(c) => match &c.brush {
+            Paint::Solid(_) => true,
+            Paint::Gradient(g) => matches!(g.kind, GradientKind::Linear(_)) && c.brush_transform.is_none(),
+            _ => false,
+        },
+        RenderCommand::Stroke(c) => matches!(c.brush, Paint::Solid(_)) && c.style.dash_pattern.is_empty(),
+        _ => false,
+    }
+}
+
+impl Shown {
+    fn new(parent: &CALayer, live: Live) -> Shown {
+        let holder = CALayer::new();
+        holder.setMasksToBounds(true);
+        holder.setZPosition(1.0);
+        parent.addSublayer(&holder);
+        Shown { live, holder, pieces: Vec::new(), picture: None, drawn: Vec::new(), surfaces: Vec::new(), top: Vec::new() }
+    }
+
+    fn remove(self) {
+        self.holder.removeFromSuperlayer();
+        self.top.iter().for_each(|t| t.layer.removeFromSuperlayer());
+    }
+
+    fn clear(&mut self) {
+        for p in self.pieces.drain(..) {
+            match p {
+                Piece::Plain(l) => l.removeFromSuperlayer(),
+                Piece::Graded(l, _) => l.removeFromSuperlayer(),
+            }
+        }
+    }
+
+    /// `at`: from the canvas's pixels to points of the holder.
+    fn shapes(&mut self, list: &[RenderCommand], at: Affine, scale: f64) {
+        let fits = |p: &Piece, c: &RenderCommand| matches!(p, Piece::Graded(..)) == matches!(c, RenderCommand::Fill(c) if matches!(c.brush, Paint::Gradient(_)));
+        if self.pieces.len() != list.len() || !self.pieces.iter().zip(list).all(|(p, c)| fits(p, c)) {
+            self.clear();
+            for c in list {
+                let shape = CAShapeLayer::new();
+                shape.setContentsScale(scale);
+                self.pieces.push(if matches!(c, RenderCommand::Fill(c) if matches!(c.brush, Paint::Gradient(_))) {
+                    let g = CAGradientLayer::new();
+                    // SAFETY: the mask belongs to no other layer.
+                    unsafe { g.setMask(Some(&shape)) };
+                    self.holder.addSublayer(&g);
+                    Piece::Graded(g, shape)
+                } else {
+                    self.holder.addSublayer(&shape);
+                    Piece::Plain(shape)
+                });
+            }
+        }
+        for (p, c) in self.pieces.iter().zip(list) {
+            match (p, c) {
+                (Piece::Plain(l), RenderCommand::Fill(c)) => {
+                    let Paint::Solid(brush) = &c.brush else { continue };
+                    l.setPath(Some(&path(&c.shape, at * c.transform)));
+                    l.setFillColor(Some(&colour(*brush)));
+                    l.setStrokeColor(None);
+                }
+                (Piece::Plain(l), RenderCommand::Stroke(c)) => {
+                    let Paint::Solid(brush) = &c.brush else { continue };
+                    let t = at * c.transform;
+                    l.setPath(Some(&path(&c.shape, t)));
+                    l.setFillColor(None);
+                    l.setStrokeColor(Some(&colour(*brush)));
+                    l.setLineWidth(c.style.width * t.determinant().abs().sqrt());
+                }
+                (Piece::Graded(l, mask), RenderCommand::Fill(c)) => {
+                    let Paint::Gradient(g) = &c.brush else { continue };
+                    let GradientKind::Linear(line) = g.kind else { continue };
+                    let t = at * c.transform;
+                    let all = self.holder.bounds();
+                    l.setFrame(all);
+                    mask.setFrame(all);
+                    mask.setPath(Some(&path(&c.shape, t)));
+                    // As shares of the layer.
+                    let place = |p: kurbo::Point| {
+                        let p = t * p;
+                        CGPoint { x: p.x / all.size.width.max(1e-9), y: p.y / all.size.height.max(1e-9) }
+                    };
+                    l.setStartPoint(place(line.start));
+                    l.setEndPoint(place(line.end));
+                    let colours: Vec<CFRetained<CGColor>> = g.stops.iter().map(|s| colour(s.color.to_alpha_color::<Srgb>())).collect();
+                    // SAFETY: Core Foundation's objects are objects of Objective-C, too.
+                    let colours: Vec<&AnyObject> = colours.iter().map(|c| unsafe { &*(CFRetained::as_ptr(c).as_ptr() as *const AnyObject) }).collect();
+                    let places: Vec<_> = g.stops.iter().map(|s| NSNumber::new_f32(s.offset)).collect();
+                    // SAFETY: colours and numbers, as the layer asks for.
+                    unsafe { l.setColors(Some(&NSArray::from_slice(&colours))) };
+                    l.setLocations(Some(&NSArray::from_retained_slice(&places)));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Shows the canvas as it is now.
+    fn show(&mut self, scale: f64, res: &Resources, painter: &mut Painter) {
+        let Some((scene, (w, h))) = webish::canvas::live(self.live.slot) else { return };
+        let (all, hole) = (self.live.all, self.live.hole);
+        // To device pixels of the hole.
+        let fit = Affine::translate((all.x0 - hole.x0, all.y0 - hole.y0)) * Affine::scale_non_uniform(all.width() / w.max(1.0), all.height() / h.max(1.0));
+        // Shapes at the beginning are layers, the rest is a picture on top of them.
+        let shapes = scene.commands.iter().take_while(|c| is_shape(c)).count();
+        self.shapes(&scene.commands[..shapes], Affine::scale(1.0 / scale) * fit, scale);
+        if shapes == scene.commands.len() {
+            if let Some(p) = self.picture.take() {
+                p.removeFromSuperlayer();
+                self.surfaces.clear();
+                self.drawn.clear();
+            }
+            return;
+        }
+        let mut placed = Scene::new();
+        placed.append_scene(Scene { commands: scene.commands[shapes..].to_vec(), ..scene }, fit);
+        if self.picture.is_some() && self.drawn == placed.commands {
+            return;
+        }
+        self.drawn = placed.commands.clone();
+        let layer = self.picture.get_or_insert_with(|| {
+            let l = CALayer::new();
+            l.setZPosition(1.0);
+            self.holder.addSublayer(&l);
+            l
+        });
+        let size = (hole.width() as u32, hole.height() as u32);
+        self.surfaces.retain(|s| (s.width(), s.height()) == (size.0 as usize, size.1 as usize));
+        let free = self.surfaces.iter().position(|s| !s.is_in_use());
+        let Some(to) = free.map(|i| self.surfaces.swap_remove(i)).or_else(|| surface(size.0, size.1)) else { return };
+        let (frame, area) = (Frame::record(|s| *s = placed), Rect::new(0.0, 0.0, hole.width(), hole.height()));
+        painter.add(&to, area, vec![(area, Which::All)], layer, Some(cg(area, scale)));
+        painter.flush(&frame, res, false);
+        self.surfaces.push(to);
+        self.surfaces.truncate(3);
+    }
+}
+
+impl Lives {
+    /// After a new picture of the page: the canvases move with it.
+    pub fn canvases(&mut self, parent: &CALayer, scale: f64, frame: &Frame, res: &Resources, painter: &mut Painter) {
+        if frame.lives.is_empty() && self.all.is_empty() {
+            return;
+        }
+        CATransaction::begin();
+        CATransaction::setDisableActions(true);
+        let same_scale = self.scale == scale;
+        self.scale = scale;
+        for gone in self.all.extract_if(.., |s| !same_scale || !frame.lives.iter().any(|l| l.slot == s.live.slot)) {
+            gone.remove();
+        }
+        for l in &frame.lives {
+            let i = self.all.iter().position(|s| s.live.slot == l.slot);
+            let new = i.is_none();
+            let i = i.unwrap_or_else(|| {
+                self.all.push(Shown::new(parent, *l));
+                self.all.len() - 1
+            });
+            let s = &mut self.all[i];
+            let moved = new || (s.live.all, s.live.hole) != (l.all, l.hole);
+            s.live = *l;
+            if moved {
+                s.holder.setFrame(cg(l.hole, scale));
+                s.show(scale, res, painter);
+            }
+        }
+        CATransaction::commit();
+    }
+
+    /// Has `painter` fill what the page has on top of the canvases, where that has changed.
+    pub fn on_top(&mut self, parent: &CALayer, scale: f64, frame: &Frame, dirty: &[Rect], painter: &mut Painter) {
+        for (s, l) in self.all.iter_mut().filter_map(|s| frame.lives.iter().find(|l| l.slot == s.live.slot).map(|l| (s, l))) {
+            let wanted = frame.on_top(l);
+            for gone in s.top.extract_if(.., |t| !wanted.contains(&t.area)) {
+                // With what comes in its place, not before.
+                painter.remove(gone.layer);
+            }
+            for area in wanted {
+                let known = s.top.iter().position(|t| t.area == area);
+                if known.is_some() && !dirty.iter().any(|d| d.overlaps(area)) {
+                    continue;
+                }
+                let Some(to) = surface(area.width() as u32, area.height() as u32) else { continue };
+                let i = known.unwrap_or_else(|| {
+                    let layer = CALayer::new();
+                    layer.setZPosition(2.0);
+                    parent.addSublayer(&layer);
+                    s.top.push(Top { layer, area, surface: to.clone() });
+                    s.top.len() - 1
+                });
+                let t = &mut s.top[i];
+                t.surface = to;
+                painter.add(&t.surface, area, vec![(area, l.on_top())], &t.layer, Some(cg(area, scale)));
+            }
+        }
+    }
+
+    /// The canvases were drawn on, and nothing else has changed.
+    pub fn show(&mut self, res: &Resources, painter: &mut Painter) {
+        CATransaction::begin();
+        CATransaction::setDisableActions(true);
+        let scale = self.scale;
+        self.all.iter_mut().for_each(|s| s.show(scale, res, painter));
+        CATransaction::commit();
+    }
+}

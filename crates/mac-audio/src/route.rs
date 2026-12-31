@@ -1,0 +1,451 @@
+//! A tap on other processes and the real output device in one private aggregate device,
+//! with one callback that reads the first and writes the second. The output device is the
+//! clock, so nothing has to be buffered between them.
+
+use std::{ffi::c_void, ptr::NonNull, sync::{atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed}, Arc}};
+
+use objc2::{rc::Retained, runtime::AnyObject, AnyThread};
+use objc2_core_audio::*;
+use objc2_core_audio_types::{AudioBuffer, AudioBufferList, AudioTimeStamp};
+use objc2_core_foundation::CFDictionary;
+use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSString};
+use rtrb::{Consumer, Producer, RingBuffer};
+
+use crate::hal::{self, check, Result, GLOBAL, INPUT, OUTPUT};
+
+/// What is tapped.
+pub enum Source {
+    /// Everything but this process, mixed down to stereo.
+    Everything,
+    /// These processes, mixed down to stereo.
+    Processes(Vec<AudioObjectID>),
+    /// Everything but this process that goes to one stream of a device, with its channels.
+    Stream { uid: String, stream: isize },
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Mute {
+    Never,
+    /// While the tap is read. `CATapMuted` is left out on purpose: apps that play when such a
+    /// tap ends stay silent until they start their sound anew.
+    WhileRead,
+}
+
+/// Called on the real-time thread: must not allocate, lock or wait.
+pub trait Process: Send {
+    /// `input`: interleaved, `channels` wide. `left`, `right`: to be filled.
+    fn process(&mut self, input: &[f32], channels: usize, left: &mut [f32], right: &mut [f32]);
+}
+
+/// Written by the audio thread, read by anyone.
+#[derive(Default)]
+pub struct Stats {
+    pub calls: AtomicU64,
+    pub frames: AtomicU64,
+    /// Time spent in the callback, in host ticks.
+    pub ticks: AtomicU64,
+    pub slowest: AtomicU64,
+    /// Calls whose input was all zero.
+    pub silent: AtomicU64,
+    /// Calls that came more than a buffer late, seen from the sample clock.
+    pub gaps: AtomicU64,
+    /// Peak of the input since it was last taken, f32 bits.
+    pub peak: AtomicU32,
+    /// From the time stamp of the input to that of the output, in frames, f64 bits.
+    pub span: AtomicU64,
+    /// Age of the tapped sound when it is handed over, in host ticks.
+    pub age: AtomicU64,
+    /// Frames waiting in the queue, before each read: sum and largest.
+    pub trims: AtomicU64,
+    pub waiting: AtomicU64,
+    pub waiting_most: AtomicU64,
+    /// A buffer that did not have the expected shape; it was left silent.
+    pub odd: AtomicBool,
+}
+
+pub(crate) const MAX_FRAMES: usize = 4096;
+/// Frames that stay in the queue for a callback that comes late.
+const RESERVE: usize = 64;
+
+struct Feed {
+    queue: Producer<f32>,
+    stats: Arc<Stats>,
+}
+
+struct Client {
+    process: Box<dyn Process>,
+    stats: Arc<Stats>,
+    left: Vec<f32>,
+    right: Vec<f32>,
+    next: f64,
+    /// The queue from the tap's callback, if that is another one.
+    queue: Option<Consumer<f32>>,
+    held: Vec<f32>,
+    channels: usize,
+    /// The queue has been filled once.
+    flowing: bool,
+    /// Least that was left in the queue after a read, and the reads counted for it.
+    least: usize,
+    reads: u32,
+}
+
+/// Runs from `start` until it is dropped.
+pub struct Route {
+    tap: AudioObjectID,
+    aggregate: AudioObjectID,
+    proc_id: AudioDeviceIOProcID,
+    client: *mut Client,
+    /// Of the output device, and the tap's end of the queue, if the wiring is split.
+    out_id: AudioObjectID,
+    out_proc: AudioDeviceIOProcID,
+    feed: *mut Feed,
+    pub stats: Arc<Stats>,
+    pub rate: f64,
+    pub buffer: u32,
+    pub channels: u32,
+}
+
+// SAFETY: the raw pointer is only used by the audio thread, and freed after that has stopped.
+unsafe impl Send for Route {}
+
+extern "C" {
+    fn mach_absolute_time() -> u64;
+}
+
+fn dictionary(pairs: &[(&std::ffi::CStr, Retained<AnyObject>)]) -> Retained<NSDictionary<NSString, AnyObject>> {
+    let keys: Vec<_> = pairs.iter().map(|(k, _)| NSString::from_str(k.to_str().unwrap())).collect();
+    let keys: Vec<&NSString> = keys.iter().map(|k| &**k).collect();
+    let values: Vec<_> = pairs.iter().map(|(_, v)| v.clone()).collect();
+    NSDictionary::from_retained_objects(&keys, &values)
+}
+
+fn object<T: objc2::Message>(x: Retained<T>) -> Retained<AnyObject> {
+    // SAFETY: every class instance is an object.
+    unsafe { Retained::cast_unchecked(x) }
+}
+
+fn create_tap(source: &Source, mute: Mute) -> Result<(AudioObjectID, String)> {
+    let numbers = |ids: &[AudioObjectID]| NSArray::from_retained_slice(&ids.iter().map(|&i| NSNumber::new_u32(i)).collect::<Vec<_>>());
+    let own: Vec<_> = hal::process(std::process::id() as i32)?.into_iter().collect();
+    unsafe {
+        let new = CATapDescription::alloc();
+        let d = match source {
+            Source::Everything => CATapDescription::initStereoGlobalTapButExcludeProcesses(new, &numbers(&own)),
+            Source::Processes(ids) => CATapDescription::initStereoMixdownOfProcesses(new, &numbers(ids)),
+            Source::Stream { uid, stream } => {
+                CATapDescription::initExcludingProcesses_andDeviceUID_withStream(new, &numbers(&own), &NSString::from_str(uid), *stream)
+            }
+        };
+        d.setName(&NSString::from_str("MyBRIR"));
+        d.setPrivate(true);
+        d.setMuteBehavior(match mute {
+            Mute::Never => CATapMuteBehavior::Unmuted,
+            Mute::WhileRead => CATapMuteBehavior::MutedWhenTapped,
+        });
+        let mut tap = 0;
+        check(AudioHardwareCreateProcessTap(Some(&d), &mut tap), "create the tap")?;
+        Ok((tap, d.UUID().UUIDString().to_string()))
+    }
+}
+
+/// How the tap reaches the output device.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Wiring {
+    /// Both in one aggregate device, one callback.
+    Joined,
+    /// The aggregate holds the tap alone, on the output device's clock; the output device has
+    /// a callback of its own.
+    Split,
+    /// The same, on the tap's own clock.
+    SplitFree,
+}
+
+fn create_aggregate(tap_uid: &str, output_uid: &str, wiring: Wiring) -> Result<AudioObjectID> {
+    let s = |x: &str| object(NSString::from_str(x));
+    let b = |x: bool| object(NSNumber::new_bool(x));
+    let list = |x| object(NSArray::from_retained_slice(&[x]));
+    let mut pairs = vec![
+        (kAudioAggregateDeviceNameKey, s("MyBRIR")),
+        (kAudioAggregateDeviceUIDKey, s(&format!("eu.kamikami.mybrir.{}.{tap_uid}", std::process::id()))),
+        (kAudioAggregateDeviceIsPrivateKey, b(true)),
+        (kAudioAggregateDeviceIsStackedKey, b(false)),
+        (kAudioAggregateDeviceTapAutoStartKey, b(false)),
+        (kAudioAggregateDeviceTapListKey, list(dictionary(&[(kAudioSubTapUIDKey, s(tap_uid)), (kAudioSubTapDriftCompensationKey, b(wiring != Wiring::SplitFree))]))),
+    ];
+    match wiring {
+        Wiring::Joined => {
+            pairs.push((kAudioAggregateDeviceMainSubDeviceKey, s(output_uid)));
+            pairs.push((kAudioAggregateDeviceSubDeviceListKey, list(dictionary(&[(kAudioSubDeviceUIDKey, s(output_uid))]))));
+        }
+        Wiring::Split => pairs.push((kAudioAggregateDeviceClockDeviceKey, s(output_uid))),
+        Wiring::SplitFree => {}
+    }
+    let d = dictionary(&pairs);
+    let mut id = 0;
+    // SAFETY: NSDictionary and CFDictionary are toll-free bridged.
+    let cf = unsafe { &*(Retained::as_ptr(&d) as *const CFDictionary) };
+    check(unsafe { AudioHardwareCreateAggregateDevice(cf, NonNull::from(&mut id)) }, "create the aggregate device")?;
+    Ok(id)
+}
+
+impl Route {
+    /// `buffer`: frames of a call; the device may give another size. `make` makes the engine, or
+    /// nothing, which ends the start.
+    pub fn start(source: Source, mute: Mute, output: &hal::Device, buffer: u32, wiring: Wiring, make: impl FnOnce(f64, usize) -> Option<Box<dyn Process>>) -> Result<Route> {
+        let (tap, uid) = create_tap(&source, mute)?;
+        // From here on dropping it takes back what was made.
+        let mut route = Route { tap, aggregate: 0, proc_id: None, client: std::ptr::null_mut(), out_id: output.id, out_proc: None, feed: std::ptr::null_mut(), stats: Arc::default(), rate: 0.0, buffer, channels: 0 };
+        route.aggregate = create_aggregate(&uid, &output.uid, wiring)?;
+        let id = route.aggregate;
+        unsafe {
+            hal::set(id, kAudioDevicePropertyBufferFrameSize, GLOBAL, &buffer, "buffer size")?;
+            route.buffer = hal::get(id, kAudioDevicePropertyBufferFrameSize, GLOBAL, "buffer size")?;
+            route.rate = hal::get(id, kAudioDevicePropertyNominalSampleRate, GLOBAL, "sample rate")?;
+        }
+        let inputs = hal::streams(id, INPUT)?;
+        route.channels = inputs.last().copied().unwrap_or(0);
+        let split = wiring != Wiring::Joined;
+        let wide = route.channels.max(1) as usize;
+        let (feed, queue) = RingBuffer::new(8 * MAX_FRAMES * wide);
+        if split {
+            route.feed = Box::into_raw(Box::new(Feed { queue: feed, stats: route.stats.clone() }));
+            unsafe {
+                hal::set(output.id, kAudioDevicePropertyBufferFrameSize, GLOBAL, &buffer, "output buffer size")?;
+                route.buffer = hal::get(output.id, kAudioDevicePropertyBufferFrameSize, GLOBAL, "output buffer size")?;
+                route.rate = hal::get(output.id, kAudioDevicePropertyNominalSampleRate, GLOBAL, "output sample rate")?;
+            }
+        }
+        let process = make(route.rate, route.buffer as usize).ok_or(hal::Error { what: "make the engine", status: -1 })?;
+        route.client = Box::into_raw(Box::new(Client {
+            process,
+            stats: route.stats.clone(),
+            left: vec![0.0; MAX_FRAMES],
+            right: vec![0.0; MAX_FRAMES],
+            next: f64::NAN,
+            queue: split.then_some(queue),
+            held: vec![0.0; if split { MAX_FRAMES * wide } else { 0 }],
+            channels: wide,
+            flowing: false,
+            least: usize::MAX,
+            reads: 0,
+        }));
+        unsafe {
+            if split {
+                check(AudioDeviceCreateIOProcID(id, Some(tapped), route.feed.cast(), NonNull::from(&mut route.proc_id)), "create the tap's callback")?;
+                check(AudioDeviceCreateIOProcID(output.id, Some(callback), route.client.cast(), NonNull::from(&mut route.out_proc)), "create the callback")?;
+                check(AudioDeviceStart(output.id, route.out_proc), "start the output")?;
+            } else {
+                check(AudioDeviceCreateIOProcID(id, Some(callback), route.client.cast(), NonNull::from(&mut route.proc_id)), "create the callback")?;
+            }
+        }
+        if inputs.len() > 1 {
+            route.only_tap(inputs.len())?;
+        }
+        check(unsafe { AudioDeviceStart(id, route.proc_id) }, "start")?;
+        Ok(route)
+    }
+
+    /// The device's own inputs stay off: a headset would go to call quality.
+    fn only_tap(&self, streams: usize) -> Result<()> {
+        // AudioHardwareIOProcStreamUsage: the callback, the count, a flag for each stream.
+        let mut words = vec![0u64; 1 + (1 + streams).div_ceil(2)];
+        words[0] = self.proc_id.map_or(0, |p| p as usize as u64);
+        let flags = unsafe { std::slice::from_raw_parts_mut(words.as_mut_ptr().add(1) as *mut u32, 1 + streams) };
+        flags[0] = streams as u32;
+        flags[streams] = 1;
+        let at = hal::address(kAudioDevicePropertyIOProcStreamUsage, INPUT);
+        let size = 12 + 4 * streams as u32;
+        check(
+            unsafe { AudioObjectSetPropertyData(self.aggregate, NonNull::from(&at), 0, std::ptr::null(), size, NonNull::new_unchecked(words.as_mut_ptr()).cast()) },
+            "switch the device's inputs off",
+        )
+    }
+
+    /// What Core Audio reports for the aggregate and for a device in it, in frames.
+    pub fn latencies(&self, device: AudioObjectID) -> String {
+        let of = |id, scope, selector| unsafe { hal::get::<u32>(id, selector, scope, "latency") }.map_or("-".into(), |x| x.to_string());
+        let mut line = String::new();
+        for (name, id) in [("aggregate", self.aggregate), ("device", device)] {
+            for (way, scope) in [("in", INPUT), ("out", OUTPUT)] {
+                line += &format!("{name} {way}: latency {} safety {}; ", of(id, scope, kAudioDevicePropertyLatency), of(id, scope, kAudioDevicePropertySafetyOffset));
+                for s in hal::ids(id, kAudioDevicePropertyStreams, scope, "streams").unwrap_or_default() {
+                    line += &format!("stream {}; ", of(s, GLOBAL, kAudioStreamPropertyLatency));
+                }
+            }
+        }
+        line
+    }
+}
+
+impl Drop for Route {
+    fn drop(&mut self) {
+        unsafe {
+            if self.out_proc.is_some() {
+                AudioDeviceStop(self.out_id, self.out_proc);
+                AudioDeviceDestroyIOProcID(self.out_id, self.out_proc);
+            }
+            if self.proc_id.is_some() {
+                AudioDeviceStop(self.aggregate, self.proc_id);
+                AudioDeviceDestroyIOProcID(self.aggregate, self.proc_id);
+            }
+            if self.aggregate != 0 {
+                AudioHardwareDestroyAggregateDevice(self.aggregate);
+            }
+            AudioHardwareDestroyProcessTap(self.tap);
+            if !self.client.is_null() {
+                drop(Box::from_raw(self.client));
+            }
+            if !self.feed.is_null() {
+                drop(Box::from_raw(self.feed));
+            }
+        }
+    }
+}
+
+pub(crate) unsafe fn buffers<'a>(list: NonNull<AudioBufferList>) -> &'a [AudioBuffer] {
+    let list = list.as_ptr();
+    std::slice::from_raw_parts(std::ptr::addr_of!((*list).mBuffers) as *const AudioBuffer, (*list).mNumberBuffers as usize)
+}
+
+/// # Safety
+/// `outs` are a callback's output buffers.
+pub(crate) unsafe fn write_out(outs: &[AudioBuffer], left: &[f32], right: &[f32]) {
+    // The first two channels of the device, whether they share a buffer or not; the rest is silent.
+    let mut channel = 0;
+    for b in outs {
+        let wide = b.mNumberChannels as usize;
+        if b.mData.is_null() || wide == 0 {
+            continue;
+        }
+        let data = std::slice::from_raw_parts_mut(b.mData as *mut f32, b.mDataByteSize as usize / 4);
+        for (f, frame) in data.chunks_exact_mut(wide).enumerate() {
+            for (c, x) in frame.iter_mut().enumerate() {
+                *x = match channel + c {
+                    0 => left.get(f).copied().unwrap_or(0.0),
+                    1 => right.get(f).copied().unwrap_or(0.0),
+                    _ => 0.0,
+                };
+            }
+        }
+        channel += wide;
+    }
+}
+
+/// Hands what was tapped to the output's callback.
+unsafe extern "C-unwind" fn tapped(
+    _: AudioObjectID,
+    _: NonNull<AudioTimeStamp>,
+    input: NonNull<AudioBufferList>,
+    from: NonNull<AudioTimeStamp>,
+    _: NonNull<AudioBufferList>,
+    _: NonNull<AudioTimeStamp>,
+    feed: *mut c_void,
+) -> i32 {
+    let Feed { queue: feed, stats } = &mut *(feed as *mut Feed);
+    stats.age.store(mach_absolute_time().wrapping_sub(from.as_ref().mHostTime), Relaxed);
+    if let Some(b) = buffers(input).last().filter(|b| !b.mData.is_null()) {
+        let data = std::slice::from_raw_parts(b.mData as *const f32, b.mDataByteSize as usize / 4);
+        // Whole buffers only, so that the channels stay in order.
+        if let Ok(mut chunk) = feed.write_chunk(data.len()) {
+            let (a, b) = chunk.as_mut_slices();
+            a.copy_from_slice(&data[..a.len()]);
+            b.copy_from_slice(&data[a.len()..]);
+            chunk.commit_all();
+        }
+    }
+    0
+}
+
+unsafe extern "C-unwind" fn callback(
+    _: AudioObjectID,
+    _: NonNull<AudioTimeStamp>,
+    input: NonNull<AudioBufferList>,
+    from: NonNull<AudioTimeStamp>,
+    output: NonNull<AudioBufferList>,
+    at: NonNull<AudioTimeStamp>,
+    client: *mut c_void,
+) -> i32 {
+    let began = mach_absolute_time();
+    let Client { process, stats, left, right, next, queue, held, channels, flowing, least, reads } = &mut *(client as *mut Client);
+    let outs = buffers(output);
+    let Some(first) = outs.first().filter(|b| b.mNumberChannels > 0) else { return 0 };
+    let frames = first.mDataByteSize as usize / 4 / first.mNumberChannels as usize;
+    let tap = buffers(input).last().filter(|b| !b.mData.is_null() && b.mNumberChannels > 0);
+    let data = if frames > MAX_FRAMES {
+        None
+    } else if let Some(queue) = queue {
+        let want = frames * *channels;
+        let held = &mut held[..want];
+        let ready = queue.slots();
+        stats.waiting.fetch_add((ready / *channels) as u64, Relaxed);
+        stats.waiting_most.fetch_max((ready / *channels) as u64, Relaxed);
+        if !*flowing && ready >= 2 * want {
+            (*flowing, *least, *reads) = (true, usize::MAX, 0);
+        }
+        // What is never needed within a second is only delay: it goes, but for a small reserve.
+        if *flowing {
+            *least = (*least).min(ready.saturating_sub(want));
+            *reads += 1;
+            if *reads as usize * frames >= 48000 {
+                let spare = least.saturating_sub(RESERVE * *channels);
+                if spare > 0 {
+                    if let Ok(chunk) = queue.read_chunk(spare) {
+                        chunk.commit_all();
+                    }
+                    stats.trims.fetch_add(1, Relaxed);
+                }
+                (*least, *reads) = (usize::MAX, 0);
+            }
+        }
+        held.fill(0.0);
+        if *flowing {
+            match queue.read_chunk(want) {
+                Ok(chunk) => {
+                    let (a, b) = chunk.as_slices();
+                    held[..a.len()].copy_from_slice(a);
+                    held[a.len()..].copy_from_slice(b);
+                    chunk.commit_all();
+                }
+                Err(_) => {
+                    *flowing = false;
+                    stats.gaps.fetch_add(1, Relaxed);
+                }
+            }
+        }
+        Some((&*held, *channels))
+    } else {
+        tap.filter(|b| b.mDataByteSize as usize / 4 / b.mNumberChannels as usize == frames)
+            .map(|b| (std::slice::from_raw_parts(b.mData as *const f32, b.mDataByteSize as usize / 4), b.mNumberChannels as usize))
+    };
+    if let Some((data, channels)) = data {
+        let peak = data.iter().fold(0f32, |m, x| m.max(x.abs()));
+        if peak == 0.0 {
+            stats.silent.fetch_add(1, Relaxed);
+        }
+        if peak > f32::from_bits(stats.peak.load(Relaxed)) {
+            stats.peak.store(peak.to_bits(), Relaxed);
+        }
+        process.process(data, channels, &mut left[..frames], &mut right[..frames]);
+    } else {
+        stats.odd.store(true, Relaxed);
+        let n = frames.min(MAX_FRAMES);
+        left[..n].fill(0.0);
+        right[..n].fill(0.0);
+    }
+    write_out(outs, &left[..frames.min(MAX_FRAMES)], &right[..frames.min(MAX_FRAMES)]);
+    let time = at.as_ref().mSampleTime;
+    if queue.is_none() {
+        stats.age.store(began.wrapping_sub(from.as_ref().mHostTime), Relaxed);
+    }
+    stats.span.store((time - from.as_ref().mSampleTime).to_bits(), Relaxed);
+    if time > *next + 0.5 {
+        stats.gaps.fetch_add(1, Relaxed);
+    }
+    *next = time + frames as f64;
+    let took = mach_absolute_time() - began;
+    stats.calls.fetch_add(1, Relaxed);
+    stats.frames.fetch_add(frames as u64, Relaxed);
+    stats.ticks.fetch_add(took, Relaxed);
+    stats.slowest.fetch_max(took, Relaxed);
+    0
+}

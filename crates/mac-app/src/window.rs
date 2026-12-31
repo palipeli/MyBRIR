@@ -1,0 +1,772 @@
+//! The window: an AppKit view that draws the page and hands it the mouse and the keyboard. Menus
+//! are the system's own.
+
+use std::{cell::{Cell, RefCell}, rc::Rc, time::Instant};
+
+use blitz_dom::{BaseDocument, EventDriver, EventHandler, LocalName, NodeData};
+use blitz_paint::paint_scene;
+use blitz_traits::{events::*, node_id::NodeId, time::Timestamp};
+use objc2::{define_class, msg_send, AnyThread, rc::Retained, runtime::{AnyObject, ProtocolObject}, sel, DefinedClass, MainThreadMarker, MainThreadOnly};
+use objc2_app_kit::*;
+use objc2_core_foundation::{CFRetained, CGPoint, CGRect, CGSize};
+use objc2_foundation::*;
+use objc2_quartz_core::CADisplayLink;
+
+use crate::{frame::Frame, live::Lives, metal::Painter, page::Size, screen::Resources, tiles::Tiles};
+
+/// The page is always shown at 80% of its size, as with a browser's zoom (owner, 2026-12-31).
+pub const ZOOM: f64 = 0.8;
+
+/// The middle of the page's top row, in its pixels: beside the rail, and in the narrow layout the rail.
+const ROW: f64 = 30.0;
+const NARROW_ROW: f64 = 26.0;
+/// From the window's left edge to its own buttons.
+pub const CORNER: f64 = 13.0;
+
+/// What the app does with the page's events.
+pub trait Logic {
+    /// A task, a timer or anything else is due.
+    fn turn(&mut self, _doc: &mut BaseDocument) {}
+    /// The page has been laid out. True: it was changed because of that.
+    fn laid_out(&mut self, _doc: &mut BaseDocument) -> bool {
+        false
+    }
+    /// The size or the theme is another one.
+    fn resized(&mut self, _doc: &mut BaseDocument) {}
+    /// Whether the logic waits for the next frame.
+    fn wants_frame(&self) -> bool {
+        false
+    }
+    /// After anything the logic did, with nothing borrowed: dialogs may open.
+    fn after(&mut self) -> Option<Box<dyn FnOnce(&PageView)>> {
+        None
+    }
+    /// An event has reached the page. True: the page's own answer to it is not wanted.
+    fn event(&mut self, doc: &mut BaseDocument, chain: &[NodeId], event: &DomEvent) -> bool;
+    /// An entry of a menu (`select`) was chosen.
+    fn chosen(&mut self, doc: &mut BaseDocument, select: NodeId, value: &str);
+    /// Files are held over a place of the page (`None`: no longer), or were let go there. True: it takes them.
+    fn files(&mut self, _doc: &mut BaseDocument, _at: Option<NodeId>, _dropped: Option<Vec<std::path::PathBuf>>) -> bool {
+        false
+    }
+    /// The page is about to be laid out for the display.
+    fn frame(&mut self, _doc: &mut BaseDocument) {}
+}
+
+struct Pass<'a>(&'a mut dyn Logic);
+
+impl EventHandler for Pass<'_> {
+    fn handle_event(&mut self, chain: &[NodeId], event: &mut DomEvent, doc: &mut dyn blitz_dom::Document, state: &mut EventState) {
+        if self.0.event(&mut doc.inner_mut(), chain, event) {
+            state.prevent_default();
+        }
+    }
+}
+
+pub struct State {
+    pub doc: RefCell<BaseDocument>,
+    logic: RefCell<Box<dyn Logic>>,
+    frame: RefCell<Frame>,
+    res: RefCell<Resources>,
+    tiles: RefCell<Tiles>,
+    lives: RefCell<Lives>,
+    painter: RefCell<Painter>,
+    size: Cell<Size>,
+    buttons: Cell<MouseEventButtons>,
+    begun: Instant,
+    /// The theme whose picture is shown.
+    shown: Cell<Option<bool>>,
+    link: RefCell<Option<Retained<CADisplayLink>>>,
+    /// The view behind the page, and its pictures for the light and the dark theme.
+    behind: Retained<NSView>,
+    pictures: [String; 2],
+    /// Time spent on frames, for measurements.
+    pub spent: Cell<(u32, f64)>,
+    /// The tooltip shown now.
+    hint: RefCell<String>,
+}
+
+define_class!(
+    // SAFETY: NSView may be subclassed; nothing is done in drop.
+    #[unsafe(super(NSView))]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = Rc<State>]
+    pub struct PageView;
+
+    unsafe impl NSObjectProtocol for PageView {}
+
+    impl PageView {
+        #[unsafe(method(isFlipped))]
+        fn flipped(&self) -> bool {
+            true
+        }
+        /// `bar_down` decides that.
+        #[unsafe(method(mouseDownCanMoveWindow))]
+        fn moves_window(&self) -> bool {
+            false
+        }
+        #[unsafe(method(acceptsFirstResponder))]
+        fn first(&self) -> bool {
+            true
+        }
+        #[unsafe(method(acceptsFirstMouse:))]
+        fn first_mouse(&self, _: Option<&NSEvent>) -> bool {
+            true
+        }
+        #[unsafe(method(setFrameSize:))]
+        fn resized(&self, to: NSSize) {
+            // SAFETY: the superclass has this method.
+            let _: () = unsafe { msg_send![super(self), setFrameSize: to] };
+            self.fit();
+        }
+        #[unsafe(method(viewDidChangeBackingProperties))]
+        fn backing(&self) {
+            self.fit();
+        }
+        #[unsafe(method(viewDidChangeEffectiveAppearance))]
+        fn appearance(&self) {
+            self.fit();
+        }
+        #[unsafe(method(mouseMoved:))]
+        fn moved(&self, e: &NSEvent) {
+            self.pointer(e, UiEventData::PointerMove, MouseEventButton::Main);
+        }
+        #[unsafe(method(mouseDragged:))]
+        fn dragged(&self, e: &NSEvent) {
+            self.pointer(e, UiEventData::PointerMove, MouseEventButton::Main);
+        }
+        #[unsafe(method(rightMouseDragged:))]
+        fn right_dragged(&self, e: &NSEvent) {
+            self.pointer(e, UiEventData::PointerMove, MouseEventButton::Secondary);
+        }
+        #[unsafe(method(mouseExited:))]
+        fn left(&self, e: &NSEvent) {
+            self.pointer(e, UiEventData::PointerLeave, MouseEventButton::Main);
+        }
+        #[unsafe(method(mouseDown:))]
+        fn down(&self, e: &NSEvent) {
+            if self.on_bar(self.at(e)) {
+                return self.bar_down(e);
+            }
+            self.press(MouseEventButtons::Primary, true);
+            if !self.menu_under(e) {
+                self.pointer(e, UiEventData::PointerDown, MouseEventButton::Main);
+            }
+        }
+        #[unsafe(method(mouseUp:))]
+        fn up(&self, e: &NSEvent) {
+            self.press(MouseEventButtons::Primary, false);
+            self.pointer(e, UiEventData::PointerUp, MouseEventButton::Main);
+        }
+        #[unsafe(method(rightMouseDown:))]
+        fn right_down(&self, e: &NSEvent) {
+            self.press(MouseEventButtons::Secondary, true);
+            self.pointer(e, UiEventData::PointerDown, MouseEventButton::Secondary);
+        }
+        #[unsafe(method(rightMouseUp:))]
+        fn right_up(&self, e: &NSEvent) {
+            self.press(MouseEventButtons::Secondary, false);
+            self.pointer(e, UiEventData::PointerUp, MouseEventButton::Secondary);
+        }
+        #[unsafe(method(scrollWheel:))]
+        fn wheel(&self, e: &NSEvent) {
+            let (x, y) = (e.scrollingDeltaX(), e.scrollingDeltaY());
+            let delta = if e.hasPreciseScrollingDeltas() { BlitzWheelDelta::Pixels(x / ZOOM, y / ZOOM) } else { BlitzWheelDelta::Lines(x, y) };
+            let p = self.at(e);
+            self.send(UiEventData::Wheel(BlitzWheelEvent {
+                delta, phase: Default::default(), source: Default::default(), coords: coords(p), buttons: self.ivars().buttons.get(), mods: mods(e), element: Default::default(),
+            }));
+        }
+        #[unsafe(method(updateTrackingAreas))]
+        fn track(&self) {
+            // SAFETY: as above.
+            let _: () = unsafe { msg_send![super(self), updateTrackingAreas] };
+            for t in self.trackingAreas() {
+                self.removeTrackingArea(&t);
+            }
+            let how = NSTrackingAreaOptions::MouseMoved | NSTrackingAreaOptions::MouseEnteredAndExited | NSTrackingAreaOptions::ActiveInKeyWindow | NSTrackingAreaOptions::InVisibleRect;
+            // SAFETY: the view outlives its areas.
+            let t = unsafe { NSTrackingArea::initWithRect_options_owner_userInfo(self.mtm().alloc(), NSRect::ZERO, how, Some(self), None) };
+            self.addTrackingArea(&t);
+        }
+        #[unsafe(method(keyDown:))]
+        fn key_down(&self, e: &NSEvent) {
+            self.key(e, true);
+        }
+        #[unsafe(method(keyUp:))]
+        fn key_up(&self, e: &NSEvent) {
+            self.key(e, false);
+        }
+        #[unsafe(method(draggingEntered:))]
+        fn drag_begins(&self, d: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragOperation {
+            self.dragged_files(Some(d), false)
+        }
+        #[unsafe(method(draggingUpdated:))]
+        fn drag_moves(&self, d: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragOperation {
+            self.dragged_files(Some(d), false)
+        }
+        #[unsafe(method(draggingExited:))]
+        fn drag_leaves(&self, _: Option<&ProtocolObject<dyn NSDraggingInfo>>) {
+            self.dragged_files(None, false);
+        }
+        #[unsafe(method(performDragOperation:))]
+        fn drag_ends(&self, d: &ProtocolObject<dyn NSDraggingInfo>) -> bool {
+            self.dragged_files(Some(d), true) != NSDragOperation::None
+        }
+        #[unsafe(method(tick:))]
+        fn tick(&self, _: &CADisplayLink) {
+            self.refresh();
+        }
+        #[unsafe(method(choose:))]
+        fn choose(&self, item: &NSMenuItem) {
+            let s = self.ivars();
+            let Some(value) = item.representedObject().and_then(|o| o.downcast::<NSString>().ok()) else { return };
+            // The menu belongs to the element it was opened for.
+            let node = MENU_OF.take();
+            if let Some(node) = node {
+                s.logic.borrow_mut().chosen(&mut s.doc.borrow_mut(), node, &value.to_string());
+                self.ran();
+                self.soon();
+            }
+        }
+    }
+);
+
+thread_local!(static MENU_OF: Cell<Option<NodeId>> = const { Cell::new(None) });
+
+fn coords(p: CGPoint) -> PointerCoords {
+    let (x, y) = (p.x as f32, p.y as f32);
+    PointerCoords { page_x: x, page_y: y, screen_x: x, screen_y: y, client_x: x, client_y: y }
+}
+
+fn mods(e: &NSEvent) -> keyboard_types::Modifiers {
+    use keyboard_types::Modifiers as M;
+    let f = e.modifierFlags();
+    [(NSEventModifierFlags::Shift, M::SHIFT), (NSEventModifierFlags::Control, M::CONTROL), (NSEventModifierFlags::Option, M::ALT), (NSEventModifierFlags::Command, M::META)]
+        .into_iter()
+        .filter(|(a, _)| f.contains(*a))
+        .fold(M::empty(), |m, (_, b)| m | b)
+}
+
+fn attr<'a>(doc: &'a BaseDocument, node: NodeId, name: &str) -> Option<&'a str> {
+    doc.get_node(node)?.attr(LocalName::from(name))
+}
+
+fn is(doc: &BaseDocument, node: NodeId, tag: &str) -> bool {
+    doc.get_node(node).and_then(|n| n.element_data()).is_some_and(|e| &*e.name.local == tag)
+}
+
+fn text(doc: &BaseDocument, node: NodeId) -> String {
+    let Some(n) = doc.get_node(node) else { return String::new() };
+    match &n.data {
+        NodeData::Text(t) => t.content.to_string(),
+        _ => n.children.iter().map(|c| text(doc, *c)).collect(),
+    }
+}
+
+/// A menu's entries: value, text, whether they can be chosen; `None` starts a group.
+pub fn entries(doc: &BaseDocument, select: NodeId) -> Vec<(Option<String>, String, bool)> {
+    let mut out = Vec::new();
+    let mut add = |node: NodeId| {
+        let name = text(doc, node).split_whitespace().collect::<Vec<_>>().join(" ");
+        let value = attr(doc, node, "value").map_or_else(|| name.clone(), Into::into);
+        out.push((Some(value), name, attr(doc, node, "disabled").is_none()));
+    };
+    let mut groups = Vec::new();
+    for &c in &doc.get_node(select).map(|n| n.children.clone()).unwrap_or_default() {
+        if is(doc, c, "option") {
+            add(c);
+        } else if is(doc, c, "optgroup") {
+            groups.push(c);
+        }
+    }
+    for g in groups {
+        out.push((None, attr(doc, g, "label").unwrap_or_default().into(), false));
+        let mut add = |node: NodeId| {
+            let name = text(doc, node).split_whitespace().collect::<Vec<_>>().join(" ");
+            out.push((Some(attr(doc, node, "value").map_or_else(|| name.clone(), Into::into)), name, true));
+        };
+        for &c in &doc.get_node(g).map(|n| n.children.clone()).unwrap_or_default() {
+            if is(doc, c, "option") {
+                add(c);
+            }
+        }
+    }
+    out
+}
+
+impl PageView {
+    /// Where the pointer is, in the page's pixels.
+    fn at(&self, e: &NSEvent) -> CGPoint {
+        let p = self.convertPoint_fromView(e.locationInWindow(), None);
+        CGPoint { x: p.x / ZOOM, y: p.y / ZOOM }
+    }
+
+    fn dragged_files(&self, d: Option<&ProtocolObject<dyn NSDraggingInfo>>, dropped: bool) -> NSDragOperation {
+        let place = d.map(|d| self.convertPoint_fromView(d.draggingLocation(), None));
+        let paths = d.filter(|_| dropped).map(|d| {
+            let items = d.draggingPasteboard().pasteboardItems();
+            // SAFETY: a constant of the framework.
+            let kind = unsafe { NSPasteboardTypeFileURL };
+            items.iter().flat_map(|l| l.iter()).filter_map(|i| i.stringForType(kind)).filter_map(|s| NSURL::URLWithString(&s)?.path()).map(|p| p.to_string().into()).collect()
+        });
+        self.files_at(place.map(|p| CGPoint { x: p.x / ZOOM, y: p.y / ZOOM }), paths)
+    }
+
+    /// Files over a place of the page, in its pixels, or let go there.
+    pub fn files_at(&self, place: Option<CGPoint>, dropped: Option<Vec<std::path::PathBuf>>) -> NSDragOperation {
+        let s = self.ivars();
+        let taken = {
+            let (Ok(mut doc), Ok(mut logic)) = (s.doc.try_borrow_mut(), s.logic.try_borrow_mut()) else { return NSDragOperation::None };
+            let node = place.and_then(|p| doc.element_from_point(p.x as f32, p.y as f32));
+            logic.files(&mut doc, node, dropped)
+        };
+        self.run();
+        if taken { NSDragOperation::Copy } else { NSDragOperation::None }
+    }
+
+    fn now(&self) -> Timestamp {
+        Timestamp::from_duration(self.ivars().begun.elapsed())
+    }
+
+    fn press(&self, b: MouseEventButtons, on: bool) {
+        let held = &self.ivars().buttons;
+        held.set(if on { held.get() | b } else { held.get() - b });
+    }
+
+    fn pointer(&self, e: &NSEvent, kind: impl FnOnce(BlitzPointerEvent) -> UiEventData, button: MouseEventButton) {
+        let p = self.at(e);
+        self.send(kind(BlitzPointerEvent {
+            id: BlitzPointerId::mouse(), is_primary: true, coords: coords(p), button, buttons: self.ivars().buttons.get(), mods: mods(e), details: Default::default(),
+            element: Default::default(), active_pointers: Default::default(),
+        }));
+    }
+
+    pub fn send(&self, data: UiEventData) {
+        let s = self.ivars();
+        {
+            // A dialog of the logic's own is open.
+            let (Ok(mut doc), Ok(mut logic)) = (s.doc.try_borrow_mut(), s.logic.try_borrow_mut()) else { return };
+            EventDriver::new(&mut *doc, Pass(&mut **logic)).handle_ui_event(UiEvent::new(data, self.now()));
+        }
+        self.look();
+        self.ran();
+        self.soon();
+    }
+
+    /// Runs what is due in the logic.
+    pub fn run(&self) {
+        let s = self.ivars();
+        {
+            let (Ok(mut doc), Ok(mut logic)) = (s.doc.try_borrow_mut(), s.logic.try_borrow_mut()) else { return };
+            logic.turn(&mut doc);
+        }
+        self.ran();
+    }
+
+    /// After the logic has run: the window follows.
+    fn ran(&self) {
+        let s = self.ivars();
+        let after = s.logic.borrow_mut().after();
+        if let Some(f) = after {
+            f(self);
+        }
+        if s.logic.borrow().wants_frame() {
+            self.soon();
+        }
+        if webish::canvas::take_live_touched() {
+            s.lives.borrow_mut().show(&s.res.borrow(), &mut s.painter.borrow_mut());
+            // These come without end while it plays, so not after the last of them.
+            thread_local!(static GIVEN: Cell<Option<Instant>> = const { Cell::new(None) });
+            if GIVEN.get().is_none_or(|t| t.elapsed().as_secs() >= 5) {
+                GIVEN.set(Some(Instant::now()));
+                give_back_soon();
+            }
+        }
+    }
+
+    /// The pointer's shape, and the hint of what it is over.
+    fn look(&self) {
+        let doc = self.ivars().doc.borrow();
+        use cursor_icon::CursorIcon as C;
+        let shape = match doc.get_cursor() {
+            Some(C::Pointer) => NSCursor::pointingHandCursor(),
+            Some(C::Text) => NSCursor::IBeamCursor(),
+            Some(C::Crosshair) => NSCursor::crosshairCursor(),
+            Some(C::Grab) => NSCursor::openHandCursor(),
+            Some(C::Grabbing) => NSCursor::closedHandCursor(),
+            Some(C::NotAllowed) => NSCursor::operationNotAllowedCursor(),
+            _ => NSCursor::arrowCursor(),
+        };
+        shape.set();
+        let mut at = doc.get_hover_node_id();
+        let hint = loop {
+            match at {
+                Some(n) => match attr(&doc, n, "title") {
+                    Some(t) => break t.to_string(),
+                    None => at = doc.get_node(n).and_then(|n| n.parent),
+                },
+                None => break String::new(),
+            }
+        };
+        if *self.ivars().hint.borrow() != hint {
+            self.setToolTip((!hint.is_empty()).then(|| NSString::from_str(&hint)).as_deref());
+            *self.ivars().hint.borrow_mut() = hint;
+        }
+    }
+
+    fn key(&self, e: &NSEvent, down: bool) {
+        use keyboard_types::{Key, NamedKey as N};
+        let text = e.characters().map(|c| c.to_string()).unwrap_or_default();
+        let bare = e.charactersIgnoringModifiers().map(|c| c.to_string()).unwrap_or_default();
+        let key = match e.keyCode() {
+            36 | 76 => Key::Named(N::Enter),
+            48 => Key::Named(N::Tab),
+            51 => Key::Named(N::Backspace),
+            53 => Key::Named(N::Escape),
+            115 => Key::Named(N::Home),
+            116 => Key::Named(N::PageUp),
+            117 => Key::Named(N::Delete),
+            119 => Key::Named(N::End),
+            121 => Key::Named(N::PageDown),
+            123 => Key::Named(N::ArrowLeft),
+            124 => Key::Named(N::ArrowRight),
+            125 => Key::Named(N::ArrowDown),
+            126 => Key::Named(N::ArrowUp),
+            _ if bare.is_empty() => return,
+            _ if e.modifierFlags().contains(NSEventModifierFlags::Command) => Key::Character(bare),
+            _ => Key::Character(text.clone()),
+        };
+        let printed = matches!(key, Key::Character(_)) && !e.modifierFlags().contains(NSEventModifierFlags::Command);
+        let event = BlitzKeyEvent {
+            code: match (&key, e.keyCode()) {
+                (_, 49) => keyboard_types::Code::Space,
+                (_, 6) => keyboard_types::Code::KeyZ,
+                (_, 16) => keyboard_types::Code::KeyY,
+                _ => keyboard_types::Code::Unidentified,
+            },
+            key, modifiers: mods(e), location: Default::default(), is_auto_repeating: down && e.isARepeat(), is_composing: false,
+            state: if down { KeyState::Pressed } else { KeyState::Released }, text: printed.then(|| text.as_str().into()),
+        };
+        self.send(if down { UiEventData::KeyDown(event) } else { UiEventData::KeyUp(event) });
+    }
+
+    /// Opens the system's menu for a `select` at the pointer.
+    /// Whether a place, in the page's pixels, is in the row at the top and nothing there wants the click.
+    pub fn on_bar(&self, p: CGPoint) -> bool {
+        if p.y >= if self.is_wide() { 2.0 * ROW } else { 2.0 * NARROW_ROW } {
+            return false;
+        }
+        let doc = self.ivars().doc.borrow();
+        let mut at = doc.element_from_point(p.x as f32, p.y as f32);
+        while let Some(n) = at {
+            if ["button", "input", "select", "label", "a", "textarea", "canvas"].iter().any(|t| is(&doc, n, t)) {
+                return false;
+            }
+            at = doc.get_node(n).and_then(|n| n.parent);
+        }
+        true
+    }
+
+    /// What a title bar does: moves the window, and with two clicks what the user has chosen in macOS.
+    fn bar_down(&self, e: &NSEvent) {
+        // An open menu of the page closes, a field loses the focus.
+        for (kind, on) in [(UiEventData::PointerDown as fn(_) -> _, true), (UiEventData::PointerUp, false)] {
+            self.press(MouseEventButtons::Primary, on);
+            self.pointer(e, kind, MouseEventButton::Main);
+        }
+        let Some(window) = self.window() else { return };
+        if e.clickCount() != 2 {
+            return window.performWindowDragWithEvent(e);
+        }
+        let wish = NSUserDefaults::standardUserDefaults().stringForKey(&NSString::from_str("AppleActionOnDoubleClick")).map(|s| s.to_string());
+        match wish.as_deref() {
+            Some("None") => {}
+            Some("Minimize") => window.performMiniaturize(None),
+            _ => window.performZoom(None),
+        }
+    }
+
+    /// The page's wide layout, by the limit in its styles.
+    fn is_wide(&self) -> bool {
+        self.ivars().size.get().width >= 1024.0
+    }
+
+    /// Puts macOS's own close, minimize and zoom buttons into the page's top row. To be called whenever
+    /// AppKit may have put them back: after a new size, and after full screen.
+    pub fn place_buttons(&self) {
+        let Some(window) = self.window() else { return };
+        let full = window.styleMask().contains(NSWindowStyleMask::FullScreen);
+        {
+            let mut doc = self.ivars().doc.borrow_mut();
+            let (root, name) = (doc.root_element().id, crate::page::name("data-lights"));
+            if attr(&doc, root, "data-lights").is_none() != full {
+                let mut m = doc.mutate();
+                if full { m.clear_attribute(root, name) } else { m.set_attribute(root, name, "") }
+                drop(m);
+                drop(doc);
+                self.soon();
+            }
+        }
+        if full {
+            return;
+        }
+        let (left, middle) = if self.is_wide() { (CORNER * ZOOM, ROW * ZOOM) } else { (14.0 * ZOOM, NARROW_ROW * ZOOM) };
+        let buttons = [NSWindowButton::CloseButton, NSWindowButton::MiniaturizeButton, NSWindowButton::ZoomButton].map(|b| window.standardWindowButton(b));
+        // The box that holds the title bar: as high as the row, with the buttons in its middle.
+        // SAFETY: only looks up the views around the buttons.
+        let holder = buttons[0].as_ref().and_then(|b| unsafe { b.superview()?.superview() });
+        let Some(holder) = holder else { return };
+        let (mut f, height) = (holder.frame(), 2.0 * middle);
+        f.origin.y += f.size.height - height;
+        f.size.height = height;
+        // Nothing where it is already: this is also called whenever one of them moves.
+        if holder.frame() != f {
+            holder.setFrame(f);
+        }
+        for (i, b) in buttons.iter().flatten().enumerate() {
+            let to = CGPoint { x: left + 20.0 * i as f64, y: ((height - b.frame().size.height) / 2.0).round() };
+            if b.frame().origin != to {
+                b.setFrameOrigin(to);
+            }
+        }
+    }
+
+    fn menu_under(&self, e: &NSEvent) -> bool {
+        let s = self.ivars();
+        let p = self.at(e);
+        let doc = s.doc.borrow();
+        let hit = doc.element_from_point(p.x as f32, p.y as f32);
+        let Some(select) = hit.filter(|n| is(&doc, *n, "select") && attr(&doc, *n, "disabled").is_none()) else { return false };
+        let (list, now) = (entries(&doc, select), attr(&doc, select, "data-value").unwrap_or_default().to_string());
+        let place = doc.get_client_bounding_rect(select);
+        drop(doc);
+        let menu = NSMenu::new(self.mtm());
+        menu.setAutoenablesItems(false);
+        let mut current = None;
+        for (value, name, enabled) in list {
+            let item = NSMenuItem::new(self.mtm());
+            item.setTitle(&NSString::from_str(&name));
+            item.setEnabled(enabled && value.is_some());
+            if let Some(v) = value {
+                // SAFETY: the action exists above; the value is an object.
+                unsafe {
+                    item.setTarget(Some(self));
+                    item.setAction(Some(sel!(choose:)));
+                    item.setRepresentedObject(Some(&NSString::from_str(&v)));
+                }
+                if name == now {
+                    item.setState(NSControlStateValueOn);
+                    current = Some(item.clone());
+                }
+            }
+            menu.addItem(&item);
+        }
+        MENU_OF.set(Some(select));
+        let r = place.map_or(CGPoint { x: p.x, y: p.y }, |r| CGPoint { x: r.x - 6.0, y: r.y + 4.0 });
+        let r = CGPoint { x: r.x * ZOOM, y: r.y * ZOOM };
+        menu.popUpMenuPositioningItem_atLocation_inView(current.as_deref(), r, Some(self));
+        self.press(MouseEventButtons::Primary, false);
+        true
+    }
+
+    /// Takes over the view's size, the display's scale and the system's colours.
+    fn fit(&self) {
+        let s = self.ivars();
+        let f = self.bounds().size;
+        let scale = self.window().map_or(2.0, |w| w.backingScaleFactor());
+        let names = NSArray::from_slice(&[unsafe { NSAppearanceNameAqua }, unsafe { NSAppearanceNameDarkAqua }]);
+        let dark = self.effectiveAppearance().bestMatchFromAppearancesWithNames(&names).is_some_and(|n| &*n == unsafe { NSAppearanceNameDarkAqua });
+        let size = Size { width: f.width / ZOOM, height: f.height / ZOOM, scale: scale * ZOOM, dark };
+        if f.width < 1.0 || s.size.replace(size) == size {
+            return;
+        }
+        {
+            let mut doc = s.doc.borrow_mut();
+            doc.set_viewport(size.viewport());
+            let root = doc.root_element().id;
+            doc.mutate().set_attribute(root, crate::page::name("data-theme"), if dark { "dark" } else { "light" });
+            s.logic.borrow_mut().resized(&mut doc);
+        }
+        if s.shown.replace(Some(dark)) != Some(dark) {
+            s.backdrop(dark);
+        }
+        self.refresh();
+    }
+
+    /// `refresh` with the display's next frame, once for all that happens before.
+    pub fn soon(&self) {
+        let s = self.ivars();
+        let mut link = s.link.borrow_mut();
+        if link.is_none() {
+            // SAFETY: the method exists above; the mode is a constant of the framework.
+            let l = unsafe { self.displayLinkWithTarget_selector(self, sel!(tick:)) };
+            unsafe { l.addToRunLoop_forMode(&NSRunLoop::currentRunLoop(), NSRunLoopCommonModes) };
+            *link = Some(l);
+        }
+    }
+
+    /// Lays out what has changed and has it drawn.
+    pub fn refresh(&self) {
+        let s = self.ivars();
+        let begun = Instant::now();
+        let (Ok(mut doc), Ok(mut logic)) = (s.doc.try_borrow_mut(), s.logic.try_borrow_mut()) else { return };
+        logic.frame(&mut doc);
+        doc.handle_messages();
+        doc.resolve_frame(self.now());
+        // What depends on the layout can change it, but not for ever.
+        for _ in 0..3 {
+            if !logic.laid_out(&mut doc) {
+                break;
+            }
+            logic.frame(&mut doc);
+            doc.handle_messages();
+            doc.resolve_frame(self.now());
+        }
+        let size = s.size.get();
+        let (w, h) = ((size.width * size.scale).round() as u32, (size.height * size.scale).round() as u32);
+        let next = Frame::record(|scene| paint_scene(scene, &mut doc, 1.0, w, h, 0, 0));
+        let recorded = begun.elapsed().as_secs_f64() * 1e3;
+        let dirty = next.changed_from(&s.frame.borrow());
+        let compared = begun.elapsed().as_secs_f64() * 1e3;
+        if let Some(layer) = self.layer() {
+            let (mut painter, res) = (s.painter.borrow_mut(), s.res.borrow());
+            // First what has its own frame, then this one's: tiles and what lies on the live canvases go together.
+            s.lives.borrow_mut().canvases(&layer, size.scale / ZOOM, &next, &res, &mut painter);
+            let empty = s.tiles.borrow_mut().show(&layer, (w, h), size.scale / ZOOM, &next, &dirty, &mut painter);
+            s.lives.borrow_mut().on_top(&layer, size.scale / ZOOM, &next, &dirty, &mut painter);
+            painter.flush(&next, &res, empty);
+        }
+        *s.frame.borrow_mut() = next;
+        // The display calls only while something moves.
+        if doc.is_animating() || logic.wants_frame() {
+            self.soon();
+        } else if let Some(l) = s.link.borrow_mut().take() {
+            l.invalidate();
+            s.tiles.borrow_mut().rest();
+            give_back_soon();
+        }
+        if std::env::var_os("MYBRIR_TIMES").is_some() {
+            let area: f64 = dirty.iter().map(|r| r.area()).sum();
+            println!("frame: laid out and recorded {recorded:.1}, compared {compared:.1}, shown {:.1} ms; {} areas, {:.0}% of the window", begun.elapsed().as_secs_f64() * 1e3, dirty.len(), 100.0 * area / (w as f64 * h as f64));
+        }
+        let (n, t) = s.spent.get();
+        s.spent.set((n + 1, t + begun.elapsed().as_secs_f64()));
+    }
+}
+
+impl State {
+    /// The GPU scales the picture and puts it behind the page, which never draws it.
+    fn backdrop(&self, dark: bool) {
+        let Some(layer) = self.behind.layer() else { return };
+        // What was decoded in colour goes at once.
+        objc2::rc::autoreleasepool(|_| self.put_backdrop(&layer, dark));
+    }
+
+    fn put_backdrop(&self, layer: &objc2_quartz_core::CALayer, dark: bool) {
+        let picture = NSImage::initWithContentsOfFile(NSImage::alloc(), &NSString::from_str(&self.pictures[dark as usize]));
+        // SAFETY: no proposed area, context or hints are given; a layer takes an image as its contents.
+        let image = picture.and_then(|p| unsafe { p.CGImageForProposedRect_context_hints(std::ptr::null_mut(), None, None) });
+        let plain = image.as_deref().and_then(grey);
+        let image = plain.as_deref().or(image.as_deref());
+        unsafe { layer.setContents(image.map(|i| &*(i as *const objc2_core_graphics::CGImage as *const AnyObject))) };
+        // SAFETY: a constant of the framework.
+        layer.setContentsGravity(unsafe { objc2_quartz_core::kCAGravityResizeAspectFill });
+        layer.setMasksToBounds(true);
+    }
+}
+
+/// A second after the last frame the memory that was freed goes back to macOS: the allocator would keep
+/// tens of MB for later.
+fn give_back_soon() {
+    thread_local!(static ASKED: Cell<u32> = const { Cell::new(0) });
+    ASKED.set(ASKED.get().wrapping_add(1));
+    let turn = ASKED.get();
+    let Ok(at) = dispatch2::DispatchTime::try_from(std::time::Duration::from_secs(1)) else { return };
+    let _ = dispatch2::DispatchQueue::main().after(at, move || {
+        extern "C" {
+            fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void, goal: usize) -> usize;
+        }
+        if ASKED.get() == turn {
+            // SAFETY: no zone and no goal: as much as there is, in all of them.
+            unsafe { malloc_zone_pressure_relief(std::ptr::null_mut(), 0) };
+        }
+    });
+}
+
+/// A picture without colour with one byte for a pixel, not four: the background's was 11 MB. `None` if
+/// it has colour. The system's grey has another curve than sRGB, so the levels are put on that.
+fn grey(image: &objc2_core_graphics::CGImage) -> Option<CFRetained<objc2_core_graphics::CGImage>> {
+    use objc2_core_graphics::*;
+    let (w, h) = (CGImage::width(Some(image)), CGImage::height(Some(image)));
+    let all = CGRect { origin: CGPoint { x: 0.0, y: 0.0 }, size: CGSize { width: w as f64, height: h as f64 } };
+    let mut pixels = vec![0u8; w * h * 4];
+    // SAFETY: the memory is as large as said, and outlives the context.
+    unsafe {
+        let space = CGColorSpace::with_name(Some(kCGColorSpaceSRGB));
+        let c = CGBitmapContextCreate(pixels.as_mut_ptr().cast(), w, h, 8, 4 * w, space.as_deref(), CGImageAlphaInfo::NoneSkipLast.0)?;
+        CGContext::draw_image(Some(&c), all, Some(image));
+    }
+    // The picture was compressed: a step of colour here and there is no colour.
+    if pixels.chunks_exact(4).any(|p| p[0].abs_diff(p[1]) > 2 || p[1].abs_diff(p[2]) > 2) {
+        return None;
+    }
+    let curve: Vec<u8> = (0..256).map(|i| {
+        let x = i as f64 / 255.0;
+        let light = if x <= 0.04045 { x / 12.92 } else { ((x + 0.055) / 1.055).powf(2.4) };
+        (255.0 * light.powf(1.0 / 2.2)).round() as u8
+    }).collect();
+    let levels: Vec<u8> = pixels.chunks_exact(4).map(|p| curve[p[1] as usize]).collect();
+    drop(pixels);
+    let provider = CGDataProvider::with_cf_data(Some(&objc2_core_foundation::CFData::from_bytes(&levels)))?;
+    // SAFETY: one byte for each of w x h pixels, and no decode array.
+    unsafe {
+        let space = CGColorSpace::with_name(Some(kCGColorSpaceGenericGrayGamma2_2));
+        CGImage::new(w, h, 8, 8, w, space.as_deref(), CGBitmapInfo(CGImageAlphaInfo::None.0), Some(&provider), std::ptr::null(), true, CGColorRenderingIntent::RenderingIntentDefault)
+    }
+}
+
+/// Opens the window. The app runs until `NSApplication::run` ends.
+pub fn open(mtm: MainThreadMarker, doc: BaseDocument, logic: Box<dyn Logic>, title: &str, pictures: [String; 2], size: (f64, f64)) -> (Retained<NSWindow>, Retained<PageView>) {
+    let frame = CGRect { origin: CGPoint { x: 0.0, y: 0.0 }, size: CGSize { width: size.0, height: size.1 } };
+    let how = NSWindowStyleMask::Titled | NSWindowStyleMask::Closable | NSWindowStyleMask::Miniaturizable | NSWindowStyleMask::Resizable | NSWindowStyleMask::FullSizeContentView;
+    // SAFETY: a plain window; we keep it.
+    let window = unsafe { NSWindow::initWithContentRect_styleMask_backing_defer(mtm.alloc(), frame, how, NSBackingStoreType::Buffered, false) };
+    unsafe { window.setReleasedWhenClosed(false) };
+    window.setTitle(&NSString::from_str(title));
+    window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
+    window.setTitlebarAppearsTransparent(true);
+    window.setTitlebarSeparatorStyle(NSTitlebarSeparatorStyle::None);
+    window.setColorSpace(Some(&NSColorSpace::sRGBColorSpace()));
+    window.setContentMinSize(CGSize { width: 480.0, height: 480.0 });
+    let behind = NSView::initWithFrame(NSView::alloc(mtm), frame);
+    behind.setWantsLayer(true);
+    let state = State {
+        behind: behind.clone(), pictures, shown: Cell::new(None),
+        doc: RefCell::new(doc), logic: RefCell::new(logic), frame: RefCell::default(), res: RefCell::default(), tiles: RefCell::default(), lives: RefCell::default(), painter: RefCell::default(),
+        size: Cell::new(Size { width: 0.0, height: 0.0, scale: 2.0, dark: true }), buttons: Cell::new(MouseEventButtons::None), begun: Instant::now(), link: RefCell::default(), spent: Cell::default(), hint: RefCell::default(),
+    };
+    let view = PageView::alloc(mtm).set_ivars(Rc::new(state));
+    // SAFETY: the superclass's initializer.
+    let view: Retained<PageView> = unsafe { msg_send![super(view), initWithFrame: frame] };
+    view.setWantsLayer(true);
+    view.setLayerContentsRedrawPolicy(NSViewLayerContentsRedrawPolicy::Never);
+    view.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable);
+    behind.addSubview(&view);
+    // SAFETY: a constant of the framework.
+    view.registerForDraggedTypes(&NSArray::from_slice(&[unsafe { NSPasteboardTypeFileURL }]));
+    window.setContentView(Some(&behind));
+    window.makeFirstResponder(Some(&view));
+    let _: Option<&ProtocolObject<dyn NSObjectProtocol>> = None;
+    let _: Option<&AnyObject> = None;
+    window.center();
+    view.fit();
+    view.place_buttons();
+    (window, view)
+}
+
+impl PageView {
+    pub fn state(&self) -> &Rc<State> {
+        self.ivars()
+    }
+}

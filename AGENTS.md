@@ -1,0 +1,400 @@
+# AGENTS.md: MyBRIR for macOS
+
+Native macOS version of MyBRIR (EQ, room and spatial sound), for coding agents and humans. The web
+app is another project, `~/Public/pubicBRIReq` (`github.com/palipeli/pubicBRIReq`): it is the
+reference for look, features and sound. **Never change it from here** (owner decision 2026-12-31).
+
+## Rules
+
+- **Do not assume: research, measure, validate.** Check upstream behaviour and numbers before a change.
+- Rust only: no webview, no WASM, no JS in the app (the `.mjs` files are test tools).
+- No commits unless the owner asks. No failure is hidden: errors are shown, there are no silent fallbacks.
+- The audio thread neither allocates, frees, locks nor waits (tested in `mac-core/tests/sound.rs`).
+- No third-party trademarks for object audio: "Spatial", "E-AC-3 JOC".
+- `test_suite/`, `golden/` and `tests/reference/` are read-only. Never relax a numeric gate.
+- **Ask the owner before any test that plays or captures sound**, shows a permission question, or
+  changes an audio device. See "after a rebuild" below for what went wrong once.
+- Bit-identity with the web app is not required, its gates are: at most -100 dB (`briq`), -80 dB
+  (`ash-core`, generated rooms).
+
+## Where things are
+
+| | |
+|---|---|
+| `crates/simd` | Vector operations of the cores by their WASM names, here NEON |
+| `crates/briq`, `ash-core`, `app-core`, `briq-surround`, `spatial`, `recorder`, `openjoc` | Copies of the web app's cores: `UPSTREAM.md` says from which commit, and how to take over later changes |
+| `crates/mac-audio` | Core Audio: tap, routes (`route.rs`), devices (`hal.rs`), notices (`watch.rs`), permission, guard process, test program `tap-spike` |
+| `crates/mac-core` | The app without its window: chain of a preset (`chain.rs`, the page's rules), rooms (`brir.rs`), settings to engines (`sound.rs`), the audio thread (`mixer.rs`), when and where to play (`follow.rs`, tested with a simulated system), what the meters see (`scope.rs`), the running service (`service.rs`) with Core Audio (`real.rs`) or without any sound (`simulated.rs`) |
+| `crates/mac-app` | The window (`window.rs`), its link to the logic (`logic.rs`), drawing (`screen.rs`, `frame.rs`, `tiles.rs`), the page (`ui/`, made by `tools/ui.py`; own styles in `ui/app.css`), test programs `page-run`, `mybrir --check` |
+| `crates/page`, `webish`, `stand-ins` | The web app's page logic, and what it needs in place of a browser: "Phase 3, the page logic" below |
+| `crates/core-gates`, `tests/native-core.mjs` | The native cores in place of the WASM ones in the web app's Node gates |
+| `vendor/` | The web app's WASM cores, only to compare with |
+
+## Checks
+
+```sh
+cargo test --workspace --exclude core-gates
+cargo build --release -p core-gates
+for t in briq ash-core r2-oracle briq-compiler; do node --import ./tests/native-core.mjs tests/$t.mjs; done
+NATIVE_EVERY=2 node --import ./tests/native-core.mjs tests/briq-edits.mjs vendor/briq/briq-simd.wasm
+```
+
+`tests/mac-ui-capture.py` needs the web app: it serves the folder in `MYBRIR_WEB` (default
+`../pubicBRIReq`).
+
+## Native macOS app (owner request 2026-12-31)
+
+Rust only, no webview, no WASM, no driver for stereo. All phases in one go (owner, 2026-12-31), **gate or
+revert**. In a repository of its own since phase 2 (owner, 2026-12-31).
+
+**Owner decisions**
+
+- System audio comes from Core Audio's process tap, not BlackHole. Bindings: `objc2-core-audio`
+  (what `cpal` uses; `cpal` itself cannot mute the original or leave our own process out).
+- Real surround channels, taken from BlackHole 16ch (installed by the user) and folded in the room,
+  replace the stereo upmix, which is not ported. The Spatial tab gets two sources: System and Files.
+- The UI looks and feels exactly like the web UI of `main` at `a898024` (2.7.3), not like the README
+  pictures, which are older. AppKit window; the web app's own HTML and CSS laid out by `blitz-dom`, drawn
+  with Core Graphics (approved "as long as it is native"). Before each UI phase, in the web repo:
+  `git log a898024..main -- index.html native/ui-core/src`, port what is new, move the reference.
+- **All native, no WebGPU** (owner, 2026-12-31): room generation runs on threads and NEON, and **with Metal** where the web app
+  uses WebGPU (`ash-host/src/gpu.rs`: the two diffuse-field averages, four short compute shaders). `ash-core`'s functions that
+  prepare data for a GPU stay for that; all that was WebGPU itself is gone from the page.
+- No title bar (owner, 2026-12-31): macOS's own window buttons lie in the corner of the page's top row, and no
+  line runs through that row. The logo is in the lower left corner.
+- **After the Metal drawing: only two players** (owner, 2026-12-31), one for MUSHRA and one for Spatial. The track player goes from the
+  graph page, with the Tracks/Spatial switch and all code that served only them. The Spatial player is built in a
+  simple form from the start, not with all controls of the web app's. The level meters, the clip light and the
+  DSP and limiter switches in the same bar serve live input and stay. So do not tune track playback with the graph open.
+- **The page is drawn with Metal**, natively (owner, 2026-12-31): see "Drawing with Metal".
+- First public release only with everything the web app has but the upmix. Ad-hoc signed.
+- **Apple silicon only**: speed is worked on for these Macs alone (owner, 2026-12-31). Use what only they have: NEON in Rust,
+  Accelerate where it measures faster, Metal's tile memory and memory shared by CPU and GPU. Keep a change only if it
+  measures faster and passes the gates. Assumed, not yet confirmed: macOS 14.4
+  or later.
+
+**Targets** (M1, 8 GB, factory preset, reference BRIR, 48 kHz, limiter on; `coreaudiod` and
+`WindowServer` are reported too)
+
+| | Target |
+|---|---|
+| EQ running, window closed | at most 1% CPU, 30 MB |
+| Graph open, 10 fps | at most 3% CPU, 60 MB |
+| Live 7.1.4 surround, window closed | at most 2.5% CPU, 60 MB |
+| Nothing playing | about 0% CPU, audio device released |
+
+**Phases**
+
+| # | Work | Done when | State |
+|---|---|---|---|
+| 0 | Spike: tap, surround capture, player bar and one EQ card | no double sound, sound returns after a crash, the right channels arrive, both UI parts match | in progress |
+| 1 | `crates/simd` (NEON), instance APIs for `briq` and `ash-core` | numeric gates; web binaries pass theirs; at most 156 (fast) and 308 (efficiency) cycles a frame | done 2026-12-31; CPU through a real tap not measured again |
+| 2 | `mac-audio`, `mac-core`: presets, APO, BRIR, effects, limiter, device following | one hour without dropouts; unplugging, Bluetooth, rate change, sleep; background target | runs with real sound, heard by the owner (speakers, browser, video); open: the hour, unplugging, Bluetooth, sleep, CPU 1.6-1.9% for 1% |
+| 3 | Main window: graph, EQ, presets, targets, Auto EQ, undo, menu bar item | same curves, look and feel in both themes, window target | graph, EQ, presets, undo and live sound work, also with real sound (owner, 2026-12-31) |
+| 4 | Room panel, generation (`ash-gen`), export | `golden/` passes; memory back 20 s after a generation | |
+| 5 | Spatial: system surround, then JOC files; player, recorder | surround target; output device always restored; never without the room | |
+| 6 | MUSHRA, saved state, first-run guide, release script | checklist of README features; runs from a clean account | |
+
+### Phase 0 findings, 2026-12-31
+
+Code: `crates/mac-audio` (`hal.rs`, `route.rs`, `chain.rs`, test program `src/bin/tap_spike.rs`; built
+as an app by `spike.sh`, because macOS gives the permission to apps). M1, macOS 15.8.3. Measured by
+playing from another process and reading BlackHole 2ch back.
+
+- **The tap works**: only the tapped process is heard, once; no dropouts. A 12 dB PEQ measures within
+  0.04 dB of its curve up to 22 kHz.
+- **Added delay**, player with 512-frame buffers:
+
+| Wiring | 64 | 128 | 256 | 512 frames |
+|---|---|---|---|---|
+| Tap and output in one aggregate device | | 74 ms (player at 128) | | 98 ms |
+| Split: tap alone, output has its own callback, `rtrb` queue between | 60 ms | 64 ms | 73 ms | 79 ms |
+
+- The aggregate device has a safety offset of 1,024 frames each way that cannot be changed, and tapped
+  sound is 23 to 32 ms old when it arrives. The playing app's own buffer adds to it (2,048 frames:
+  97 ms). About 60 ms is the floor; the planned "below the browser's 34-41 ms" is **not met**
+  (that figure is microphone to output, not the same path).
+- A client that is **killed while playing to BlackHole** leaves the device running and its last buffer
+  repeating, although no process has it open. Stop the callback before exiting. Changing the sample
+  rate and back clears it.
+- **Mute only while the tap is read** (`CATapMutedWhenTapped`). With `CATapMuted` an app that is
+  playing stays silent after the tap is gone, even after a clean stop.
+- **If our process is killed, the others stay muted**: Core Audio keeps the dead client's callback, on
+  any device, for as long as we looked (10 s). A clean start and stop of ours does not help; another
+  sample rate and back does (`hal::restart`, 0.13 s). So a guard process starts the audio process and
+  restarts the output device if that dies (`tap-spike guard`); tested with `kill -9`, one app and all
+  apps tapped. Open: devices with a single sample rate (some Bluetooth) need another way.
+- **Memory 8.3 MB** (`footprint`) with the full reference chain and BRIR; 4.8 MB without. **CPU 3.1%**
+  with the chain, on the plain fallback code of `briq` (no NEON yet: phase 1), 0.4% without it.
+- **`coreaudiod`**: idle 2.5%, a player to BlackHole 3.8%, tapped as well 4.7%. On the MacBook's
+  speakers 8.8% for silence alone and 15.4% with player and tap: Apple's speaker processing, there
+  for any app. Compare on the same output device.
+- **UI** (`crates/mac-app`: `draw.rs` draws CSS boxes, gradients, shadows, texts and icons with Core
+  Graphics; `scene.rs` draws what `tests/mac-ui-capture.py` took from the web page;
+  `tests/mac-ui-compare.py DIR` compares). Player bar (rest, hover, pressed) and an EQ card, both
+  themes, 1440 x 900 at 2x: edges and texts within one device pixel, flat areas off by more than 2 of
+  255 in 0.00-0.08% of the pixels (EQ card, light: 0.40%). Rules that made it match: box edges on whole
+  device pixels, baselines too, letters not; colours mixed multiplied by alpha; no font smoothing.
+- Core Text reads the WOFF2 files as they are. Hover and press run in the window server
+  (`ui-spike show DIR fonts`): **18 MB, no CPU time in 5 s at rest**, with this one bar.
+- A picture of our own window is in the display's colour space: convert it before comparing. Compare
+  bitmaps for colours, the window for movement.
+- Open for phase 3: an EQ card takes 0.15 s to draw (15 rows; draw the rows in view only), slider
+  colours of the light theme, meters (canvas, left out), focus and disabled states, real text fields.
+- **Not done yet**, needs the owner: surround (BlackHole 16ch is not installed), real apps (browser,
+  Music, video) with the tap on everything, listening.
+
+### Phase 1 findings, 2026-12-31
+
+`crates/simd` holds the vector operations the cores use, under their `core::arch::wasm32` names: the
+originals on WASM, NEON on Apple silicon. Kernels are compiled for both by the same `cfg`; write
+`use simd::*`, never `core::arch::wasm32`. `briq::Engine` and `ash_core::Session` are instances, any
+number side by side and movable between threads; the `extern "C"` functions drive a single one.
+
+**Gates run on the native cores**: `crates/core-gates` is a Node addon with the cores behind their
+WASM exports, and `tests/native-core.mjs` puts it in place of the WASM:
+
+```sh
+cargo build --release -p core-gates 
+node --import ./tests/native-core.mjs tests/briq.mjs     # also ash-core, r2-oracle, briq-compiler
+NATIVE_EVERY=2 node --import ./tests/native-core.mjs tests/briq-edits.mjs vendor/briq/briq-simd.wasm
+```
+
+| Native against the references | Result |
+|---|---|
+| `briq.mjs` | 44 of 44, worst -114 dB |
+| `ash-core.mjs`, `r2-oracle.mjs` | 243 of 243, 69 of 69 |
+| `briq-edits.mjs`, NEON against the shipped WASM | the same bits as with relaxed SIMD (what the browser plays), -132 dB against plain |
+
+| Cycles a frame (M1, blocks of 512, `briq-bench.mjs --cycles`) | Plain code | WASM | NEON |
+|---|---|---|---|
+| Whole chain, fast / efficiency core | 313 / 607 | 147 / 304 | **132 / 265** |
+| BRIR | 154 / 361 | 73 / 154 | 69 / 139 |
+| EQ | 160 / 247 | 74 / 153 | 63 / 129 |
+| Limiter at work | 56 / - | 72 / 121 | 55 / 88 |
+
+- `f32x4_madd` and its relatives round once on NEON, twice on WASM. Use them only where nothing has to
+  give the same bits as scalar code: the last step of `rfft64k` has a scalar twin and stays plain.
+  Its product must round as rustfft's NEON code does.
+- 12-speaker fold: 519 (blocks of 1,024) to 227 (16,384) cycles a frame on a fast core, 1,146 to 399 on an
+  efficiency core; 2-8% better than what the compiler made of the plain code.
+- **vDSP left out.** Its FFTs are faster from 1,024 points on (4,096 points, forward and back: 16,051
+  against 26,236 cycles), but that is about 6 of the 132 cycles (17 of 265), for a second path
+  with its own order of bins. Look again if phase 2 misses its target.
+- Built as WASM from these sources, before they moved here, the cores
+  gave the same figures to the last digit (briq, ash-core), and `equivalence.py` (-124.9 dB),
+  `live-regression.py` (48 of 48), `limiter.py`, `r2-oracle.mjs`, the briq-surround gates and
+  `ash-wasm.py` (G1, G4, G9; G1 with WebGPU) pass. The other golden BRIRs were not run.
+- **Every rebuild of an ad-hoc signed app asks for its permissions again.** While such a question is
+  open, or after its app was killed (not separated yet), no app could start BlackHole 2ch, the default
+  output: `AudioDeviceStart` times out, and changing the sample rate does not help. Other devices
+  worked. So: ask before any audio device is opened, never end the app with a question open, and do
+  not run the test app unattended after a rebuild.
+- Open: CPU with the chain through a real tap (3.1% in phase 0, with the plain code). `tap-spike play
+  --chain FILE --ir FILE` measures the chain without a tap, so without a permission.
+
+### Phase 2 findings, 2026-12-31
+
+- `mac-core` builds the same chain from the factory preset as the page (`tests/reference/briq-chain.json`),
+  and settings changed while playing end in the sound they give from the start (below -100 dB).
+- The convolver's fast mode panics if a call has another length than announced, which another app can
+  cause. `Mixer` is silent for that call and the route is opened anew.
+- Always the split wiring: with an output device in the aggregate that has a microphone too, macOS asks
+  for the microphone as well.
+- The permission is asked for with the private TCC functions before any device is opened
+  (`permission.rs`). `state()` gives an answer without a question; `ask()` has not been run yet.
+- **First run with real sound** (`engine-app.sh`, MacBook speakers, 48 kHz, 512 frames, `afplay` as the
+  other app). `permission::ask()` works: macOS's question came with no audio device open, and the answer
+  arrived. The route opened with the sound and ended cleanly.
+
+| | |
+|---|---|
+| CPU: two APO filters / factory preset with the 26,424-tap room | 0.6-0.7% / **1.9-2.1%, target 1% missed** |
+| Memory: engine / guard process | 8.0 / 1.4 MB |
+| `kill -9` while playing | the guard had restarted the speakers and gone within 0.4 s |
+
+- The owner listened (2026-12-31): the EQ is heard and ends cleanly, the room sounds right without
+  crackling or an echo, and after `kill -9` the sound came back by itself.
+- **Bug found with real apps, fixed**: a browser that was open already played for 66 s without the EQ,
+  because the only sign of it was a notice that never came or came too early. `follow.rs` now looks again
+  after each notice and every 2 s, and the output device's own running state is listened to as well. Checked
+  with the same browser: the EQ starts 50 ms after its sound.
+- Browser, 95 s: 1.6-1.9% CPU while it plays, 0.4% while it is paused (it keeps its output open, so the
+  route stays open too), no error. The service's own way to the permission works as well. The owner
+  heard the room from the start, no crackling, and lips in sync in a video.
+- **Not run yet, needs the owner**: latency of the service, headphones out and in, Bluetooth, sleep, an
+  hour without dropouts, real apps (browser, Music, video), BlackHole 16ch.
+
+### Phase 3, the window: state on 2026-12-31
+
+Decision (owner): the window is laid out from the web app's own HTML and CSS with `blitz-dom` 0.3.0-beta.8
+(native Rust: Stylo's styles, taffy, parley), **as long as it is native**: no webview, no browser, no
+JavaScript; AppKit window, native menus and text fields. This replaces the plan's hand-made controls.
+
+How it works (`crates/mac-app`):
+
+| | |
+|---|---|
+| `tools/ui.py` -> `ui/` | Takes markup, styles, pictures and fonts of the web app over; `ui/FROM` has the commit. Only `ui/app.css` is written by hand |
+| `page.rs` | Loads the page; switches Stylo's `:has()` on, which `blitz-dom` leaves off |
+| `screen.rs` | Core Graphics behind `blitz-paint`: fills, text, layers, shadows (blurred once, then stretched) |
+| `crates/blitz-paint` | Copy of the original with our check marks, sliders and number arrows (`form_controls.rs`) |
+| `frame.rs`, `tiles.rs` | A frame is a list of commands; only what differs from the last one is drawn, in tiles shared with the GPU |
+| `window.rs` | AppKit view: mouse, wheel, native menus for `select`, theme, one layout per display frame |
+| `check.rs` | `mybrir PAGE.html --check DIR`: runs the window behind the others, pictures and figures |
+
+Compared with Chrome at 1440 x 900, 2x (`tests/mac-page-compare.py`, reference from
+`tools/page-reference/dump.py`): flat colours within 1 of 255 in both themes, boxes within 1 px (EQ rows
+are 1 px off), text widths within 0.1 px. Left: graph, meters and other canvases, logo, Spatial icon,
+clipping of the graph's legend, sizes in narrow windows.
+
+| M1 | |
+|---|---|
+| Window at rest | 64-68 MB, no frames drawn |
+| Hover | about 3 ms a frame |
+| Scrolling the EQ panel | 24 ms a frame (127 at first): still too slow |
+
+- Not with `drawRect:`: AppKit records it and replays our shadows as enormous fills.
+- Core Graphics spends its time on what nobody sees: fully transparent fills, layers of opacity
+  0.9999999 after a transition, the middle of shadows. `MYBRIR_TIMES=1` shows the cost of each command.
+- The background picture is a layer of its own; drawn by the page it cost 60 MB.
+- **Next**: the page logic. `ui-core` reaches the browser through `js.rs` and a short list of functions,
+  so it can be compiled natively against small stand-ins for `web-sys`/`js-sys`; its three Leptos panels
+  (`peq_island`, `peq`, `preset_library`) and the audio part (`engine`, `live`, `briq`) must be written anew
+  on `mac-core`. The buttons do nothing yet.
+
+### Phase 3, the page logic: state on 2026-12-31
+
+- **Owner, 2026-12-31: the page is always shown at 80%**, like a browser's zoom, with no way to change it:
+  `ZOOM` in `mac-app/src/window.rs`. Only there are view points and page pixels converted.
+- **The web app's own logic runs natively.** `crates/page` is `ui-core` at `a898024` with few changes;
+  `crates/webish` gives it, under the same names, what it used of a browser (values, promises, timers,
+  elements on `blitz-dom`, canvas, files). `crates/stand-ins/*` only map crate names (`web-sys`, ...) to it.
+  Nothing is JavaScript. Changed files: `app/quick.rs`, `app/heap.rs`, `app/cores.rs`, `peq_island.rs`, `peq.rs`,
+  `preset_library.rs` (text instead of Leptos), new `html.rs` and `ash_host.rs` (a placeholder: room
+  generation gives an error until phase 4).
+- One wanted difference: undo first records a pending change (`app/undo.rs`). In the web app an undo within a
+  second of an edit takes back the step before it. The web app also leaves "14 / 15 Filters Active" after an undo.
+- The logic may only run inside of `webish::dom::enter`, which lends it the document. Dialogs open after it
+  (`dom::wishes`), else the window would need the document a second time.
+- **Checks** (no sound, no permission): `tests/mac-page-logic.py [ID...]` makes the same clicks in the web
+  app and here and compares the curves, the preset and every element with an ID: 674 of 674 the same, places
+  within 1 px, curves within 1e-13 dB. The four audio status texts are left out until the engine is connected.
+  `mybrir --check DIR` sends real mouse events to the window. `TILES=1 page-run ...` checks that nothing
+  visible is skipped. Build with `--profile quick` for these; measure and ship with `release`.
+- Measured with `--check` (quick profile, 1440 x 900 at 2x): at rest 0.2-0.8% CPU, 73-78 MB (target 60);
+  dragging a filter 30 -> 12 ms a frame, scrolling the EQ 24 -> 5.6 ms. Each picture `--check` takes adds 20 MB
+  to its own figures: `MYBRIR_NO_PICTURES=1`.
+- A canvas keeps its drawing as a list. Only `clear_rect` or an opaque fill over all of it empties the list;
+  without the latter the graph grew by a full drawing with every frame.
+- Open: narrow windows in detail, both themes by eye.
+
+### Phase 3, page and sound connected: state on 2026-12-31
+
+- `page/src/app/sound.rs` is the link: `page::connect` gets a starter for `mac_core::service::Service`, which
+  exists from the first "Start live input" on (or at the start, if live input was on when the app was left).
+  Settings go there as a whole, 45 ms after the first of a burst of edits; `Desk` finds what changed. Reports
+  come back as a task of the page (`live::reported`). `engine.rs`, `briq.rs`, `live.rs` are new, not ports.
+- Live input is the system's sound, the output is macOS's: the selects for both and for the sample rate are off.
+  The latency select sets the block (256 to 1,024 frames) at once. "Reset audio output" opens the route anew.
+- Volume and mute are a gain in `Mixer`, between effects and limiter; without limiter there is no output engine.
+- The audio thread writes samples for the meters (`Scope`) only while they are seen. `Analyser` has the
+  definition of Web Audio's: Blackman window, 8,192 points, smoothed amplitudes.
+- `mac-app/src/system.rs`: a window that is covered or closed counts as a hidden page (nothing is drawn); sleep,
+  waking and the app's end are told to the service. Without the last the guard would have to help.
+- `mybrir --check DIR` uses `simulated.rs` for "another app": no sound, no permission. All passed: volume, mute,
+  an edit of -12 dB (-12.00 dB at the output), start, stop, the player ending, and the reference room loaded in
+  the page against an engine made from the files (within 0.01 dB, 26,424 frames).
+- `:has()` is not looked at again when a child changes; for `aria-selected` and `aria-expanded` `webish::dom`
+  restyles the parent (the mark in the rail stayed on Graph). Other `:has()` rules may need the same.
+- `crates/mac-app/app.sh` makes `target/MyBRIR.app`, needed for the permission. The owner ran it with real sound: it works.
+- **Not there yet, and says so when used**: room generation, recording, Virtual Surround, the Spatial player.
+  "JS heap" and "Battery" show n/a.
+
+### Memory and CPU of the window, 2026-12-31
+
+**Owner's limits: below 80 MB and below 3% CPU**, window open, graph and meters shown, live sound.
+
+| 1440 x 900 at 2x, factory preset, room, 10 fps | Before | Now (`release`) |
+|---|---|---|
+| Memory, live | 86 MB simulated, 117 MB in the owner's run | 56-60 MB |
+| CPU, simulated player as restless as music | 59% (`quick`) | 3.0%, of it about 0.5 the test's own noise |
+| The same, window hidden | 1.8% (`quick`, a sine) | 2.5% (noise) |
+| Dragging a filter / scrolling, a frame | 15-16 / 6-7 ms | 27-29 / 10 ms |
+
+- With real sound (owner, 2026-12-31): 3% CPU, 73 MB.
+- Measure with `Simulated::lively`. A steady sine hides the cost: the meters stand still.
+- **`live.rs`**: spectrum, level meters and the blinking dot are "live" canvases (`webish::canvas::make_live`). The
+  page's picture has only a mark there; they are layers over it, shapes as `CAShapeLayer`, text as a small
+  picture. What the page has on top of them gets pictures of its own (`Frame::on_top`). `MYBRIR_ONE_PICTURE=1` draws
+  all in one, to compare: 103 of 5.3 million pixels differ by more than 8.
+- Memory: background as grey with one byte a pixel, shadows as one-byte stencils for any colour, and
+  `malloc_zone_pressure_relief` a second after the last frame.
+- **Tiles are drawn by one thread.** With four, Core Graphics now and then put stripes in the colours of another
+  tile into one: `ROUNDS=60 page-run` shows it, one thread never did. The cause inside of it is not known; ruled out:
+  shared images, stretching, colour spaces, cold caches, stray memory. Do not go back to threads without that test.
+- `MYBRIR_PART=sound` or `moves` runs a part of `--check`. `AT=x,y page-run` lists what is drawn at a place.
+
+### Tracks, window and menus, 2026-12-31
+
+- **Tracks in the player bar**: `mac-audio/decode.rs` (macOS's decoders, from memory, any rate), `mac-core/deck.rs` (a
+  thread decodes half a second ahead, the audio thread takes; jumps and pauses fade over 8 ms), `mac-audio/output.rs`
+  (an output without a tap). `follow` serves it as a second service whose "other app" is the deck, so devices are
+  followed as before and nothing is open while nothing plays. `page/src/app/player.rs` keeps the names of the `<audio>`
+  element. The file lies in a nameless temporary file mapped into memory: 76 MB while a 22 MB FLAC plays.
+- What macOS cannot decode (Ogg Vorbis, WebM) gives an error with the file's name.
+- The blind test has what it needs of the sound: decoding, `mixer::render` (a track at once, checked against the live
+  mixer), and its variants in the player. **The test itself has not been gone through.**
+- Window: `place_buttons` in `window.rs`. AppKit puts the buttons back when it likes (theme, size), so their frames are
+  watched (`system::keep_buttons`). An empty place of the top row moves the window (`on_bar`), two clicks do what is set in macOS.
+- `menu.rs`: app menu, Window menu, and an item in the menu bar (live input, effects, open, quit). A closed window
+  leaves the sound running. Menus are not covered by `--check`.
+- Files can be dropped on the page's drop zones (`files_at`).
+- `getBoundingClientRect` is empty within something hidden, as in a browser; `:has()` rules for `hidden` are looked at again.
+- `--check` parts: `MYBRIR_PART=window|tracks|sound|moves`.
+- **Tracks were only played on the simulated output so far.**
+
+### Drawing with Metal, 2026-12-31
+
+- `metal.rs` and `shaders.metal` fill the tiles; `screen.rs` (Core Graphics) still makes letters and the blur of shadows,
+  once each, and draws everything where there is no Metal (said on stderr) or with `MYBRIR_CPU=1`.
+- A shape is a list of edges. Their signed area is added up in the GPU's tile memory (`area`, exact for each pixel) and then
+  covered with the brush; layers with an alpha and curved clips live there too. None of it is memory of ours.
+- Wide shapes are cut into strips of 64 pixels (`strips`): an edge changes all pixels right of it, and the curves' edges were
+  most of the GPU's work.
+- `Painter` collects tiles and what lies on live canvases, and does not wait: they are shown together when the GPU is
+  done. It waits only if a tile has nothing to show yet.
+- Shaders are compiled at the first start (0.3-0.6 s); macOS keeps the result. Xcode's `metal` tool is not on this Mac.
+- Gates: `cargo test -p mac-app` (`draws_as_core_graphics`, `strips_change_nothing`), and
+  `SCALE=1.6 METAL=FILE page-run 1800 1125 dark 1 OUT.rgba libFactoryBtn` for the whole page: 0.7% of the values more than 2
+  of 255 apart, 0.02% more than 64, nearly all in letters, by parts of a pixel.
+
+| `quick` profile, 1440 x 900 at 2x | Core Graphics | Metal |
+|---|---|---|
+| Dragging a filter: a frame / CPU in half a second | 46 ms / 1,450 ms | 12 ms / 380-410 ms |
+| Scrolling: a frame / CPU in a second | 14 ms / 1,050 ms | 5 ms / 530-540 ms |
+| Memory at rest | 60-62 MB | 63-70 MB |
+
+- Live with the room, graph and meters open (simulated sound as restless as music): 74 MB and 1.9% CPU, after 86 MB and 4%
+  at first. Small pictures (the meters' numbers) are drawn without the GPU, temporary Metal objects go after each frame, and
+  freed memory is given back every 5 s while the live canvases move.
+- **Open**: in one run of the release build the window went on drawing after the sound had stopped (123 frames in 3 s, 33% CPU).
+  It did not come again in four runs with `MYBRIR_TIMES=1`; the cause is not known.
+
+### Next steps, written 2026-12-31 for a new session
+
+1. **Only two players** (decision above): take the track player and the Tracks/Spatial switch off the graph page.
+2. With the owner: the Metal window by eye, a track by ear, quitting and closing the window while something plays, the menus.
+3. Phase 4: `ash-host` (`~/Public/pubicBRIReq/native/ash-host`, 5,000 lines) without `worker.rs` and shared memory; first
+   on the CPU against `golden/`, then `gpu.rs` with Metal, gated against the CPU's result:
+   `grid.rs`, `room.rs`, `synth.rs` on `ash_core::Session` and threads; it replaces `page/src/ash_host.rs`. The page's
+   `fetch` reads only the app's own files: datasets come from the web, so it needs downloads and a cache. Gate: `golden/`.
+4. Phase 5: BlackHole 16ch and the 12-speaker fold, a simple Spatial player (JOC), the recorder.
+5. Phase 6: the blind test gone through, first-run guide, release script.
+
+- Needs the owner: sound tests (ask first; a rebuilt app has to be allowed again), headphones out and in,
+  Bluetooth, sleep, an hour of playing, BlackHole 16ch, an E-AC-3 JOC track.
+- Python with Playwright and Pillow is `python3.15`. The page comparison needs the web repo next to this one.
+- The approved plan is in `~/.claude/plans/your-task-is-to-jaunty-moler-of-0773cc3d-a410-4737-b746-0b889fd5b6eb.md`;
+  where it differs, this file is newer.
+- First commit 2026-12-31, local only: there is no remote. Commit when the owner asks.

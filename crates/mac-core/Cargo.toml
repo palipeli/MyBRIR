@@ -1,0 +1,24 @@
+[package]
+name = "mac-core"
+version = "0.1.0"
+edition = "2021"
+description = "The macOS app without its window: sound settings, the chain that plays them, and following the audio devices"
+
+[lib]
+bench = false
+
+[dependencies]
+app-core = { path = "../app-core", default-features = false }
+ash-core = { path = "../ash-core", default-features = false }
+briq = { path = "../briq", default-features = false }
+serde_json.workspace = true
+rtrb = "0.4.1"
+memmap2 = "0.9"
+realfft = { workspace = true, features = ["neon"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+mac-audio = { path = "../mac-audio" }
+
+[[bin]]
+name = "mybrir-engine"
+path = "src/bin/engine.rs"

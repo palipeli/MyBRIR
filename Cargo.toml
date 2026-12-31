@@ -1,0 +1,67 @@
+# MyBRIR for macOS. The shared cores (briq, ash-core, app-core, briq-surround, spatial,
+# recorder) are copies: see UPSTREAM.md.
+[workspace]
+resolver = "2"
+members = ["crates/*", "crates/stand-ins/*"]
+exclude = ["crates/openjoc", "crates/stand-ins"]
+
+[workspace.dependencies]
+simd = { path = "crates/simd" }
+rustfft = { version = "6.4", default-features = false }
+realfft = { version = "3.5", default-features = false }
+wide = { version = "1.8", default-features = false }
+serde_json = { version = "1", default-features = false, features = ["std", "float_roundtrip", "preserve_order"] }
+talc = "5"
+hdf5-pure = "0.47"
+base64 = "0.22"
+# app-core R1: rkyv data assets + rexie IDB (wasm-bindgen cold path only,
+# behind app-core's `idb` feature; the main artifact stays raw extern "C").
+# wasm-bindgen exact-pinned to the CLI version used by app-core/build.sh.
+rkyv = { version = "0.8.18", features = ["alloc", "std"] }
+rkyv_derive = "0.8.18"
+serde = { version = "1.0.230", features = ["derive"] }
+wasm-bindgen = { version = "=0.2.131", features = ["enable-interning"] }
+wasm-bindgen-futures = "0.4"
+rexie = "0.6.2"
+# R4 islands (web-sys DOM wiring for theme/intro takeover; SW crate in R5
+# adds its own feature set on the same pins).
+web-sys = { version = "0.3", features = [
+    "Window", "Document", "Element", "HtmlElement", "HtmlInputElement",
+    "MediaQueryList", "DomTokenList", "CssStyleDeclaration", "NodeList",
+    "EventTarget", "KeyboardEvent", "Location", "Storage", "HtmlButtonElement", "Node",
+    "WorkerGlobalScope", "ServiceWorkerGlobalScope", "ExtendableEvent", "FetchEvent",
+    "CacheStorage", "Cache", "Clients", "Request", "Response", "Url",
+    "WorkerLocation", "RequestMode", "UrlSearchParams",
+    "CanvasRenderingContext2d", "HtmlCanvasElement", "CanvasGradient", "TextMetrics",
+    "ResizeObserver", "DomRectReadOnly", "DomRect",
+] }
+js-sys = "0.3"
+# macOS app only (mac-audio, mac-app): Apple's frameworks, the bindings cpal uses too.
+objc2 = "0.6"
+objc2-foundation = "0.3.2"
+objc2-core-foundation = "0.3.2"
+objc2-app-kit = "0.3.2"
+objc2-core-audio = "0.3.2"
+objc2-core-audio-types = "0.3.2"
+objc2-core-graphics = "0.3.2"
+objc2-core-text = "0.3.2"
+objc2-io-surface = "0.3.2"
+objc2-quartz-core = "0.3.2"
+
+# Form controls as Chrome draws them with our styles: `src/render/form_controls.rs`.
+[patch.crates-io]
+blitz-paint = { path = "crates/blitz-paint" }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "debuginfo"
+
+# For trying things out: builds in seconds. Never for measurements or the shipped app.
+[profile.quick]
+inherits = "release"
+lto = false
+codegen-units = 16
+incremental = true

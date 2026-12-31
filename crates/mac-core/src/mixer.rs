@@ -1,0 +1,295 @@
+//! The part on the audio thread: the engines, and changing them while they play. It neither
+//! allocates nor frees nor waits. Engines come and go through queues; the control side makes
+//! and drops them.
+
+use std::sync::{atomic::{AtomicUsize, Ordering::Relaxed}, Arc};
+
+use briq::{Engine, MAX_CHANNELS, MAX_FRAMES};
+use rtrb::{Consumer, Producer, RingBuffer};
+
+use crate::{scope::Scope, sound::{Change, Memo, Patch, Program, Settings}};
+
+/// Seconds of a crossfade between engines, as in the web app, and of a change of the gain.
+const FADE: f64 = 0.025;
+/// The most parameters of an op: a 15-band EQ's.
+const VALUES: usize = 76;
+const QUEUE: usize = 64;
+
+type Buffer = [f32; MAX_CHANNELS * MAX_FRAMES];
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Place {
+    Effects,
+    Output,
+}
+
+enum Command {
+    Engine(Place, Option<Box<Engine>>),
+    Patch(Place, usize, usize, [f64; VALUES]),
+    Gain(f32),
+}
+
+/// The gain between effects and limiter, on its way from one value to the next.
+struct Gain {
+    now: f32,
+    to: f32,
+    step: f32,
+}
+
+impl Gain {
+    fn apply(&mut self, left: &mut [f32], right: &mut [f32]) {
+        if self.now == self.to {
+            if self.now != 1.0 {
+                left.iter_mut().chain(right).for_each(|x| *x *= self.now);
+            }
+            return;
+        }
+        for (l, r) in left.iter_mut().zip(right) {
+            let left_over = self.to - self.now;
+            self.now = if left_over.abs() <= self.step.abs() { self.to } else { self.now + self.step };
+            *l *= self.now;
+            *r *= self.now;
+        }
+    }
+}
+
+/// An engine and the one that takes over from it. No engine: the sound passes.
+#[derive(Default)]
+struct Slot {
+    now: Option<Box<Engine>>,
+    next: Option<Option<Box<Engine>>>,
+    faded: usize,
+}
+
+/// Runs the engines. Belongs to the audio thread.
+pub struct Mixer {
+    slots: [Slot; 2],
+    gain: Gain,
+    scope: Option<Arc<Scope>>,
+    commands: Consumer<Command>,
+    retired: Producer<Box<Engine>>,
+    /// Waits for room in `retired`.
+    leaving: Option<Box<Engine>>,
+    fade: usize,
+    work: Box<Buffer>,
+    side: Box<Buffer>,
+    /// Frames of every call, if the convolver runs in step with them.
+    step: Option<usize>,
+    /// The length of a call that broke the step.
+    misfit: Arc<AtomicUsize>,
+}
+
+impl Mixer {
+    /// Lets the meters see what goes in and out.
+    pub fn seen_by(mut self, scope: Arc<Scope>) -> Mixer {
+        self.scope = Some(scope);
+        self
+    }
+
+    fn take_commands(&mut self) {
+        while self.slots.iter().all(|s| s.next.is_none()) && self.leaving.is_none() {
+            let Ok(command) = self.commands.pop() else { return };
+            match command {
+                Command::Engine(place, engine) => {
+                    let slot = &mut self.slots[place as usize];
+                    (slot.next, slot.faded) = (Some(engine), 0);
+                }
+                Command::Gain(to) => {
+                    self.gain.to = to;
+                    self.gain.step = (to - self.gain.now) / self.fade as f32;
+                }
+                Command::Patch(place, op, count, values) => {
+                    if let Some(engine) = &mut self.slots[place as usize].now {
+                        engine.patch(op, 0, &values[..count]);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Filters `left` and `right`, any length, in place.
+    pub fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
+        // Another block than the one announced: silence until the desk's side has made a new mixer.
+        if self.step.is_some_and(|step| step != left.len()) {
+            self.misfit.store(left.len(), Relaxed);
+            left.fill(0.0);
+            right.fill(0.0);
+            return;
+        }
+        if let Some(s) = &self.scope {
+            s.goes_in(left, right);
+        }
+        for (l, r) in left.chunks_mut(MAX_FRAMES).zip(right.chunks_mut(MAX_FRAMES)) {
+            if let Some(engine) = self.leaving.take() {
+                self.leaving = self.retired.push(engine).err().map(|rtrb::PushError::Full(e)| e);
+            }
+            self.take_commands();
+            let n = l.len();
+            self.work[..n].copy_from_slice(l);
+            self.work[MAX_FRAMES..][..n].copy_from_slice(r);
+            for (place, slot) in self.slots.iter_mut().enumerate() {
+                if place == Place::Output as usize {
+                    let (a, b) = self.work.split_at_mut(MAX_FRAMES);
+                    self.gain.apply(&mut a[..n], &mut b[..n]);
+                }
+                let Some(next) = &mut slot.next else {
+                    if let Some(engine) = &mut slot.now {
+                        engine.process(&mut self.work, n);
+                    }
+                    continue;
+                };
+                for c in 0..MAX_CHANNELS {
+                    self.side[c * MAX_FRAMES..][..n].copy_from_slice(&self.work[c * MAX_FRAMES..][..n]);
+                }
+                if let Some(engine) = &mut slot.now {
+                    engine.process(&mut self.work, n);
+                }
+                if let Some(engine) = next {
+                    engine.process(&mut self.side, n);
+                }
+                let step = 1.0 / self.fade as f32;
+                for c in 0..MAX_CHANNELS {
+                    let (a, b) = (&mut self.work[c * MAX_FRAMES..][..n], &self.side[c * MAX_FRAMES..][..n]);
+                    for (i, (a, b)) in a.iter_mut().zip(b).enumerate() {
+                        let k = ((slot.faded + i) as f32 * step).min(1.0);
+                        *a += (b - *a) * k;
+                    }
+                }
+                slot.faded += n;
+                if slot.faded >= self.fade {
+                    // Only one slot fades at a time, so `leaving` is free.
+                    self.leaving = std::mem::replace(&mut slot.now, slot.next.take().flatten());
+                }
+            }
+            l.copy_from_slice(&self.work[..n]);
+            r.copy_from_slice(&self.work[MAX_FRAMES..][..n]);
+        }
+        if let Some(s) = &self.scope {
+            s.goes_out(left, right);
+        }
+    }
+}
+
+/// The other side: turns settings into commands. Belongs to any one thread.
+pub struct Desk {
+    commands: Producer<Command>,
+    retired: Consumer<Box<Engine>>,
+    size: (f64, usize),
+    effects: Option<Program>,
+    output: Option<Program>,
+    level: f32,
+    memo: Option<Memo>,
+    misfit: Arc<AtomicUsize>,
+}
+
+/// A mixer that plays `settings` from its first frame on, for callbacks of `block` frames, or of
+/// any length (0), which delays the room by the preset's latency.
+pub fn mixer(settings: &Settings, rate: f64, block: usize, memo: Option<Memo>) -> Result<(Mixer, Desk), String> {
+    let mut memo = memo;
+    let effects = Program::effects(settings, rate, block, &mut memo)?;
+    let output = Program::output(settings, rate, block)?;
+    let slot = |now| Slot { now, ..Default::default() };
+    let slots = [slot(effects.as_ref().map(Program::engine).transpose()?), slot(output.as_ref().map(Program::engine).transpose()?)];
+    let ((commands, orders), (retired, back)) = (RingBuffer::new(QUEUE), RingBuffer::new(8));
+    let empty = || Box::new([0.0; MAX_CHANNELS * MAX_FRAMES]);
+    let fade = (FADE * rate) as usize;
+    let level = settings.level();
+    let gain = Gain { now: level, to: level, step: 0.0 };
+    let misfit = Arc::<AtomicUsize>::default();
+    let step = (block.is_power_of_two() && block <= MAX_FRAMES).then_some(block);
+    Ok((
+        Mixer { slots, gain, scope: None, commands: orders, retired, leaving: None, fade, work: empty(), side: empty(), step, misfit: misfit.clone() },
+        Desk { commands, retired: back, size: (rate, block), effects, output, level, memo, misfit },
+    ))
+}
+
+impl Desk {
+    /// Frees engines that are no longer heard.
+    pub fn tidy(&mut self) {
+        while self.retired.pop().is_ok() {}
+    }
+
+    /// Brings what plays up to date. On an error the old chain goes on. `false`: the mixer has not
+    /// taken the last changes yet, try again.
+    pub fn apply(&mut self, settings: &Settings) -> Result<bool, String> {
+        self.tidy();
+        let (rate, block) = self.size;
+        let effects = Program::effects(settings, rate, block, &mut self.memo)?;
+        let output = Program::output(settings, rate, block)?;
+        let level = settings.level();
+        let mut all = steps(Place::Effects, effects.as_ref(), self.effects.as_ref())?;
+        if level != self.level {
+            all.push(Command::Gain(level));
+        }
+        all.extend(steps(Place::Output, output.as_ref(), self.output.as_ref())?);
+        if self.commands.slots() < all.len() {
+            return Ok(false);
+        }
+        for command in all {
+            let _ = self.commands.push(command);
+        }
+        (self.effects, self.output, self.level) = (effects, output, level);
+        Ok(true)
+    }
+
+    /// The length of calls, if it is not the announced one: a new mixer is needed.
+    pub fn misfit(&self) -> Option<usize> {
+        Some(self.misfit.load(Relaxed)).filter(|&n| n != 0)
+    }
+
+    /// What plays: the number of effects, and the frames of the room.
+    pub fn plays(&self) -> (usize, usize) {
+        self.effects.as_ref().map_or((0, 0), |p| (p.stages().len(), p.room()))
+    }
+
+    /// The prepared room, for the next mixer.
+    pub fn into_memo(self) -> Option<Memo> {
+        self.memo
+    }
+}
+
+/// From one program of a place to the next. Without one the sound passes.
+fn steps(place: Place, new: Option<&Program>, old: Option<&Program>) -> Result<Vec<Command>, String> {
+    let Some(new) = new else {
+        return Ok(old.map(|_| Command::Engine(place, None)).into_iter().collect());
+    };
+    Ok(match new.change_from(old)? {
+        Change::None => vec![],
+        Change::Engine(engine) => vec![Command::Engine(place, Some(engine))],
+        Change::Patches(all) => all.iter().map(|p| patch(place, p)).collect(),
+    })
+}
+
+fn patch(place: Place, p: &Patch) -> Command {
+    let mut values = [0.0; VALUES];
+    values[..p.values.len()].copy_from_slice(&p.values);
+    Command::Patch(place, p.op, p.values.len(), values)
+}
+
+/// A whole track through the effects, in step with it and without volume or limiter.
+pub fn render(settings: &Settings, rate: f64, left: &[f32], right: &[f32]) -> Result<[Vec<f32>; 2], String> {
+    let Some(effects) = Program::effects(settings, rate, 0, &mut None)? else { return Ok([left.to_vec(), right.to_vec()]) };
+    let mut engine = effects.engine()?;
+    let (late, all) = (engine.latency(), left.len());
+    let mut out = [Vec::with_capacity(all + MAX_FRAMES), Vec::with_capacity(all + MAX_FRAMES)];
+    let mut work: Box<Buffer> = Box::new([0.0; MAX_CHANNELS * MAX_FRAMES]);
+    let mut at = 0;
+    while out[0].len() < all + late {
+        for (c, from) in [left, right].into_iter().enumerate() {
+            let to = &mut work[c * MAX_FRAMES..][..MAX_FRAMES];
+            let part = from.get(at..(at + MAX_FRAMES).min(all)).unwrap_or(&[]);
+            to[..part.len()].copy_from_slice(part);
+            to[part.len()..].fill(0.0);
+        }
+        engine.process(&mut work, MAX_FRAMES);
+        for (c, o) in out.iter_mut().enumerate() {
+            o.extend_from_slice(&work[c * MAX_FRAMES..][..MAX_FRAMES]);
+        }
+        at += MAX_FRAMES;
+    }
+    for o in &mut out {
+        o.drain(..late);
+        o.truncate(all);
+    }
+    Ok(out)
+}

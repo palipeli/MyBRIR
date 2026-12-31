@@ -1,0 +1,30 @@
+[package]
+name = "page"
+version = "0.1.0"
+edition = "2021"
+description = "The page logic, taken over from the web app's ui-core at a898024 and compiled natively"
+
+[lib]
+bench = false
+doctest = false
+
+[dependencies]
+app-core = { path = "../app-core", default-features = false }
+briq = { path = "../briq", default-features = false }
+briq-surround = { path = "../briq-surround", default-features = false }
+ash-core = { path = "../ash-core", default-features = false }
+mac-audio = { path = "../mac-audio" }
+mac-core = { path = "../mac-core" }
+webish = { path = "../webish" }
+js-sys = { package = "stand-in-js-sys", path = "../stand-ins/js-sys" }
+web-sys = { package = "stand-in-web-sys", path = "../stand-ins/web-sys" }
+wasm-bindgen = { package = "stand-in-wasm-bindgen", path = "../stand-ins/wasm-bindgen" }
+wasm-bindgen-futures = { package = "stand-in-wasm-bindgen-futures", path = "../stand-ins/wasm-bindgen-futures" }
+gloo-timers = { package = "stand-in-gloo-timers", path = "../stand-ins/gloo-timers" }
+gloo-events = { package = "stand-in-gloo-events", path = "../stand-ins/gloo-events" }
+rexie = { package = "stand-in-rexie", path = "../stand-ins/rexie" }
+serde.workspace = true
+serde_json.workspace = true
+wide.workspace = true
+futures-util = { version = "0.3.34", default-features = false, features = ["std", "async-await", "async-await-macro", "channel"] }
+futures-channel = "0.3.34"

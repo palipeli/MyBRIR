@@ -1,0 +1,16 @@
+//! The native macOS app.
+#![cfg(target_os = "macos")]
+
+pub mod draw;
+pub mod scene;
+pub mod check;
+pub mod frame;
+pub mod live;
+pub mod logic;
+pub mod menu;
+pub mod metal;
+pub mod page;
+pub mod screen;
+pub mod system;
+pub mod tiles;
+pub mod window;

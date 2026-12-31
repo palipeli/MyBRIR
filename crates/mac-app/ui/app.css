@@ -1,0 +1,54 @@
+/* Sizes that Chrome gives by itself. */
+select { display: inline-block; white-space: nowrap; }
+select::before { content: "\200b"; display: block; }
+option, optgroup { display: block; height: 0; overflow: hidden; visibility: hidden; padding: 0; min-height: 0; font-weight: inherit; }
+/* The page has no such width; Chrome sizes these number fields by their range. */
+input[type=number].w-18 { width: 70px; }
+/* The EQ tables: columns share the width by their content, which is always the same. */
+/* Collapsed borders would count as gaps between the rows. */
+table.border-collapse { table-layout: fixed; border-collapse: separate; border-spacing: 0; }
+table.border-collapse th:nth-child(1) { width: 11.159%; }
+table.border-collapse th:nth-child(2) { width: 6.463%; }
+table.border-collapse th:nth-child(3) { width: 19.634%; }
+table.border-collapse th:nth-child(4) { width: 16.707%; }
+table.border-collapse th:nth-child(5) { width: 16.707%; }
+table.border-collapse th:nth-child(6) { width: 15.241%; }
+table.border-collapse th:nth-child(7) { width: 14.089%; }
+table.eq-rows th:nth-child(1) { width: 7.707%; }
+table.eq-rows th:nth-child(2) { width: 4.579%; }
+table.eq-rows th:nth-child(3) { width: 22.438%; }
+table.eq-rows th:nth-child(4) { width: 17.407%; }
+table.eq-rows th:nth-child(5) { width: 22.662%; }
+table.eq-rows th:nth-child(6) { width: 13.126%; }
+table.eq-rows th:nth-child(7) { width: 12.081%; }
+/* A box in a line of its own: no room for a descender, as with Chrome's own controls. */
+td > select, td > input { vertical-align: top; }
+input[type=text].font-semibold:not(.w-full) { width: 176px; }
+/* Collapsed tables: the lines between rows belong to the rows, which have no box here. */
+table.border-collapse tr > * { border-bottom: 1px solid; border-color: inherit; }
+/* A menu shows its chosen entry, which the app keeps in data-value. */
+select::before { content: "\200b" attr(data-value); overflow: hidden; text-overflow: ellipsis; }
+/* The background picture has a layer of its own behind the page (window.rs). */
+[data-theme][data-picture] body::before { background: none; }
+html { background: transparent; }
+/* A layer of its own, or its buttons are drawn past its edge. */
+#graphLegend { isolation: isolate; }
+/* The window has no title bar: macOS's own buttons lie in the row at the top (`place_buttons` in
+   window.rs), in the corner. Not in full screen, where they are gone. */
+@media (min-width: 1024px) {
+  [data-lights] #rail { padding-top: 66px; }
+  [data-lights] #sideDrawer>.drawer-head { padding-left: 36px; }
+  [data-lights] #sideDrawer[hidden]~.workspace>.bar:first-child,
+  [data-lights] #sideDrawer[hidden]~.workspace>.graph-stage>.bar { padding-left: 36px; }
+}
+@media (max-width: 1023px) {
+  [data-lights] #rail { padding-left: 88px; }
+}
+/* The line right of the rail begins under the top row. The page does that by `border-image`, which is not
+   known here. */
+@media (min-width: 1024px) {
+  #rail { border-right: 0; padding-right: 8px; }
+  /* The logo in the lower left corner (owner, 2026-12-31). */
+  [data-picture] #rail>.rail-top { order: 1; margin-top: auto; }
+  #rail::after { content: ""; position: absolute; top: 60px; bottom: 0; right: 0; width: 0.625px; background: var(--line); pointer-events: none; }
+}

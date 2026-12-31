@@ -1,0 +1,33 @@
+[package]
+name = "ash-core"
+version = "1.0.0"
+edition = "2021"
+description = "ASH BRIR synthesis core (WASM): FFT/convolution, SOS filtering, DF calibration, spectra, LUFS"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = ["ffi"]
+# The flat extern "C" surface and the allocator of the standalone binary. Off when
+# another crate (ui-core) links this one as a library.
+ffi = []
+wasm_simd = ["rustfft/wasm_simd", "realfft/wasm_simd"]
+
+[dependencies]
+simd.workspace = true
+rustfft.workspace = true
+realfft.workspace = true
+hdf5-pure.workspace = true
+serde_json.workspace = true
+
+# The transforms' own NEON code, as `wasm_simd` is for the web build.
+[target.'cfg(target_arch = "aarch64")'.dependencies]
+rustfft = { workspace = true, features = ["neon"] }
+realfft = { workspace = true, features = ["neon"] }
+
+# WASM-only: talc dynamic allocator replaces dlmalloc in the shipped build.
+[target.'cfg(target_family = "wasm")'.dependencies]
+talc.workspace = true
+
+# Release profile lives in the workspace root (native/Cargo.toml).

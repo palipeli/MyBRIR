@@ -1,0 +1,35 @@
+[package]
+name = "briq-surround"
+version = "2.0.0"
+edition = "2021"
+description = "Virtual-7.1 upmix + binaural fold core (rustfft, AudioWorklet WASM)"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = ["ffi"]
+# The flat extern "C" surface and the allocator of the standalone binary. Off when
+# another crate (ui-core) links this one as a library.
+ffi = []
+wasm_simd = ["rustfft/wasm_simd", "realfft/wasm_simd"]
+
+[dependencies]
+simd.workspace = true
+rustfft.workspace = true
+realfft.workspace = true
+serde_json.workspace = true
+
+# The transforms' own NEON code, as `wasm_simd` is for the web build.
+[target.'cfg(target_arch = "aarch64")'.dependencies]
+rustfft = { workspace = true, features = ["neon"] }
+realfft = { workspace = true, features = ["neon"] }
+
+# WASM-only: talc dynamic allocator replaces dlmalloc in the shipped build.
+[target.'cfg(target_family = "wasm")'.dependencies]
+talc.workspace = true
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(upmix512)'] }
+
+# Release profile lives in the workspace root (native/Cargo.toml).

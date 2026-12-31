@@ -1,0 +1,53 @@
+#!/usr/bin/env python3
+"""Takes the design of the web app over into `crates/mac-app/ui`: its markup without scripts, its
+styles, pictures and fonts. Run it again after changes of the web app (MYBRIR_WEB, default
+../pubicBRIReq). What only the native app needs is in `ui/app.css`, which is not generated."""
+import os, re, shutil, subprocess, sys, tempfile
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+WEB = os.path.abspath(os.environ.get("MYBRIR_WEB", os.path.join(ROOT, "../pubicBRIReq")))
+OUT = os.path.join(ROOT, "crates/mac-app/ui")
+
+
+SPATIAL = 'fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"'
+
+
+def styles(css):
+    # Stylo as built here has no accent-color; our check marks take the text colour.
+    return re.sub(r"\baccent-color:", "color:", css)
+
+
+def icons(html):
+    """The icons' lines are set by a class, which does not reach into an SVG here."""
+    def one(m):
+        before = html[:m.start()]
+        group = before.rfind("rail-group") > before.rfind("</nav>") and 'data-drawer="surround"' not in before[before.rfind("<button"):]
+        width = 2.2 if group or before.rfind("toolModeSeg") > before.rfind("</header>") else 1.8
+        return f'{m.group(0)} fill="none" stroke="currentColor" stroke-width="{width}" stroke-linecap="round" stroke-linejoin="round"'
+    html = re.sub(r'<svg class="rail-icon"', one, html)
+    return re.sub(r'(<span class="rail-icon spatial-icon".*?</span>)', lambda m: m.group(1).replace("<svg ", f'<svg {SPATIAL} '), html, flags=re.S)
+
+
+def main():
+    page = open(f"{WEB}/index.html").read()
+    css = "".join(open(f"{WEB}/{m}").read() + "\n" for m in re.findall(r'<link[^>]*rel="stylesheet"[^>]*href="([^"?]+)', page))
+    css += "\n".join(re.findall(r"<style[^>]*>(.*?)</style>", page, re.S))
+    html = re.sub(r"<script\b.*?</script>|<style\b.*?</style>|<link\b[^>]*>|<!--.*?-->|<noscript\b.*?</noscript>", "", page, flags=re.S)
+    os.makedirs(f"{OUT}/media", exist_ok=True); os.makedirs(f"{OUT}/fonts", exist_ok=True)
+    open(f"{OUT}/index.html", "w").write(icons(html))
+    open(f"{OUT}/style.css", "w").write(styles(css))
+    for name in ("bg-dark.webp", "bg-light.webp"):
+        shutil.copy(f"{WEB}/media/{name}", f"{OUT}/media/")
+    # Shown with 40 pixels a side at most: the original would be 1 MB in memory.
+    subprocess.run(["sips", "-z", "128", "128", f"{WEB}/media/favicon.png", "--out", f"{OUT}/media/favicon.png"], check=True, stdout=subprocess.DEVNULL)
+    with tempfile.TemporaryDirectory() as t:
+        subprocess.run(["swiftc", f"{ROOT}/tools/unpack-font.swift", "-o", f"{t}/unpack"], check=True)
+        for name in ("regular", "bold"):
+            subprocess.run([f"{t}/unpack", f"{WEB}/fonts/meslo-lgs-nf-{name}.woff2", f"{OUT}/fonts/meslo-{name}.ttf"], check=True, stdout=subprocess.DEVNULL)
+    commit = subprocess.run(["git", "-C", WEB, "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip()
+    open(f"{OUT}/FROM", "w").write(commit + "\n")
+    print(f"from {commit}: {len(html)} characters of markup, {len(css)} of styles")
+
+
+if __name__ == "__main__":
+    main()

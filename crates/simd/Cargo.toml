@@ -1,0 +1,8 @@
+[package]
+name = "simd"
+version = "0.1.0"
+edition = "2021"
+description = "The vector operations the audio cores use, by their WASM names: SIMD128 in the browser, NEON on Apple silicon"
+
+[lib]
+bench = false

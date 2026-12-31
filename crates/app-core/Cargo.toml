@@ -1,0 +1,35 @@
+[package]
+name = "app-core"
+version = "1.0.0"
+edition = "2021"
+description = "MyBRIR app-logic core (WASM): undo hashing, live-routing decisions, MUSHRA bias math, share-link codec"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = ["ffi"]
+# The flat extern "C" surface and the allocator of the standalone binary. Off when
+# another crate (ui-core) links this one as a library.
+ffi = []
+# Host-side seed compiler (src/bin/gen_assets.rs): seeds/*.json -> assets/*.rkyv.
+gen-assets = ["dep:serde"]
+
+[[bin]]
+name = "gen-assets"
+path = "src/bin/gen_assets.rs"
+required-features = ["gen-assets"]
+
+[dependencies]
+base64.workspace = true
+rkyv.workspace = true
+rkyv_derive.workspace = true
+serde = { workspace = true, optional = true }
+serde_json.workspace = true
+
+# WASM-only: replaces dlmalloc with talc's dynamic allocator (smaller +
+# faster per talc's wasm benchmarks; measured at adoption time).
+[target.'cfg(target_family = "wasm")'.dependencies]
+talc.workspace = true
+
+# Release profile lives in the workspace root (native/Cargo.toml).
