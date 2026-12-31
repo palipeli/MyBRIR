@@ -140,7 +140,7 @@ const VALUES: &str = "ashSpaceCategorySelect ashSpaceSelect ashListenerTypeSelec
     ashFlAzimSelect ashFrAzimSelect ashFlElevSelect ashFrElevSelect ashFlGainInput ashFrGainInput \
     ashRoomTargetSelect ashDriverEarSelect ashLoudnessSelect ashLfExtSelect ashLfXoverSlider \
     ashDirectGainSlider ashSampleRateSelect ashExportBitDepthSelect \
-    advGeneralFirLen advSpatialRes advCorsProxy advForceSymmetry advDirectPolarity \
+    advGeneralFirLen advSpatialRes advForceSymmetry advDirectPolarity \
     advDfCalib advSuppCutoff advEarlyReflDelay advCalibMethod advCalibFactor \
     advCalibSmoothN advCalibLowHz advCalibHighHz advTailCropDb advMaxOutLen \
     liveCtxSampleRateSelect liveLatencyHintSelect \

@@ -179,8 +179,10 @@ impl Page {
     /// without it nothing outlasts the app.
     pub fn start(doc: &mut BaseDocument, assets: Vec<PathBuf>, keep: Option<PathBuf>) -> Page {
         doc.set_shell_provider(Arc::new(Shell));
+        // Checks keep nothing and load nothing from the web.
         if let Some(folder) = keep {
             files::keep_in(folder);
+            webish::net::set_network(crate::download::download);
         }
         // Tasks can become ready on any thread.
         let rung = Arc::new(AtomicBool::new(false));

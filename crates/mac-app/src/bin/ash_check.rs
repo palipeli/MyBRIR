@@ -2,6 +2,7 @@
 //! sound or network, against the BRIRs of upstream in `golden/` (as the web app's
 //! `tests/ash-wasm.py`, with its limits). DATA: `data/` of ASH-Toolset at the commit that
 //! `golden/README.md` names; `tests/ash-golden.sh` takes it from a local repository.
+//! `ash-check DATA --sofa FILE OUT`: with a listener from a SOFA file; the four channels to OUT.
 //! `REPEAT=n`: generate again, with nothing kept, for times.
 use std::time::{Duration, Instant};
 
@@ -50,6 +51,10 @@ fn choose(name: &str, text: &str) {
     tell(&e);
 }
 
+fn name_of(file: &str) -> String {
+    std::path::Path::new(file).file_name().unwrap().to_string_lossy().into()
+}
+
 /// 24-bit samples of a WAV file with four channels.
 fn golden(file: &str) -> Vec<f64> {
     let b = std::fs::read(format!("{}/../../golden/{file}", env!("CARGO_MANIFEST_DIR"))).unwrap();
@@ -61,7 +66,7 @@ fn golden(file: &str) -> Vec<f64> {
     b[at + 8..][..len].chunks_exact(3).map(|s| (i32::from_le_bytes([0, s[0], s[1], s[2]]) >> 8) as f64 / 8388607.0).collect()
 }
 
-fn check(data: &str, key: &str, exp: &Value) -> bool {
+fn check(data: &str, key: &str, exp: &Value, sofa: Option<(&str, &str)>) -> bool {
     let ui = concat!(env!("CARGO_MANIFEST_DIR"), "/ui");
     let read = |n: &str| std::fs::read_to_string(format!("{ui}/{n}")).unwrap();
     let html = read("index.html").replacen("</head>", &format!("<style>{}{}</style></head>", read("style.css"), read("app.css")), 1);
@@ -84,6 +89,7 @@ fn check(data: &str, key: &str, exp: &Value) -> bool {
         }
         false
     };
+    wait(1.0, &|| false); // the page sets up its panels
     let mut run = |f: &mut dyn FnMut()| {
         wait(0.15, &|| false);
         let f = std::cell::RefCell::new(f);
@@ -93,11 +99,21 @@ fn check(data: &str, key: &str, exp: &Value) -> bool {
     let space = text("space").split(' ').next().unwrap().to_string();
     run(&mut || {
         set("ashSpaceSelect", &space);
-        set("ashListenerTypeSelect", "dummy");
+        match sofa {
+            Some((file, _)) => {
+                set("ashListenerTypeSelect", "user_sofa");
+                let field = id("ashUserSofaInput");
+                field.set("files", JsValue::array(vec![webish::files::file(&name_of(file), "", std::fs::read(file).unwrap())]));
+                let _ = field.call("dispatchEvent", &[dom::event("change", true)]);
+            }
+            None => set("ashListenerTypeSelect", "dummy"),
+        }
     });
-    run(&mut || set("ashDatasetSelect", "SADIE"));
+    run(&mut || if sofa.is_none() { set("ashDatasetSelect", "SADIE") });
     run(&mut || {
-        set("ashListenerSelect", "0");
+        if sofa.is_none() {
+            set("ashListenerSelect", "0");
+        }
         choose("ashRoomTargetSelect", &text("room_target"));
         set("ashDriverEarSelect", &text("hp_comp").to_lowercase());
         set("ashLoudnessSelect", if text("elf") == "ISO100-50" { "iso100_50" } else { "none" });
@@ -126,8 +142,9 @@ fn check(data: &str, key: &str, exp: &Value) -> bool {
         let _ = dom::window().call("wantAshDatasets", &[]);
     });
     let listener = || dom::window().get("ashState").get("loadedListenerSofa").get("loadedListenerKey").text();
-    if !wait(30.0, &|| listener().starts_with("SADIE-KU-100|")) {
-        println!("FAIL {key}: the listener did not load");
+    if !wait(30.0, &|| listener().starts_with(if sofa.is_some() { "user|" } else { "SADIE-KU-100|" })) {
+        let said = dom::enter(&mut doc, || object::items(&dom::document().call("querySelectorAll", &["#toastContainer, #ashSofaMetaBox, [id*=oast]".into()]).unwrap()).iter().map(|e| e.get("textContent").text().trim().to_string()).collect::<Vec<_>>().join(" | "));
+        println!("FAIL {key}: the listener did not load: {said}");
         return false;
     }
     wait(1.0, &|| false); // a generation by itself, if there is one
@@ -154,6 +171,12 @@ fn check(data: &str, key: &str, exp: &Value) -> bool {
         let channels: Vec<Vec<f32>> = object::items(&state.get("brirRawChannels")).iter().map(|c| webish::js::Float32Array::new(c).to_vec()).collect();
         (channels, state.get("brirMaxAmpEst").number())
     });
+    if let Some((_, out)) = sofa {
+        times.sort_by(f64::total_cmp);
+        println!("{:.0} ms", times[times.len() / 2]);
+        std::fs::write(out, channels.concat().iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<_>>()).unwrap();
+        return true;
+    }
     let want = golden(&text("file"));
     let frames = want.len() / 4;
     if channels.len() != 4 || channels[0].len() != frames {
@@ -178,8 +201,12 @@ fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();
     let data = a.first().expect("ash-check DATA [KEY...]");
     let all: Value = serde_json::from_slice(&std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../golden/expectations.json")).unwrap()).unwrap();
+    if let [_, _, file, out] = &a[..] {
+        // The settings of G1, as `tests/ash-sofa.py` makes them in the web app.
+        std::process::exit(!check(data, "sofa", &all["G1_AS043"], Some((file, out))) as i32);
+    }
     if let [_, key] = &a[..] {
-        std::process::exit(!check(data, key, &all[key]) as i32);
+        std::process::exit(!check(data, key, &all[key], None) as i32);
     }
     // G1u is built from a SOFA file that is not in the toolset.
     let keys: Vec<&String> = all.as_object().unwrap().keys().filter(|k| if a.len() > 1 { a.contains(k) } else { !k.starts_with("G1u") }).collect();

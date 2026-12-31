@@ -156,24 +156,8 @@ fn store_parsed(key: &str, data: &J) {
 
 // --- Download ---
 
-/// Relays for hosts that do not allow other sites (sofacoustics.org), from the
-/// address, the settings or the Advanced field; "{url}" stands for the target.
-fn relays() -> Vec<String> {
-    let mut list: Vec<String> = Vec::new();
-    let query = web_sys::UrlSearchParams::new_with_str(&win().at("location.search").text()).ok().and_then(|q| q.get("ashProxy"));
-    let saved = win().get("localStorage").call("getItem", args!["ashCorsProxy"]).0.as_string();
-    for relay in [query, saved, Some(value_of("advCorsProxy"))].into_iter().flatten() {
-        let relay = relay.trim().to_string();
-        if !relay.is_empty() && !list.contains(&relay) {
-            list.push(relay);
-        }
-    }
-    list
-}
-
 struct Download {
     bytes: J,
-    relayed: bool,
     cached: bool,
 }
 
@@ -329,8 +313,7 @@ thread_local! {
     static CATALOG: Rc<Mutex<()>> = Rc::default();
 }
 
-/// Directly, then through the relays. Failing is an error: a generation without one
-/// of its datasets would sound different.
+/// Failing is an error: a generation without one of its datasets would sound different.
 async fn download(url: &str, cache: bool) -> R<Download> {
     download_shown(url, cache, None).await
 }
@@ -341,29 +324,19 @@ async fn download_shown(url: &str, cache: bool, what: Option<String>) -> R<Downl
     let _one = lock.lock().await;
     if cache {
         if let Some(bytes) = cached_file(url).await {
-            return Ok(Download { bytes, relayed: false, cached: true });
+            return Ok(Download { bytes, cached: true });
         }
     }
     let _loading = Loading::new();
     let shown = what.map(Shown::new);
-    let mut result = fetch_bytes(url, shown.as_ref()).await.map(|b| (b, false));
-    if result.is_err() {
-        let target = String::from(js_sys::encode_uri_component(url));
-        for relay in relays() {
-            let via = if relay.contains("{url}") { relay.replace("{url}", &target) } else { relay + &target };
-            result = fetch_bytes(&via, shown.as_ref()).await.map(|b| (b, true));
-            if result.is_ok() {
-                break;
-            }
-        }
-    }
+    let result = fetch_bytes(url, shown.as_ref()).await;
     drop(shown);
-    let (bytes, relayed) = result?;
+    let bytes = result?;
     if cache {
         let (key, bytes) = (url.to_string(), bytes.clone());
         spawn(async move { cache_file(&key, &bytes).await });
     }
-    Ok(Download { bytes, relayed, cached: false })
+    Ok(Download { bytes, cached: false })
 }
 
 // --- Datasets in the shapes the synthesis takes ---
@@ -1035,11 +1008,6 @@ pub async fn load_listener() {
     if listener.bool("npyPath") {
         sources.push(("npy", repo(&listener.str("npyPath"))));
     }
-    if sources.is_empty() {
-        pill("External Dataset");
-        info(&format!("{name}: No direct SOFA/NPY URL — upload a local .sofa file."));
-        return ash().set("loadedListenerSofa", NULL);
-    }
     let _loading = Loading::new();
     pill("Fetching SOFA...");
     info(&format!("Downloading {name}..."));
@@ -1057,21 +1025,20 @@ pub async fn load_listener() {
                 let tag = kind.to_uppercase();
                 let origin = match kind { "sofa" => "SOFA build", _ if precompiled(&code) => "precompiled NPY (gdrive-high)", _ => "precompiled NPY" };
                 pill(&format!("{tag} Loaded ({} smp)", sofa.f64("irLen")));
-                info(&format!("{tag} Loaded: {} | {origin}{}{}", describe(&sofa),
-                    if sofa.bool("loadedViaProxy") { " via CORS proxy" } else { "" }, if flip { " | polarity flipped" } else { "" }));
+                info(&format!("{tag} Loaded: {} | {origin}{}", describe(&sofa), if flip { " | polarity flipped" } else { "" }));
                 return;
             }
             Err(e) => last = J(e),
         }
     }
     pill("SOFA Fetch Failed");
-    info(&format!("Could not fetch {name} ({}). Generation is blocked — set a CORS proxy in Advanced Settings or upload the .sofa locally.", message(&last.0)));
+    info(&format!("Could not fetch {name} ({}). Generation is blocked — check the network, or upload the .sofa file.", message(&last.0)));
     ash().set("loadedListenerSofa", NULL);
 }
 
 async fn read_listener(kind: &str, url: &str, key: &str, name: &str, flip: bool) -> R {
-    let (sofa, relayed, cached) = match parsed(key).await {
-        Some(sofa) => (sofa, false, true),
+    let (sofa, cached) = match parsed(key).await {
+        Some(sofa) => (sofa, true),
         None => {
             let file = download_shown(url, true, Some(format!("listener {name}"))).await?;
             let sofa = if kind == "npy" {
@@ -1083,13 +1050,12 @@ async fn read_listener(kind: &str, url: &str, key: &str, name: &str, flip: bool)
                 flip_polarity(&sofa.get("irFlat"));
             }
             store_parsed(key, &sofa);
-            (sofa, file.relayed, file.cached)
+            (sofa, file.cached)
         }
     };
     if flip {
         sofa.set("catalogFlipApplied", true);
     }
-    sofa.set("loadedViaProxy", relayed);
     sofa.set("loadedFromCache", cached);
     sofa.set("ashPreprocessed", kind == "npy");
     Ok(sofa)

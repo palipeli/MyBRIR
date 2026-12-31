@@ -449,18 +449,17 @@ async fn run(request: &Request) -> R {
     for (key, from) in [("brirExportScale", "exportScale"), ("brirMaxAmpEst", "peakGlobal"), ("brirCropSamples", "cropSamples")] {
         s.set(key, result.get(from));
     }
-    let relayed = sofa.bool("loadedViaProxy");
     let kind = sofa.get("loadedKind").or(if ready { "npy" } else { "sofa" }.into()).text();
     let known = sofa.str("loadedListenerKey");
     s.set("brirProvenance", obj! {
-        "upstreamCommit" => data::COMMIT, "spatialRes" => spatial, "spaceId" => data::room_label(), "listenerKind" => kind.as_str(), "listenerViaProxy" => relayed,
+        "upstreamCommit" => data::COMMIT, "spatialRes" => spatial, "spaceId" => data::room_label(), "listenerKind" => kind.as_str(),
         "gdriveHigh" => data::precompiled(known.split('|').next().unwrap_or("")),
         "fl" => left.js(), "fr" => right.js(), "calibMethod" => method, "directGainDb" => gain, "exportFs" => export_fs,
     });
     let info = id("ashSofaMetaBox");
     let text = info.str("textContent");
-    info.set("textContent", format!("{} | Synth: upstream@{} res{spatial} {kind}{} {} {}", text.split(" | Synth:").next().unwrap_or(""),
-        &data::COMMIT[..7], if relayed { " via proxy" } else { "" }, left.text("FL"), right.text("FR")));
+    info.set("textContent", format!("{} | Synth: upstream@{} res{spatial} {kind} {} {}", text.split(" | Synth:").next().unwrap_or(""),
+        &data::COMMIT[..7], left.text("FL"), right.text("FR")));
 
     files::sync_slots();
     engine::schedule();
@@ -516,7 +515,7 @@ async fn generate_shown(request: Request) -> J {
 
 /// Settings of the panel that do not change the BRIR. The collection only filters the
 /// room list; its handler announces the room if that changed.
-const NOT_IN_BRIR: [&str; 3] = ["advCorsProxy", "ashSpaceCategorySelect", "ashExportBitDepthSelect"];
+const NOT_IN_BRIR: [&str; 2] = ["ashSpaceCategorySelect", "ashExportBitDepthSelect"];
 
 /// A setting of the BRIR changed: generate it, after `delay` ms without another change.
 fn changed(delay: u32) {
@@ -886,20 +885,6 @@ pub fn init() {
     id("advSpatialRes").on("change", |_| fill_elevations());
     fill_elevations();
     sync_angle_preset();
-
-    let storage = win().get("localStorage");
-    let relay = id("advCorsProxy");
-    if let Some(saved) = storage.call("getItem", args!["ashCorsProxy"]).0.as_string() {
-        relay.set("value", saved);
-    }
-    relay.on("change", move |_| {
-        let value = value_of("advCorsProxy");
-        if value.trim().is_empty() {
-            storage.call("removeItem", args!["ashCorsProxy"]);
-        } else {
-            storage.call("setItem", args!["ashCorsProxy", value.trim()]);
-        }
-    });
 
     upload("ashUserSofaInput", "SOFA parse", own_listener);
     upload("ashCustomRoomInput", "Room IR", own_room);

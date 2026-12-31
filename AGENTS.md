@@ -40,6 +40,7 @@ cargo build --release -p core-gates
 for t in briq ash-core r2-oracle briq-compiler; do node --import ./tests/native-core.mjs tests/$t.mjs; done
 NATIVE_EVERY=2 node --import ./tests/native-core.mjs tests/briq-edits.mjs vendor/briq/briq-simd.wasm
 cargo build --profile quick -p mac-app && tests/ash-golden.sh   # rooms against golden/, through the page
+python3.15 tests/ash-sofa.py   # listeners from SOFA files, against the web app
 ```
 
 `tests/mac-ui-capture.py` needs the web app: it serves the folder in `MYBRIR_WEB` (default
@@ -395,7 +396,12 @@ clipping of the graph's legend, sizes in narrow windows.
 - A new room, nothing kept, `quick` build, CPU only: 25-70 ms (parametric 190 ms).
 - `ash-gen/tests/reuse.rs`: after each of 16 edits the kept generator gives what a new one gives (below -110 dB).
 - Export rates other than 44.1, 48 and 96 kHz go through the plain resampler; the fast one stops the app there.
-- `fetch` for web addresses asks `webish::net::set_network`. **Nothing is set in the app yet, so it cannot download.**
+- **`tests/ash-sofa.py`**: listeners built from SOFA files, the same file in the web app and here: five files, -124 to -129 dB.
+- Downloads: `fetch` for web addresses goes to `webish::net`, in the app to `mac-app/src/download.rs` (`NSURLSession`), in
+  checks to local files or nowhere. The page keeps the datasets in the app's folder.
+- **No proxy and no relays** (owner, 2026-12-31): CORS binds web pages only. All 1,164 SOFA addresses of the catalog answered
+  200 to a direct request on 2026-12-31, the other 7 listeners are files of ASH-Toolset, so no listener had to go. The
+  setting, its code and its messages are gone (`tools/ui.py`: `direct`).
 
 ### Next steps, written 2026-12-31 for a new session
 

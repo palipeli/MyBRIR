@@ -4,6 +4,7 @@
 pub mod draw;
 pub mod scene;
 pub mod check;
+pub mod download;
 pub mod frame;
 pub mod live;
 pub mod logic;

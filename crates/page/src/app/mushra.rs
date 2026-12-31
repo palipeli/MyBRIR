@@ -760,7 +760,7 @@ async fn brirs_from_rooms(need: usize) -> R<(Rc<Brir>, Vec<Rc<Brir>>)> {
         button.set("textContent", format!("Synthesizing {n}/{total}…"));
         brir_of(combo, &constants).await
     };
-    let reference = one(&pools.fixed).await.map_err(|e| error(&format!("Reference combo synthesis failed ({}). Check the ASH tab selection and network/CORS proxy, then retry.", message(&e))))?;
+    let reference = one(&pools.fixed).await.map_err(|e| error(&format!("Reference combo synthesis failed ({}). Check the ASH tab selection and the network, then retry.", message(&e))))?;
     let mut made = Vec::new();
     for combo in &combos {
         cancelled()?;
@@ -783,7 +783,7 @@ async fn brirs_from_rooms(need: usize) -> R<(Rc<Brir>, Vec<Rc<Brir>>)> {
         }
     }
     if made.is_empty() {
-        return Err(error("All drawn room/listener combinations failed to synthesize/fetch. Check network or CORS proxy settings."));
+        return Err(error("All drawn room/listener combinations failed to synthesize/fetch. Check the network."));
     }
     Ok((reference, made))
 }

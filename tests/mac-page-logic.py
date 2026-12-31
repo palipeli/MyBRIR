@@ -66,11 +66,11 @@ for k, v in a["computed"].items():
     check(d < 1e-6, f"curve {k}: within {d:.1e} dB")
 check(far(a["preset"], b["preset"]) == 0, "the preset is the same")
 # Two players only (owner, 2026-12-31): no switch, no second list of tracks, and the bar shows the player of its page.
-GONE = {"playerSourceSeg", "playerSourceTracksBtn", "playerSourceTracksDot", "playerSourceSpatialBtn", "playerSourceSpatialDot", "trackListInput", "trackList"}
+GONE = {"playerSourceSeg", "playerSourceTracksBtn", "playerSourceTracksDot", "playerSourceSpatialBtn", "playerSourceSpatialDot", "trackListInput", "trackList", "advCorsProxy"}
 BAR = {"audioPlayPauseBtn", "iconPlay", "iconPause", "audioRestartBtn", "audioLoopBtn", "audioFileInput", "audioTrackDot", "audioTrackName", "audioTrackSelect", "unloadAudioBtn",
        "audioCurrentTime", "audioScrubFill", "audioScrubber", "audioDuration", "audioMuteBtn", "iconVolOn", "iconVolMute", "audioOutputVolSlider", "audioOutputVolLabel",
        "playerMeters", "audioClipLed", "audioDspToggleBtn", "audioDspToggleDot", "audioDspToggleLabel", "audioLimiterBtn"}
-check(not GONE & set(b["shown"]), "the player switch and the list of tracks are gone")
+check(not GONE & set(b["shown"]), "the player switch, the list of tracks and the proxy are gone")
 missing = [k for k in a["shown"] if k not in b["shown"] and k not in GONE]; more = [k for k in b["shown"] if k not in a["shown"]]
 check(not missing, f"elements missing here: {len(missing)} {missing[:12]}"); check(not more, f"elements only here: {len(more)} {more[:12]}")
 both = [k for k in a["shown"] if k in b["shown"]]
