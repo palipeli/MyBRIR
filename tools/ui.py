@@ -122,6 +122,19 @@ def effects(html):
     return html[:i] + '<div class="fx-add"><span>Add</span><div id="effectAddList"></div></div>' + without(html[i:], row, "div")
 
 
+def png(html):
+    """The PNG button's icon and weight are like the CSV button's (owner, 2026-12-31): white in the dark theme, black in the
+    light one, not always light blue."""
+    at = html.index('<button id="exportPngBtn"')
+    end = html.index("</button>", at)
+    button = html[at:end]
+    for old, new in (("font-medium", "font-semibold"), ("w-3.5 h-3.5 text-sky-300", "w-3.5 h-3.5")):
+        if button.count(old) != 1:
+            raise ValueError(f"the PNG button has no single {old}")
+        button = button.replace(old, new)
+    return html[:at] + button + html[end:]
+
+
 def version(html):
     """Our own, not the web app's."""
     ours = open(f"{ROOT}/VERSION").read().strip()
@@ -151,7 +164,7 @@ def main():
     css += "\n".join(re.findall(r"<style[^>]*>(.*?)</style>", page, re.S))
     html = re.sub(r"<script\b.*?</script>|<style\b.*?</style>|<link\b[^>]*>|<!--.*?-->|<noscript\b.*?</noscript>", "", page, flags=re.S)
     os.makedirs(f"{OUT}/media", exist_ok=True); os.makedirs(f"{OUT}/fonts", exist_ok=True)
-    open(f"{OUT}/index.html", "w").write(ours(version(surround(names(effects(upmix(meters(levels(direct(players(icons(html))))))))))))
+    open(f"{OUT}/index.html", "w").write(ours(version(surround(names(effects(upmix(meters(levels(direct(players(png(icons(html)))))))))))))
     open(f"{OUT}/style.css", "w").write(styles(css))
     for name in ("bg-dark.webp", "bg-light.webp"):
         shutil.copy(f"{WEB}/media/{name}", f"{OUT}/media/")
