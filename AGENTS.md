@@ -34,6 +34,10 @@ brought nothing (then revert it). **This section wins over all older text below*
 - The flat effects template is the default of a first start; "Michelle's RED tuning" stays in the preset library. Saved setups are not touched.
 - "Heads" downloads ASH's ready-made set (71 MB); SOFA listeners by dataset (SADIE, ARI, ...), with licence and credits shown.
 - No feature and no appearance is given up for speed. If a target cannot be met without that, the figure is reported as missed.
+- **Everything is written in Rust and optimised for NEON and Metal** (owner, 2027-01-01): no Swift, Objective-C, C or JavaScript in the app, also not for the guard,
+  the menu bar or downloads. Shaders are the only other language (`.metal`). Number work on arrays goes through `crates/simd` (NEON), drawing and wide parallel
+  work through Metal. macOS's frameworks are called from Rust; Accelerate only where it measures faster than our NEON. Where NEON or Metal measures slower
+  or costs more CPU than plain Rust (short arrays, waking the GPU for little), the plain code stays and the figures are written down.
 - **30 MB is a suggestion, not a limit** (owner, 2027-01-01): as low as it goes without any loss of quality. Stop where the next MB would cost
   quality, stability or a lot of complexity, and write down what was left and why.
 
