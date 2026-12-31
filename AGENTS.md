@@ -62,6 +62,8 @@ tile with the same waves; **no test with real sound**, simulated output only.
   - [x] If Core Audio does not answer at the end, the app ends all the same (`system.rs`); not tried, it needs a stuck `coreaudiod`
 - [x] **4. All checks below, `MYBRIR_PART=sweep` and `chance`, then push**; released as 0.2.1a (owner)
   - Left: `chance` with `SEED=12` finds `#liveKeepAwakeCheck` half scrolled out of the Live panel at 560 x 800, as before these changes
+  - Measured by turns with 0.2.0a, release builds, quiet Mac: 2.5% CPU open, 0.9% hidden, 50-53 MB, the same for both. `MYBRIR_PART=resize`,
+    "width", misses its 16.7 ms for 90% of the steps in both (17.5-18.3 ms)
   - Not tried with real sound (owner's choice): live EQ after the hardening, quitting while others play, the guard after a stuck quit
 
 ## Where things are
