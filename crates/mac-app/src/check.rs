@@ -216,6 +216,22 @@ pub fn run(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated) {
     tab("analyze");
     let shown = |name: &str| page(view, || id(name).call("getBoundingClientRect", &[]).unwrap_or_default().get("width").number()) > 0.0;
     check(!shown("audioPlayPauseBtn") && !shown("audioOutputVolSlider") && !shown("spatialPlayPauseBtn") && shown("playerMeters") && shown("audioDspToggleBtn"), "the graph has no player, but the meters and switches".into());
+    // Where they are: left, top, right, bottom.
+    let area = |name: &str| page(view, || {
+        let r = id(name).call("getBoundingClientRect", &[]).unwrap_or_default();
+        ["left", "top", "right", "bottom"].map(|k| r.get(k).number())
+    });
+    let beside = || {
+        let (graph, meters, dsp, limiter, undo) = (area("canvasWrapper"), area("playerMeters"), area("audioDspToggleBtn"), area("audioLimiterBtn"), area("undoBtn"));
+        !shown("audioPlayerSection") && meters[0] >= graph[2] && meters[3] <= graph[3] && meters[3] - meters[1] > 3.0 * (meters[2] - meters[0])
+            && dsp[2] <= limiter[0] && limiter[2] <= undo[0] && dsp[3] < graph[1]
+    };
+    check(beside(), format!("no bar: the meters stand beside the graph, DSP and Limiter are before undo: {:?} {:?}", area("playerMeters"), area("audioDspToggleBtn")));
+    tab("live");
+    let (meters, bar) = (area("playerMeters"), area("audioPlayerSection"));
+    check(shown("audioPlayerSection") && meters[1] >= bar[1] && meters[2] - meters[0] > 2.0 * (meters[3] - meters[1]), format!("on the Live page they lie in the bar: {meters:?}"));
+    tab("analyze");
+    check(beside(), "and are back beside the graph".into());
 
     // The graph's own answer to a place on it: 1 kHz, 0 dB, by its fixed margins.
     let (left, top) = place(view, "frCanvas", 0.0, 0.0);

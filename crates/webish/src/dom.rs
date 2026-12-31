@@ -62,6 +62,7 @@ thread_local! {
 
 /// `kind` as in a browser's record: `attributes`, `childList` or `characterData`.
 fn changed(id: NodeId, kind: &'static str, attribute: &str) {
+    crate::canvas::back_in_place();
     if WATCHES.with_borrow(Vec::is_empty) {
         return;
     }
@@ -333,6 +334,7 @@ const FRAGMENT: &str = "x-fragment";
 fn detach(ids: &[NodeId]) {
     for id in ids {
         if let Some(p) = parent(*id) {
+            crate::canvas::taken_out(&element(*id));
             edit(|d| d.remove_node(*id));
             changed(p, "childList", "");
         }
@@ -1403,6 +1405,29 @@ mod tests {
             assert!(id("in").call("closest", &[".a".into()]).unwrap() == b && b.call("contains", &[id("in")]).unwrap() == true);
             new.call("remove", &[]).unwrap();
             assert!(new.get("isConnected") == false && is_a(&new, "HTMLElement"));
+        });
+    }
+
+    #[test]
+    fn a_canvas_that_is_moved_keeps_its_picture() {
+        on_page(|| {
+            let (canvas, home) = (document().call("createElement", &["canvas".into()]).unwrap(), document().call("createElement", &["p".into()]).unwrap());
+            home.call("appendChild", &[canvas.clone()]).unwrap();
+            id("box").call("appendChild", &[home.clone()]).unwrap();
+            canvas.call("getContext", &["2d".into()]).ok();
+            let c: crate::web::HtmlCanvasElement = canvas.clone().into();
+            c.set_width(20);
+            let shows = || with(|d| d.get_node(node_of(&canvas).unwrap()).unwrap().element_data().unwrap().custom_widget_data().is_some()).unwrap();
+            assert!(shows());
+            // With its parent, by itself, and after a time outside of the page.
+            id("box").call("insertBefore", &[home.clone(), id("b")]).unwrap();
+            assert!(shows() && c.width() == 20);
+            id("box").call("appendChild", &[canvas.clone()]).unwrap();
+            assert!(shows());
+            canvas.call("remove", &[]).unwrap();
+            assert!(!shows());
+            id("b").call("before", &[canvas.clone()]).unwrap();
+            assert!(shows() && c.width() == 20);
         });
     }
 

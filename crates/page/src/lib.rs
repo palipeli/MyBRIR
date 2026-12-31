@@ -69,5 +69,6 @@ pub fn live_layers() {
 /// After each layout: what depends on places and sizes. True if the page has changed by it.
 pub fn laid_out() -> bool {
     let sizes = webish::dom::tell_sizes();
-    peq_island::fill_near() || sizes
+    let meters = meters::settle();
+    peq_island::fill_near() || sizes || meters
 }

@@ -57,3 +57,30 @@ html { background: transparent; }
 #audioPlayerSection[data-player-source="none"] .for-tracks,
 #audioPlayerSection[data-player-source="none"]>div:has(> #audioMuteBtn) { display: none; }
 #audioPlayerSection[data-player-source="none"]>div:has(#playerMeters) { margin-left: auto; }
+/* The Graph page has no bar: the meters stand beside the graph, DSP and Limiter are before undo and redo
+   (`controls::place_meters`). */
+#audioPlayerSection:not(:has(#meterBox)) { display: none; }
+#graphRow { display: flex; flex: 1 1 0; min-height: 0; }
+#graphRow>#canvasWrapper { min-width: 0; }
+#graphMeters { display: none; }
+#graphMeters:has(#meterBox) { display: flex; width: 76px; flex-shrink: 0; margin: 0 12px 12px 0; }
+#graphMeters #meterBox { flex: 1; flex-direction: column; align-items: stretch; gap: 8px; min-width: 0; }
+#graphMeters #meterBox>.relative { display: flex; flex: 1; width: auto; min-height: 0; }
+#graphMeters #meterBox>.relative>.flex { flex: 1; flex-direction: column; gap: 6px; min-width: 0; margin: 0; }
+#graphMeters [data-meter-track] { width: 10px; min-height: 0; }
+#graphMeters #meterBox>.relative>.flex>span:first-child { width: auto; }
+/* Where the canvas writes the level. */
+#graphMeters #meterBox>.relative>.flex>span:last-child { width: auto; height: 14px; }
+#graphMeters #audioClipLed { width: 100%; text-align: center; padding-inline: 0; }
+#undoBtn:not(:first-child) { margin-left: 4px; }
+.graph-stage #dspBox { gap: 4px; }
+.graph-stage #dspBox>button { padding: 6px 9px; }
+/* The left group stays in one line; the middle one gives way before that breaks. */
+@media (min-width: 1400px) {
+  .graph-stage>.bar { grid-template-columns: minmax(max-content, 1fr) auto minmax(0, 1fr); }
+  .graph-stage>.bar>:first-child { flex-wrap: nowrap; }
+}
+@media (min-width: 1600px) {
+  .graph-stage>.bar { grid-template-columns: minmax(max-content, 1fr) auto minmax(max-content, 1fr); }
+  .graph-stage>.bar>:last-child { flex-wrap: nowrap; }
+}

@@ -328,6 +328,36 @@ fn board(canvas: &JsValue) -> Rc<RefCell<Board>> {
     b
 }
 
+thread_local!(static OUT: RefCell<Vec<JsValue>> = const { RefCell::new(Vec::new()) });
+
+/// An element leaves the page: the library drops the pictures of the canvases in it.
+pub(crate) fn taken_out(element: &JsValue) {
+    let within = element.call("querySelectorAll", &["canvas".into()]).map(|l| crate::object::items(&l)).unwrap_or_default();
+    let all = within.into_iter().chain([element.clone()]).filter(|c| c.get(BOARD).host_ref::<Context>().is_some());
+    OUT.with_borrow_mut(|out| {
+        for c in all {
+            if !out.contains(&c) {
+                out.push(c);
+            }
+        }
+    });
+}
+
+/// As in a browser, a canvas that is in the page again shows what was drawn on it.
+pub(crate) fn back_in_place() {
+    let out = OUT.take();
+    if out.is_empty() {
+        return;
+    }
+    let (back, still): (Vec<_>, Vec<_>) = out.into_iter().partition(|c| c.get("isConnected").is_truthy());
+    OUT.set(still);
+    for c in back {
+        let (Some(n), b) = (dom::node_of(&c), board(&c)) else { continue };
+        dom::with(|d| d.mutate().set_custom_widget(n, Box::new(Shown(b))));
+        dom::touch();
+    }
+}
+
 impl HtmlCanvasElement {
     pub fn width(&self) -> u32 {
         board(self.as_ref()).borrow().size.0 as u32

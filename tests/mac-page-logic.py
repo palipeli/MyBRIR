@@ -16,6 +16,17 @@ READ = """() => { const curves = {}; for (const [k, v] of Object.entries(state.c
   return {computed: curves, preset: state.preset, shown}; }"""
 
 
+# The Graph page has no bar here (owner, 2026-12-31): the web page is arranged the same way first, with the same styles,
+# so that every place is still compared.
+STYLES = open(os.path.join(ROOT, "crates/mac-app/ui/app.css")).read()
+STYLES = STYLES[STYLES.index("/* The Graph page has no bar"):]
+ARRANGE = """css => { const s = document.createElement('style'); s.textContent = css; document.head.append(s);
+  const $ = id => document.getElementById(id), box = $('playerMeters').closest('.not-blind'), dsp = $('audioDspToggleBtn').closest('.not-blind');
+  box.id = 'meterBox'; dsp.id = 'dspBox';
+  const row = document.createElement('div'), by = document.createElement('div'); row.id = 'graphRow'; by.id = 'graphMeters';
+  $('canvasWrapper').before(row); row.append($('canvasWrapper'), by); by.append(box); $('undoBtn').before(dsp); dispatchEvent(new Event('resize')); }"""
+
+
 def web():
     from playwright.sync_api import sync_playwright
     class Quiet(http.server.SimpleHTTPRequestHandler):
@@ -27,6 +38,7 @@ def web():
         b = p.chromium.launch(); page = b.new_page(service_workers="block", viewport={"width": W, "height": H}, device_scale_factor=2, color_scheme="dark")
         page.route("**/*", lambda r: r.continue_() if r.request.url.startswith((f"http://127.0.0.1:{server.server_port}", "data:", "blob:")) else r.abort())
         page.goto(base); page.wait_for_function("window.state?.computed && typeof loadFactoryPreset === 'function'", timeout=15000); page.wait_for_timeout(1200)
+        page.evaluate(ARRANGE, STYLES); page.wait_for_timeout(500)
         for c in CLICKS:
             page.evaluate("id => document.getElementById(id).click()", c); page.wait_for_timeout(1000)
         page.wait_for_timeout(100)

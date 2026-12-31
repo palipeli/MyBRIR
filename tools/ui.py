@@ -68,13 +68,25 @@ def sources(html):
     return html[:end] + seg + html[end:]
 
 
+def meters(html):
+    """On the Graph page there is no bar (owner, 2026-12-31): its meters stand at the right of the graph, DSP and Limiter
+    before undo and redo. `controls::place_meters` moves them; here they get names, and the graph a place for them."""
+    box = html.rindex('<div class="not-blind', 0, html.index('id="playerMeters"'))
+    html = html[:box] + '<div id="meterBox"' + html[box + 4:]
+    dsp = html.rindex('<div class="not-blind', 0, html.index('id="audioDspToggleBtn"'))
+    html = html[:dsp] + '<div id="dspBox"' + html[dsp + 4:]
+    at = html.index('<div id="canvasWrapper"')
+    end = len(html) - len(without(html, '<div id="canvasWrapper"', "div")) + at
+    return html[:at] + '<div id="graphRow">' + html[at:end] + '<div id="graphMeters"></div></div>' + html[end:]
+
+
 def main():
     page = open(f"{WEB}/index.html").read()
     css = "".join(open(f"{WEB}/{m}").read() + "\n" for m in re.findall(r'<link[^>]*rel="stylesheet"[^>]*href="([^"?]+)', page))
     css += "\n".join(re.findall(r"<style[^>]*>(.*?)</style>", page, re.S))
     html = re.sub(r"<script\b.*?</script>|<style\b.*?</style>|<link\b[^>]*>|<!--.*?-->|<noscript\b.*?</noscript>", "", page, flags=re.S)
     os.makedirs(f"{OUT}/media", exist_ok=True); os.makedirs(f"{OUT}/fonts", exist_ok=True)
-    open(f"{OUT}/index.html", "w").write(sources(direct(players(icons(html)))))
+    open(f"{OUT}/index.html", "w").write(meters(sources(direct(players(icons(html))))))
     open(f"{OUT}/style.css", "w").write(styles(css))
     for name in ("bg-dark.webp", "bg-light.webp"):
         shutil.copy(f"{WEB}/media/{name}", f"{OUT}/media/")

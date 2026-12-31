@@ -46,9 +46,12 @@ fn record(format: &str) -> (Report, usize, Vec<u8>, usize) {
     run(&mut m, 0, 40);
     let (tx, rx) = mpsc::channel();
     let r = Recording::start(scope, format, path.clone(), 1.0, move |r| drop(tx.send(r))).unwrap();
-    let frames = run(&mut m, 0, 300);
+    // After a second of sound it says how far it is.
+    let part = run(&mut m, 0, 100);
+    let told = rx.recv_timeout(Duration::from_secs(10)).is_ok_and(|r| !r.done && r.frames >= 48000) as usize;
+    let frames = run(&mut m, part, 200);
     r.stop();
-    let (report, told) = done(&rx);
+    let (report, _) = done(&rx);
     run(&mut m, frames, 10);
     let bytes = std::fs::read(&path).unwrap();
     std::fs::remove_file(path).unwrap();

@@ -1,4 +1,4 @@
-//! Player-bar level meters: bars and dB readouts on one small canvas over
+//! Level meters, lying in the player bar or standing beside the graph: bars and dB readouts on one small canvas over
 //! their (static) tracks and labels, so a meter frame changes no styles, no
 //! text and no layout. The meter tick in `app/engine.rs` calls `draw`.
 
@@ -57,6 +57,17 @@ struct Row {
     fill: CanvasGradient,
 }
 
+impl Row {
+    /// Beside the graph they stand, in the bar they lie.
+    fn stands(&self) -> bool {
+        self.height > self.width
+    }
+
+    fn length(&self) -> f64 {
+        self.height.max(self.width)
+    }
+}
+
 struct Meters {
     canvas: HtmlCanvasElement,
     ctx: CanvasRenderingContext2d,
@@ -70,6 +81,8 @@ struct Meters {
     tenths: [i32; 2],
     /// Filled device pixels and quantized dB tenths on the canvas.
     drawn: Option<([i32; 2], [i32; 2])>,
+    /// To another place, and not drawn there yet.
+    moved: bool,
 }
 
 impl Meters {
@@ -87,6 +100,7 @@ impl Meters {
             rows: vec![],
             tenths,
             drawn: None,
+            moved: false,
         })
     }
 
@@ -113,18 +127,16 @@ impl Meters {
             let Some(track) = track.dyn_ref::<HtmlElement>() else { continue };
             let r = track.get_bounding_client_rect();
             let left = r.left() - area.left() + 1.0;
-            let width = r.width() - 2.0;
-            let fill = self.ctx.create_linear_gradient(left, 0.0, left + width, 0.0);
+            let (top, width, height) = (r.top() - area.top() + 1.0, r.width() - 2.0, r.height() - 2.0);
+            let fill = if height > width {
+                self.ctx.create_linear_gradient(0.0, top + height, 0.0, top)
+            } else {
+                self.ctx.create_linear_gradient(left, 0.0, left + width, 0.0)
+            };
             for (at, colour) in [0.0, 0.5, 1.0].into_iter().zip(colours) {
                 let _ = fill.add_color_stop(at, colour);
             }
-            self.rows.push(Row {
-                left,
-                top: r.top() - area.top() + 1.0,
-                width,
-                height: r.height() - 2.0,
-                fill,
-            });
+            self.rows.push(Row { left, top, width, height, fill });
         }
         self.size = (area.width(), area.height());
         self.canvas.set_width((area.width() * look.1).round() as u32);
@@ -136,7 +148,7 @@ impl Meters {
             self.text_style = JsValue::from_str(&get("color"));
             self.ctx.set_fill_style(&self.text_style);
         }
-        self.ctx.set_text_align("right");
+        self.ctx.set_text_align(if self.rows.first().is_some_and(Row::stands) { "center" } else { "right" });
         self.ctx.set_text_baseline("middle");
         self.look = look;
         self.dirty = false;
@@ -152,7 +164,7 @@ impl Meters {
         if !self.measure(window) || self.rows.len() != 2 {
             return;
         }
-        let filled = [0, 1].map(|i| (levels[i].1 * self.rows[i].width).round() as i32);
+        let filled = [0, 1].map(|i| (levels[i].1 * self.rows[i].length()).round() as i32);
         if self.drawn.is_some_and(|(f, t)| f == filled && t == self.tenths) {
             return;
         }
@@ -162,17 +174,22 @@ impl Meters {
         for (row, &pixels) in self.rows.iter().zip(&filled) {
             if pixels > 0 {
                 // Direct bar draw with pre-positioned gradient (avoids save/translate/scale/restore per bar).
-                let fill_w = (pixels as f64).min(row.width);
-                let r = (row.height / 2.0).min(fill_w / 2.0);
+                let filled = (pixels as f64).min(row.length());
+                let r = (row.height.min(row.width) / 2.0).min(filled / 2.0);
                 ctx.set_fill_style(&row.fill);
                 ctx.begin_path();
-                let _ = ctx.round_rect_with_f64(row.left, row.top, fill_w, row.height, r);
+                let _ = if row.stands() {
+                    ctx.round_rect_with_f64(row.left, row.top + row.height - filled, row.width, filled, r)
+                } else {
+                    ctx.round_rect_with_f64(row.left, row.top, filled, row.height, r)
+                };
                 ctx.fill();
             }
         }
         ctx.set_fill_style(&self.text_style);
         for (row, &t) in self.rows.iter().zip(&self.tenths) {
-            let _ = ctx.fill_text(&format_tenths(t), self.size.0, row.top + row.height / 2.0 + 0.5);
+            let (x, y) = if row.stands() { (row.left + row.width / 2.0, row.top + row.height + 14.0) } else { (self.size.0, row.top + row.height / 2.0 + 0.5) };
+            let _ = ctx.fill_text(&format_tenths(t), x, y);
         }
         self.drawn = Some((filled, self.tenths));
     }
@@ -309,6 +326,27 @@ pub fn draw(analysers: [Option<&AnalyserNode>; 2], show: bool, repaint_text: boo
             m.frame(&p.window, peaks, repaint_text);
         }
         peaks[0].max(peaks[1])
+    })
+}
+
+/// The meters are in another place now. They are measured there after the next layout.
+pub fn moved() {
+    PANEL.with_borrow_mut(|p| {
+        let Some(Panel { meters: Some(m), .. }) = p else { return };
+        (m.dirty, m.look.0, m.drawn, m.moved) = (true, -1.0, None, true);
+        m.rows.clear();
+    });
+}
+
+/// After a layout. True if the meters were drawn in their new place.
+pub fn settle() -> bool {
+    PANEL.with_borrow_mut(|p| {
+        let Some(Panel { window, meters: Some(m), .. }) = p else { return false };
+        if !std::mem::take(&mut m.moved) {
+            return false;
+        }
+        m.frame(window, [0.0; 2], true);
+        true
     })
 }
 

@@ -459,6 +459,15 @@ clipping of the graph's legend, sizes in narrow windows.
     Then: a crash (`kill -9`), headphones out and in, sleep, which apps send more than two channels.
 - **Needs the owner: a real JOC track, by ear.**
 
+### The Graph page without a bar, 2026-12-31
+
+- **Owner**: no bar at the bottom of the Graph page. Its L/R meters stand at the right of the graph with the clip light below,
+  DSP and Limiter are before undo and redo. The Live page keeps the bar with the same things, Spatial and the blind test their players.
+- There is one set of these elements; `controls::place_meters` moves them on a page change. Below 1,024 page pixels, where the
+  graph has no row of buttons, the bar stays. `meters.rs` draws lying and standing meters by the shape of their tracks.
+- A canvas that was moved lost its picture (`blitz-dom` drops it): `webish/src/canvas.rs` puts it back, as a browser does.
+- `tests/mac-page-logic.py` arranges the web page the same way first (with our own styles), so every place is still compared.
+
 ### Next target for CPU and memory (owner, 2026-12-31)
 
 **Below 2% CPU and 50 MB**, taken as: window open, live sound, graph and meters shown. **Only after the porting is complete**

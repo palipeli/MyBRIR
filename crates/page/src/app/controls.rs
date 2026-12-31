@@ -57,6 +57,30 @@ pub fn show_player(tab: &str) {
         audio_el().call("pause", &[]);
     }
     id("audioPlayerSection").call("setAttribute", args!["data-player-source", player]);
+    place_meters(tab == "analyze");
+}
+
+/// The width from which the Graph page has its row of buttons.
+const WIDE: f64 = 1024.0;
+
+/// There is one set of meters, and of the DSP and Limiter buttons. On the Graph page they are by the graph and
+/// before undo and redo, on all others in the bar.
+fn place_meters(graph: bool) {
+    let graph = graph && win().f64("innerWidth") >= WIDE;
+    let (meters, dsp, bar) = (id("meterBox"), id("dspBox"), id("audioPlayerSection"));
+    let there = meters.get("parentElement") != bar;
+    if graph == there {
+        return;
+    }
+    if graph {
+        id("graphMeters").call("appendChild", args![&meters]);
+        let undo = id("undoBtn");
+        undo.get("parentElement").call("insertBefore", args![&dsp, &undo]);
+    } else {
+        bar.call("appendChild", args![&meters]);
+        bar.call("appendChild", args![&dsp]);
+    }
+    crate::meters::moved();
 }
 
 /// Shared player volume state `(db, muted)` for both analyzer tracks and Spatial audio.
@@ -525,6 +549,7 @@ fn on_action_control() -> bool {
 }
 
 pub fn init() {
+    win().on("resize", |_| place_meters(tab_is("analyze")));
     for input in ["audioFileInput", "mushraAddTracksInput"] {
         files::file_input(input, |files| add(files, NULL));
     }

@@ -1591,7 +1591,7 @@
         </div>
 
         
-        <div id="canvasWrapper" class="lg-canvas-frame overflow-hidden select-none">
+        <div id="graphRow"><div id="canvasWrapper" class="lg-canvas-frame overflow-hidden select-none">
           <canvas id="frCanvas" class="block w-full h-full cursor-crosshair touch-none"></canvas>
           <canvas id="spectrumCanvas" class="pointer-events-none" width="0" height="0"></canvas>
 
@@ -1733,7 +1733,7 @@
               </div>
             </div>
           </div>
-        </div>
+        </div><div id="graphMeters"></div></div>
       </section>
     </div>
 
@@ -2558,7 +2558,7 @@
         <span id="audioOutputVolLabel" class="text-[11px] font-mono tabular-nums text-slate-200 w-14 text-right">+0.0
           dB</span>
       </div>
-      <div class="not-blind flex items-center gap-2 shrink-0">
+      <div id="meterBox" class="not-blind flex items-center gap-2 shrink-0">
         <div class="relative w-36 space-y-1.5">
           
           <canvas id="playerMeters"
@@ -2583,7 +2583,7 @@
           CLIP
         </button>
       </div>
-      <div class="not-blind flex items-center gap-1.5 shrink-0">
+      <div id="dspBox" class="not-blind flex items-center gap-1.5 shrink-0">
         <button id="audioDspToggleBtn"
           class="lg-btn lg-btn-emerald px-3.5 py-1.5 text-xs font-semibold flex items-center gap-1.5"
           title="A/B: DSP vs dry">
