@@ -27,6 +27,7 @@ reference for look, features and sound. **Never change it from here** (owner dec
 | `crates/mac-audio` | Core Audio: tap, routes (`route.rs`), devices (`hal.rs`), notices (`watch.rs`), permission, guard process, test program `tap-spike` |
 | `crates/mac-core` | The app without its window: chain of a preset (`chain.rs`, the page's rules), rooms (`brir.rs`), settings to engines (`sound.rs`), the audio thread (`mixer.rs`), when and where to play (`follow.rs`, tested with a simulated system), what the meters see (`scope.rs`), the running service (`service.rs`) with Core Audio (`real.rs`) or without any sound (`simulated.rs`) |
 | `crates/mac-app` | The window (`window.rs`), its link to the logic (`logic.rs`), drawing (`screen.rs`, `frame.rs`, `tiles.rs`), the page (`ui/`, made by `tools/ui.py`; own styles in `ui/app.css`), test programs `page-run`, `mybrir --check` |
+| `crates/ash-gen` | Room generation (the web app's `ash-host`): all data in, one call, threads with a `Session` each |
 | `crates/page`, `webish`, `stand-ins` | The web app's page logic, and what it needs in place of a browser: "Phase 3, the page logic" below |
 | `crates/core-gates`, `tests/native-core.mjs` | The native cores in place of the WASM ones in the web app's Node gates |
 | `vendor/` | The web app's WASM cores, only to compare with |
@@ -38,6 +39,7 @@ cargo test --workspace --exclude core-gates
 cargo build --release -p core-gates
 for t in briq ash-core r2-oracle briq-compiler; do node --import ./tests/native-core.mjs tests/$t.mjs; done
 NATIVE_EVERY=2 node --import ./tests/native-core.mjs tests/briq-edits.mjs vendor/briq/briq-simd.wasm
+cargo build --profile quick -p mac-app && tests/ash-golden.sh   # rooms against golden/, through the page
 ```
 
 `tests/mac-ui-capture.py` needs the web app: it serves the folder in `MYBRIR_WEB` (default
@@ -381,6 +383,19 @@ clipping of the graph's legend, sizes in narrow windows.
   freed memory is given back every 5 s while the live canvases move.
 - **Open**: in one run of the release build the window went on drawing after the sound had stopped (123 frames in 3 s, 33% CPU).
   It did not come again in four runs with `MYBRIR_TIMES=1`; the cause is not known.
+
+### Phase 4, room generation: state on 2026-12-31
+
+- `ash-gen` is `ash-host` without a browser, workers, shared memory and messages: `Generator::run(&Job)`. A thread of its
+  own runs it (`page/src/ash_host.rs`); the page loads the datasets first and shows the progress. Parts are taken by all
+  cores one after the other (`crew.rs`) and always added in the same order, so a result does not depend on the threads.
+- **`tests/ash-golden.sh`**: the page's own logic, datasets from the local ASH-Toolset repository at the pinned commit.
+  11 of 12 at -89.6 to -111.6 dB from upstream (limit -80), same lengths and peaks; G10 (parametric) -18.2 dB, the known
+  deviation. G1u needs a SOFA file that is not here.
+- A new room, nothing kept, `quick` build, CPU only: 25-70 ms (parametric 190 ms).
+- `ash-gen/tests/reuse.rs`: after each of 16 edits the kept generator gives what a new one gives (below -110 dB).
+- Export rates other than 44.1, 48 and 96 kHz go through the plain resampler; the fast one stops the app there.
+- `fetch` for web addresses asks `webish::net::set_network`. **Nothing is set in the app yet, so it cannot download.**
 
 ### Next steps, written 2026-12-31 for a new session
 

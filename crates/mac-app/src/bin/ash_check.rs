@@ -1,0 +1,196 @@
+//! `ash-check DATA [KEY...]`: room generation through the page's own logic, without a window,
+//! sound or network, against the BRIRs of upstream in `golden/` (as the web app's
+//! `tests/ash-wasm.py`, with its limits). DATA: `data/` of ASH-Toolset at the commit that
+//! `golden/README.md` names; `tests/ash-golden.sh` takes it from a local repository.
+//! `REPEAT=n`: generate again, with nothing kept, for times.
+use std::time::{Duration, Instant};
+
+use mac_app::page::{load, name, Size};
+use serde_json::Value;
+use webish::{dom, net, object, promise, JsValue};
+
+const TOOLSET: &str = "https://raw.githubusercontent.com/ShanonPearce/ASH-Toolset/";
+/// Largest error against upstream, as its RMS against the BRIR's.
+const LIMIT_DB: f64 = -80.0;
+
+/// The listener's file at its web address, for those that are not in the toolset.
+fn local(data: &str, url: &str) -> net::Parts {
+    let (tx, rx) = futures_channel::mpsc::unbounded();
+    let file = url.strip_prefix(TOOLSET).and_then(|p| p.split_once("/data/")).map(|(_, p)| format!("{data}/{p}"));
+    let _ = match file.map(std::fs::read) {
+        Some(Ok(b)) => tx.unbounded_send(net::Part::Head { status: 200, length: Some(b.len() as u64) }).and_then(|_| tx.unbounded_send(net::Part::Bytes(b))),
+        _ => tx.unbounded_send(net::Part::Failed(format!("not here: {url}"))),
+    };
+    rx
+}
+
+fn id(name: &str) -> JsValue {
+    let e = dom::document().call("getElementById", &[name.into()]).unwrap();
+    assert!(!e.is_null(), "no element {name}");
+    e
+}
+
+fn tell(e: &JsValue) {
+    for kind in ["change", "input"] {
+        let _ = e.call("dispatchEvent", &[dom::event(kind, true)]);
+    }
+}
+
+fn set(name: &str, value: &str) {
+    let e = id(name);
+    e.set("value", value);
+    tell(&e);
+}
+
+fn choose(name: &str, text: &str) {
+    let e = id(name);
+    let options = object::items(&e.get("options"));
+    let option = options.iter().find(|o| o.get("textContent").text().trim() == text).unwrap_or_else(|| panic!("no option {text} in {name}"));
+    e.set("value", option.get("value"));
+    tell(&e);
+}
+
+/// 24-bit samples of a WAV file with four channels.
+fn golden(file: &str) -> Vec<f64> {
+    let b = std::fs::read(format!("{}/../../golden/{file}", env!("CARGO_MANIFEST_DIR"))).unwrap();
+    let mut at = 12;
+    while &b[at..at + 4] != b"data" {
+        at += 8 + u32::from_le_bytes(b[at + 4..at + 8].try_into().unwrap()) as usize;
+    }
+    let len = u32::from_le_bytes(b[at + 4..at + 8].try_into().unwrap()) as usize;
+    b[at + 8..][..len].chunks_exact(3).map(|s| (i32::from_le_bytes([0, s[0], s[1], s[2]]) >> 8) as f64 / 8388607.0).collect()
+}
+
+fn check(data: &str, key: &str, exp: &Value) -> bool {
+    let ui = concat!(env!("CARGO_MANIFEST_DIR"), "/ui");
+    let read = |n: &str| std::fs::read_to_string(format!("{ui}/{n}")).unwrap();
+    let html = read("index.html").replacen("</head>", &format!("<style>{}{}</style></head>", read("style.css"), read("app.css")), 1);
+    let mut doc = load(&html, ui.into(), &[], Size { width: 1440.0, height: 900.0, scale: 1.0, dark: true });
+    let root = doc.root_element().id;
+    doc.mutate().set_attribute(root, name("data-theme"), "dark");
+    let folder = data.to_string();
+    dom::enter(&mut doc, || {
+        webish::globals::install(vec![ui.into(), concat!(env!("CARGO_MANIFEST_DIR"), "/../..").into()]);
+        net::set_network(move |url| local(&folder, url));
+        page::start();
+    });
+    let mut wait = |seconds: f64, until: &dyn Fn() -> bool| {
+        let end = Instant::now() + Duration::from_secs_f64(seconds);
+        while Instant::now() < end {
+            if dom::enter(&mut doc, || { promise::run_ready(); until() }) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        false
+    };
+    let mut run = |f: &mut dyn FnMut()| {
+        wait(0.15, &|| false);
+        let f = std::cell::RefCell::new(f);
+        wait(1.0, &|| { (f.borrow_mut())(); true });
+    };
+    let (text, number) = (|k: &str| exp[k].as_str().unwrap_or("").to_string(), |k: &str| exp[k].as_f64().unwrap_or(0.0));
+    let space = text("space").split(' ').next().unwrap().to_string();
+    run(&mut || {
+        set("ashSpaceSelect", &space);
+        set("ashListenerTypeSelect", "dummy");
+    });
+    run(&mut || set("ashDatasetSelect", "SADIE"));
+    run(&mut || {
+        set("ashListenerSelect", "0");
+        choose("ashRoomTargetSelect", &text("room_target"));
+        set("ashDriverEarSelect", &text("hp_comp").to_lowercase());
+        set("ashLoudnessSelect", if text("elf") == "ISO100-50" { "iso100_50" } else { "none" });
+        let sub = text("sub").strip_prefix("LFR-").and_then(|s| s.chars().next()).unwrap_or('I').to_ascii_lowercase();
+        set("ashLfExtSelect", &format!("resp_{sub}"));
+        set("ashSampleRateSelect", &number("export_fs").to_string());
+        set("advSpatialRes", &number("spatial_res").to_string());
+    });
+    run(&mut || {
+        set("advCalibMethod", match text("df_mode").as_str() {
+            "Simple" => "Min. Phase FIR - Simple",
+            "Parametric" => "Parametric EQ",
+            _ => "Min. Phase FIR - Enhanced",
+        });
+        id("advGeneralFirLen").set("value", number("fir_len").to_string());
+        set("ashLfXoverSlider", &number("crossover_f").to_string());
+        set("ashDirectGainSlider", &number("direct_gain_db").to_string());
+        id("advZeroPhaseLfExt").set("checked", exp["fb_filtering"].as_bool().unwrap_or(true));
+        id("ashHpRolloffCheck").set("checked", exp["hp_rolloff_comp"].as_bool().unwrap_or(false));
+        for (side, k, azimuth) in [("Fl", "fl", 30.0), ("Fr", "fr", 330.0)] {
+            let of = |n: &str, d: f64| exp[k][n].as_f64().unwrap_or(d).to_string();
+            set(&format!("ash{side}AzimSelect"), &of("az", azimuth));
+            set(&format!("ash{side}ElevSelect"), &of("elev", 0.0));
+            id(&format!("ash{side}GainInput")).set("value", of("gain_db", 0.0));
+        }
+        let _ = dom::window().call("wantAshDatasets", &[]);
+    });
+    let listener = || dom::window().get("ashState").get("loadedListenerSofa").get("loadedListenerKey").text();
+    if !wait(30.0, &|| listener().starts_with("SADIE-KU-100|")) {
+        println!("FAIL {key}: the listener did not load");
+        return false;
+    }
+    wait(1.0, &|| false); // a generation by itself, if there is one
+    let repeat: usize = std::env::var("REPEAT").ok().and_then(|r| r.parse().ok()).unwrap_or(1);
+    let mut times = Vec::new();
+    for _ in 0..repeat {
+        let begun = Instant::now();
+        let made = std::cell::RefCell::new(None);
+        wait(1.0, &|| {
+            page::ash_host::release_grid();
+            page::ash_host::release_caches();
+            *made.borrow_mut() = Some(dom::window().call("synthesizeAsh4chBrir", &[]).unwrap());
+            true
+        });
+        let promise = made.take().unwrap();
+        if !wait(120.0, &|| promise::is_settled(&promise)) {
+            println!("FAIL {key}: no BRIR within two minutes");
+            return false;
+        }
+        times.push(begun.elapsed().as_secs_f64() * 1e3);
+    }
+    let (channels, peak) = dom::enter(&mut doc, || {
+        let state = dom::window().get("state");
+        let channels: Vec<Vec<f32>> = object::items(&state.get("brirRawChannels")).iter().map(|c| webish::js::Float32Array::new(c).to_vec()).collect();
+        (channels, state.get("brirMaxAmpEst").number())
+    });
+    let want = golden(&text("file"));
+    let frames = want.len() / 4;
+    if channels.len() != 4 || channels[0].len() != frames {
+        println!("FAIL {key}: {} channels, {:?} frames, not {frames}", channels.len(), channels.first().map(Vec::len));
+        return false;
+    }
+    let (mut error, mut whole, mut most) = (0.0f64, 0.0f64, 0.0f64);
+    for (i, w) in want.iter().enumerate() {
+        let d = channels[i % 4][i / 4] as f64 - w;
+        (error, whole, most) = (error + d * d, whole + w * w, most.max(d.abs()));
+    }
+    let db = 10.0 * (error / whole).log10();
+    // The parametric fit is another one than upstream's, on purpose (golden/README.md).
+    let known = key == "G10_AS043_parametric";
+    let ok = db <= LIMIT_DB || known;
+    times.sort_by(f64::total_cmp);
+    println!("{} {key}: {db:.1} dB, at most {most:.1e}; peak {peak:.6} for {:.6}; {:.0} ms", if known { "note" } else if ok { "ok  " } else { "FAIL" }, number("max_amp"), times[times.len() / 2]);
+    ok
+}
+
+fn main() {
+    let a: Vec<String> = std::env::args().skip(1).collect();
+    let data = a.first().expect("ash-check DATA [KEY...]");
+    let all: Value = serde_json::from_slice(&std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../golden/expectations.json")).unwrap()).unwrap();
+    if let [_, key] = &a[..] {
+        std::process::exit(!check(data, key, &all[key]) as i32);
+    }
+    // G1u is built from a SOFA file that is not in the toolset.
+    let keys: Vec<&String> = all.as_object().unwrap().keys().filter(|k| if a.len() > 1 { a.contains(k) } else { !k.starts_with("G1u") }).collect();
+    let me = std::env::current_exe().unwrap();
+    // Four at a time; for times, one alone.
+    let together = if std::env::var_os("REPEAT").is_some() { 1 } else { 4 };
+    let mut failed = 0;
+    for keys in keys.chunks(together) {
+        let running: Vec<_> = keys.iter().map(|k| std::process::Command::new(&me).args([data, k]).spawn().unwrap()).collect();
+        failed += running.into_iter().filter_map(|mut c| c.wait().ok()).filter(|s| !s.success()).count();
+    }
+    println!("{failed} of {} failed; \"note\": differs from upstream on purpose", keys.len());
+    std::process::exit((failed > 0) as i32);
+}

@@ -19,6 +19,8 @@ peniko = "0.6.1"
 parley = "0.14.0"
 stylo = "=0.26.0"
 keyboard-types = "0.8"
+futures-channel = "0.3.34"
+futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 blitz-html = "=0.3.0-beta.8"

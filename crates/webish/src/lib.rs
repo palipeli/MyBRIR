@@ -6,6 +6,7 @@ pub mod dom;
 pub mod files;
 pub mod globals;
 pub mod js;
+pub mod net;
 pub mod object;
 pub mod promise;
 pub mod tables;

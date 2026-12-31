@@ -102,6 +102,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "ash-gen"
+version = "0.1.0"
+dependencies = [
+ "ash-core",
+ "libc",
+]
+
+[[package]]
 name = "atomic_refcell"
 version = "0.1.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1286,6 +1294,7 @@ dependencies = [
  "block2",
  "cursor-icon",
  "dispatch2",
+ "futures-channel",
  "keyboard-types",
  "kurbo",
  "mac-audio",
@@ -1723,6 +1732,7 @@ version = "0.1.0"
 dependencies = [
  "app-core",
  "ash-core",
+ "ash-gen",
  "briq",
  "briq-surround",
  "futures-channel",
@@ -3172,6 +3182,8 @@ dependencies = [
  "blitz-dom",
  "blitz-html",
  "blitz-traits",
+ "futures-channel",
+ "futures-util",
  "indexmap",
  "keyboard-types",
  "kurbo",

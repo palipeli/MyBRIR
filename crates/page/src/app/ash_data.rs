@@ -575,15 +575,6 @@ pub fn release_sectors(room: &J) {
     }
 }
 
-/// Copy new datasets into the memory shared with the workers, before a generation.
-fn stage() {
-    let ash = ash();
-    if let Err(e) = crate::ash_host::stage_sources(&ash.get("loadedRoomIr").0, &ash.get("loadedListenerSofa").0) {
-        warn("ASH dataset staging failed:", &e);
-    }
-    ash_synth::schedule_release(ash_synth::KEEP_MS);
-}
-
 // --- Catalog and selects ---
 
 fn built_in() -> (J, J) {
@@ -977,7 +968,7 @@ async fn read_room(space: Option<J>) {
     match read.await {
         Ok((room, text)) => {
             ash().set("loadedRoomIr", room);
-            stage();
+            ash_synth::schedule_release(ash_synth::KEEP_MS);
             pill(&text);
         }
         Err(e) => {
@@ -1062,7 +1053,7 @@ pub async fn load_listener() {
                 sofa.set("loadedListenerKey", format!("{code}|{kind}"));
                 sofa.set("ashParsedKey", key);
                 ash().set("loadedListenerSofa", &sofa);
-                stage();
+                ash_synth::schedule_release(ash_synth::KEEP_MS);
                 let tag = kind.to_uppercase();
                 let origin = match kind { "sofa" => "SOFA build", _ if precompiled(&code) => "precompiled NPY (gdrive-high)", _ => "precompiled NPY" };
                 pill(&format!("{tag} Loaded ({} smp)", sofa.f64("irLen")));

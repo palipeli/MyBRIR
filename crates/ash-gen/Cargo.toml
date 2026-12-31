@@ -1,0 +1,9 @@
+[package]
+name = "ash-gen"
+version = "0.1.0"
+edition = "2021"
+description = "Generates BRIRs from a listener, a room and settings, on threads"
+
+[dependencies]
+ash-core = { path = "../ash-core", default-features = false }
+libc = "0.2"

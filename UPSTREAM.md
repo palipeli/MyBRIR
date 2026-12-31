@@ -5,7 +5,7 @@
 (`github.com/palipeli/pubicBRIReq`) at commit `a898024` (2.7.3, 2026-12-30).
 
 Changed here since then: vector code through `crates/simd` (NEON), instances (`briq::Engine`,
-`ash_core::Session`), the fused multiply-adds, `tests/briq-bench.mjs --cycles`.
+`ash_core::Session`), `Engine::cells_mut`, the fused multiply-adds, `tests/briq-bench.mjs --cycles`.
 
 To take over later changes of the web app:
 

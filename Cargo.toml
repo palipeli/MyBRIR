@@ -59,6 +59,14 @@ codegen-units = 1
 panic = "abort"
 strip = "debuginfo"
 
+# Tests keep their checks for overflow, but not the wait for slow transforms.
+[profile.dev.package]
+ash-core = { opt-level = 2 }
+ash-gen = { opt-level = 2 }
+rustfft = { opt-level = 2 }
+realfft = { opt-level = 2 }
+simd = { opt-level = 2 }
+
 # For trying things out: builds in seconds. Never for measurements or the shipped app.
 [profile.quick]
 inherits = "release"

@@ -359,6 +359,13 @@ impl Engine {
         self.stats.resize(ELEVS * AZIMS * 2, [0.0; 3]);
     }
 
+    /// What filtering the cells elsewhere takes, after `alloc_cells`: model, grid, cells and
+    /// their stats. Set `ready` when done.
+    #[allow(clippy::type_complexity)]
+    pub fn cells_mut(&mut self) -> (Option<&HpModel>, &[f32], &mut [f32], &mut [[f32; 3]]) {
+        (self.model.as_ref(), &self.grid, &mut self.cells, &mut self.stats)
+    }
+
     pub fn stats_ptr(&self) -> usize {
         self.stats.as_ptr() as usize
     }

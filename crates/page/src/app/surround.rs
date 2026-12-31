@@ -306,13 +306,12 @@ async fn hrir_grid() -> R<Float32Array> {
     set_status("Preparing the listener's HRTF grid…");
     BUILDING.set(true);
     let choice = value_of("ashDirCorrectionSelect");
-    let built = crate::ash_host::grid_flat(sofa.0.clone(), obj! {
+    let built = crate::ash_host::grid_flat(sofa.clone(), obj! {
         "dirFixUi" => choice.as_str(), "dirFix" => data::direction_fix(&choice), "lfSuppression" => false, "suppCutoffHz" => 120,
-        "suppZeroPhase" => false, "preprocessed" => sofa.bool("ashPreprocessed"), "maxWorkers" => 3,
-        "onProgress" => function(|_| DONE), "progress" => function(|_| DONE),
-    }.0).await;
+        "suppZeroPhase" => false, "preprocessed" => sofa.bool("ashPreprocessed"),
+    }).await;
     BUILDING.set(false);
-    let grid = Float32Array::new(&built?);
+    let grid = built?;
     data::release_ir(&sofa);
     synth::schedule_release(5000);
     if enabled() {

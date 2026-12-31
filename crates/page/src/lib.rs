@@ -3,7 +3,7 @@
 #![recursion_limit = "256"]
 
 mod app;
-mod ash_host;
+pub mod ash_host;
 mod dom;
 mod graph_render;
 mod html;

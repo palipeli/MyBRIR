@@ -95,7 +95,6 @@ fn release_now() {
 
 /// Immediately release idle workers and transient synthesis caches when the tab is hidden.
 pub fn on_hidden() {
-    crate::ash_host::release_helpers();
     if !busy() && (HOLDS.get() || cores::ash().is_some()) {
         release_now();
     }
@@ -195,7 +194,6 @@ pub fn prewarm() {
     prefetch();
     spawn(async {
         if cores::init_ash().await.is_some() {
-            let _ = crate::ash_host::prewarm();
             schedule_release(3_000); // there may be no generation
         }
     });
@@ -413,7 +411,7 @@ async fn run(request: &Request) -> R {
     });
     let (dirs, gains) = request.capture.clone().unwrap_or((NULL, NULL));
 
-    let result = J(crate::ash_host::synthesize(obj! {
+    let result = crate::ash_host::synthesize(obj! {
         "sofa" => &sofa, "room" => &room, "subRows" => sub_rows, "eqFirs" => filters, "progress" => progress,
         "nFft" => if record.get("lowRt60").0 == false { 131072 } else { 65536 },
         "orderCrossover" => or("orderCrossover", 9.0), "fadeStartMs" => or("fadeStart", 0.0),
@@ -434,7 +432,7 @@ async fn run(request: &Request) -> R {
         "firLen" => number("advGeneralFirLen", 256.0, 8192.0, 4096.0).trunc(),
         "legacy" => Float64Array::from(target_biquads(&target).as_slice()),
         "exportFs" => export_fs, "captureDirs" => dirs, "capturePairGainsDb" => gains,
-    }.0).await?);
+    }).await?;
     if request.outdated() {
         hide_progress();
         return Ok(UNDEF);

@@ -106,10 +106,14 @@ pub fn install(assets: Vec<PathBuf>) {
         }
     }
     w.set("matchMedia", method(|_, a| Ok(media(&arg(a, 0).text()))));
-    w.set("fetch", method(move |_, a| Ok(fetched(&assets, &arg(a, 0).text()))));
+    w.set("fetch", method(move |_, a| {
+        let url = arg(a, 0).text();
+        let web = (url.starts_with("https://") || url.starts_with("http://")) && !url.starts_with("http://app/");
+        Ok(web.then(|| crate::net::fetch(&url)).flatten().unwrap_or_else(|| fetched(&assets, &url)))
+    }));
 }
 
-/// The app's own files, and those that have a `blob:` address. Nothing comes from the network here.
+/// The app's own files, and those that have a `blob:` address.
 fn fetched(assets: &[PathBuf], url: &str) -> JsValue {
     let body = if url.starts_with("blob:") {
         dom::window().call(" blobs", &[url.into()]).ok().filter(JsValue::is_truthy)

@@ -5,9 +5,7 @@
 //! generating) runs in this instance, which is dropped afterwards with its module
 //! (another 3 MB) and made again when needed.
 
-use std::{cell::RefCell, rc::Rc};
 
-use futures_util::lock::Mutex;
 use js_sys::{Float32Array, Uint8Array};
 use wasm_bindgen::JsValue;
 
@@ -65,7 +63,7 @@ fn unavailable(what: &str) -> JsValue {
 
 /// Drop the instance and its module; later if something uses them.
 pub fn settle_ash() {
-    if ash_synth::busy() || surround::building() || !crate::ash_host::forget_core() {
+    if ash_synth::busy() || surround::building() {
         return renew_ash_soon();
     }
     holder().set("ex", NULL);
@@ -284,7 +282,7 @@ pub fn resample(input: &Float32Array, from: f64, to: f64) -> R<Float32Array> {
 /// Integrated loudness (ITU-R BS.1770), measured in a worker.
 pub async fn lufs(channels: J, rate: f64) -> R<f64> {
     init_ash().await.ok_or_else(|| unavailable("loudness"))?;
-    crate::ash_host::lufs(channels.0, rate).await
+    crate::ash_host::lufs(channels, rate).await
 }
 
 pub fn init() {
@@ -303,10 +301,7 @@ pub fn init() {
             DONE
         }),
     };
-    if let Err(e) = crate::ash_host::configure(versioned("js/worker.js"), &hooks.0) {
-        warn("ASH host not configured:", &e);
-    }
-    win().on("pagehide", |_| crate::ash_host::terminate_workers());
+    crate::ash_host::configure(&hooks);
 
     expose_async("initAshMainCore", |_| async { Ok(init_ash().await.unwrap_or(NULL).into()) });
     expose("resampleExactMainWasm", |[input, from, to, ..]| {
@@ -321,16 +316,5 @@ pub fn init() {
     expose("prewarmAshWorkers", |_| {
         ash_synth::prewarm();
         DONE
-    });
-    // For the console and the tests.
-    win().set("ashHost", obj! {
-        "dropEdits" => function(|_| {
-            crate::ash_host::drop_edits();
-            DONE
-        }),
-        "dropReuse" => function(|_| {
-            crate::ash_host::drop_reuse();
-            DONE
-        }),
     });
 }

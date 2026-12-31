@@ -44,6 +44,11 @@ pub fn settle(p: &JsValue, r: Result<JsValue, JsValue>) {
     }
 }
 
+/// Whether a promise has its result, or its failure.
+pub fn is_settled(p: &JsValue) -> bool {
+    !matches!(p.kind(), Some(Kind::Promise(s)) if matches!(&*s.borrow(), Now::Waiting(..)))
+}
+
 pub fn resolved(v: JsValue) -> JsValue {
     if matches!(v.kind(), Some(Kind::Promise(_))) {
         return v;
