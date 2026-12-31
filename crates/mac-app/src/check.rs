@@ -90,6 +90,189 @@ pub fn shot(view: &PageView, path: &str) {
 }
 
 /// The Effects menu: add, change, move and remove, in the list, the preset and the sound.
+/// The surround page: its strips, room and head, seen from the graph and from Spatial; heard on twelve simulated channels.
+fn surround(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated, part: &dyn Fn(&str, f64), check: &dyn Fn(bool, String)) {
+    let data = format!("{}/target/ash-data/8e36665b24880e4abd73f6dd924f1d839a2aab0e/data", project());
+    if !std::path::Path::new(&data).exists() {
+        return check(false, "the surround page needs the datasets: run tests/ash-golden.sh once".into());
+    }
+    let find = |what: &str| webish::dom::document().call("querySelector", &[what.into()]).unwrap_or_default();
+    let press = |what: &str| {
+        page(view, || find(what).call("click", &[])).ok();
+        view.run();
+        wait(app, 0.2);
+    };
+    let set = |what: &str, value: &str| {
+        page(view, || {
+            find(what).set("value", value);
+            for kind in ["input", "change"] {
+                find(what).call("dispatchEvent", &[webish::dom::event(kind, true)])?;
+            }
+            Ok::<_, JsValue>(())
+        }).ok();
+        view.run();
+        wait(app, 0.2);
+    };
+    let text = |name: &str| page(view, || id(name).get("textContent").text().trim().to_string());
+    let value = |what: &str| page(view, || find(what).get("value").text());
+    let pressed = |what: &str| page(view, || find(what).call("getAttribute", &["aria-pressed".into()]).is_ok_and(|v| v.text() == "true"));
+    let count = |what: &str| page(view, || webish::object::length(&webish::dom::document().call("querySelectorAll", &[what.into()]).unwrap_or_default()));
+    let until = |seconds: f64, f: &dyn Fn() -> bool| {
+        let end = Instant::now() + Duration::from_secs_f64(seconds);
+        while Instant::now() < end && !f() {
+            wait(app, 0.03);
+        }
+        f()
+    };
+    // The power of each ear, as an amplitude.
+    let ears = || {
+        wait(app, 0.4);
+        let mut sum = [0f32; 2];
+        for _ in 0..8 {
+            wait(app, 0.045);
+            for (ear, sum) in sum.iter_mut().enumerate() {
+                let mut x = [0f32; 2048];
+                page(view, || ::page::levels(ear == 1, &mut x));
+                *sum += x.iter().map(|x| x * x).sum::<f32>();
+            }
+        }
+        sum.map(|s| (s / 16384.0).sqrt())
+    };
+    let db = |a: f32, b: f32| 20.0 * (a.max(1e-9) / b.max(1e-9)).log10();
+    page(view, || {
+        webish::net::set_network(move |url| local(&data, url));
+        ::page::listen(true);
+    });
+    crate::logic::catch_saved();
+    page(view, || id("ashSpaceSelect").set("value", "AS-043"));
+    check(count("[data-ch]") == 0, "the strips are not made while nobody sees them".into());
+    press("[data-drawer=surround][data-tabs=analyze]");
+    wait(app, 0.6);
+    let seen = |name: &str| page(view, || id(name).call("getBoundingClientRect", &[]).unwrap_or_default().get("height").number()) > 50.0;
+    check(count("[data-ch]") == 12 && seen("surroundPanel") && !seen("peqWorkbenchSection"), format!("beside the EQ's tab: {} strips, {}", count("[data-ch]"), text("surroundLayout")));
+    check(value("#surroundRoomSelect") == "AS-043" && count("#surroundListener option") > 0, format!("room and listener are those of the Room drawer: {} {:?}", value("#surroundRoomSelect"), value("#surroundListenerType")));
+    let at = |what: &str, name: &str| page(view, || {
+        // By the name on the strip, not by an order known here.
+        let all = webish::dom::document().call("querySelectorAll", &["[data-ch]".into()]).unwrap_or_default();
+        (0..webish::object::length(&all)).map(|i| all.get(&i.to_string())).find(|e| e.call("querySelector", &["b".into()]).unwrap_or_default().get("textContent").text() == name)
+            .map_or(String::new(), |e| format!("[data-strip={what}][data-slot=\"{}\"]", e.get("dataset").get("ch").text()))
+    });
+    check(["FL", "FR", "C", "LFE", "SL", "SR", "RL", "RR", "TFL", "TFR", "TBL", "TBR"].iter().all(|s| !at("mute", s).is_empty()), "each speaker of 7.1.4 has a strip".into());
+    shot(view, &format!("{dir}/surround.png"));
+    wait(app, 4.0);
+    view.state().spent.take();
+    wait(app, 2.0);
+    let frames = view.state().spent.take().0;
+    check(frames == 0, format!("open and at rest nothing is drawn: {frames} frames"));
+    // A real click.
+    let (x, y) = page(view, || {
+        let r = find(&at_static(2)).call("getBoundingClientRect", &[]).unwrap_or_default();
+        (r.get("left").number() + r.get("width").number() / 2.0, r.get("top").number() + r.get("height").number() / 2.0)
+    });
+    for kind in [NSEventType::MouseMoved, NSEventType::LeftMouseDown, NSEventType::LeftMouseUp] {
+        real(view, kind, (x, y));
+    }
+    wait(app, 0.3);
+    check(pressed(&at_static(2)), "M is pressed by a real click".into());
+    press(&at_static(2));
+    set(&at("gain", "C"), "99");
+    check(value(&at("gain", "C")) == "20", format!("a level stays within its limits: {}", value(&at("gain", "C"))));
+    set(&at("gain", "C"), "0");
+    // Heard.
+    other.plays.store(true, Relaxed);
+    press("#surroundSystemBtn");
+    let on = until(20.0, &|| text("surroundStatus").contains("Simulated output"));
+    let all = ears();
+    check(on && pressed("#surroundSystemBtn") && all[0] > 0.003, format!("what other apps play, from here: {} at {all:?}", text("surroundStatus")));
+    shot(view, &format!("{dir}/surround-plays.png"));
+    part("the surround page with its meters, live surround playing", 4.0);
+    press(&at("solo", "C"));
+    // Noise: a tone alone can be anything between the ears in a room.
+    other.lively.store(true, Relaxed);
+    let c = ears();
+    press(&at("solo", "C"));
+    press(&at("solo", "SL"));
+    let l = ears();
+    press(&at("solo", "SL"));
+    press(&at("solo", "SR"));
+    let r = ears();
+    press(&at("solo", "SR"));
+    press(&at("solo", "C"));
+    other.lively.store(false, Relaxed);
+    let sides = [l, c, r].map(|e| db(e[0], e[1]));
+    check(pressed(&at("solo", "C")) && sides[1].abs() < 4.0 && sides[0] > 5.0 && sides[2] < -5.0, format!("SL, C and SR alone are left, in the middle and right: {sides:.1?} dB"));
+    let c = ears();
+    set(&at("gain", "C"), "-20");
+    let less = ears();
+    check((db(less[0], c[0]) + 20.0).abs() < 0.3, format!("20 dB less: {:.2}", db(less[0], c[0])));
+    set(&at("gain", "C"), "0");
+    press(&at("invert", "C"));
+    let turned = ears();
+    check(db(turned[0], c[0]).abs() < 0.2 && pressed(&at("invert", "C")), format!("the other polarity, as loud: {:.2} dB", db(turned[0], c[0])));
+    press(&at("invert", "C"));
+    set(&at("delay", "C"), "5");
+    wait(app, 0.5);
+    let late = ears();
+    check(db(late[0], c[0]).abs() < 0.2, format!("5 ms later, as loud: {:.2} dB", db(late[0], c[0])));
+    set(&at("delay", "C"), "0");
+    set("#surroundYaw", "90");
+    let left = until(10.0, &|| {
+        let e = ears();
+        db(e[0], e[1]) > db(c[0], c[1]) + 10.0
+    });
+    let e = ears();
+    check(left && text("surroundYawVal") == "90° to the right", format!("the head turned to the right, C moves to the left: {:.1} dB before, {:.1} now, {:?}, {}", db(c[0], c[1]), db(e[0], e[1]), text("surroundYawVal"), text("surroundStatus")));
+    press("#surroundAhead");
+    let back = until(10.0, &|| {
+        let e = ears();
+        db(e[0], c[0]).abs() < 0.2
+    });
+    check(back && text("surroundYawVal") == "straight ahead", "and straight ahead again, as before".into());
+    press("#surroundClearSolo");
+    press("#surroundMuteAll");
+    let silent = ears();
+    press("#surroundUnmuteAll");
+    check(silent[0] < 1e-4 && (db(ears()[0], all[0])).abs() < 3.0, format!("all muted {:e}, and not", silent[0]));
+    set("#surroundRoomSelect", "AS-006");
+    let other_room = until(12.0, &|| text("surroundStatus").contains("AS-006"));
+    check(other_room && page(view, || id("ashSpaceSelect").get("value").text()) == "AS-006", format!("another room, from here: {}", text("surroundStatus")));
+    // The same panel on Spatial's page.
+    press("#uiTabBtn-spatial");
+    press("[data-drawer=surround][data-tabs=spatial]");
+    wait(app, 0.6);
+    check(seen("surroundPanel") && count("[data-ch]") == 12, "the same panel on the Spatial page".into());
+    shot(view, &format!("{dir}/surround-spatial.png"));
+    theme(view, false);
+    view.run();
+    wait(app, 1.0);
+    shot(view, &format!("{dir}/surround-light.png"));
+    theme(view, true);
+    view.run();
+    wait(app, 0.5);
+    press("#surroundSystemBtn");
+    let off = until(3.0, &|| !other.borrowed.load(Relaxed));
+    set(&at("gain", "FL"), "-3");
+    press("#surroundReset");
+    check(value(&at("gain", "FL")) == "0" && off && !pressed("#surroundSystemBtn") && text("surroundSystemBtn").ends_with("off"), format!("switched off, the output given back, and all as it was: {:?}", text("surroundStatus")));
+    other.plays.store(false, Relaxed);
+    press("#uiTabBtn-analyze");
+    press("[data-drawer=peq]");
+    check(!seen("surroundPanel") && seen("peqWorkbenchSection"), "the EQ again".into());
+    let said = page(view, || id("toastContainer").get("textContent").text());
+    check(!said.contains("Spatial:"), format!("no errors were shown {said}"));
+    ::page::end();
+}
+
+/// The page in another theme, as if macOS had changed it.
+fn theme(view: &PageView, dark: bool) {
+    page(view, || webish::dom::document().get("documentElement").call("setAttribute", &["data-theme".into(), if dark { "dark" } else { "light" }.into()])).ok();
+}
+
+/// The mute button of a slot.
+fn at_static(slot: usize) -> String {
+    format!("[data-strip=mute][data-slot=\"{slot}\"]")
+}
+
 fn effects(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated, check: &dyn Fn(bool, String)) {
     use NSEventType as E;
     let find = |what: &str| webish::dom::document().call("querySelector", &[what.into()]).unwrap_or_default();
@@ -132,6 +315,16 @@ fn effects(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated, c
         click();
         wait(app, 0.3);
         let clicked = menu(name);
+        if name == "displayPopover" {
+            shot(view, &format!("{dir}/menu-dark.png"));
+            theme(view, false);
+            view.run();
+            wait(app, 0.6);
+            shot(view, &format!("{dir}/menu-light.png"));
+            theme(view, true);
+            view.run();
+            wait(app, 0.3);
+        }
         real(view, E::MouseMoved, (900.0, 1000.0));
         wait(app, 0.6);
         let kept = menu(name);
@@ -175,9 +368,9 @@ fn effects(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated, c
         let c = webish::dom::window().get("state").get("computed").get(k);
         c.get(&(webish::object::length(&c) / 2).to_string()).number()
     });
-    let (l, r) = (curve("finalL"), curve("finalR"));
+    let (l, r) = (curve("netDspL"), curve("netDspR"));
     set("[data-act=\"stage\"][data-i=\"12\"]", false.into());
-    let (l0, r0) = (curve("finalL"), curve("finalR"));
+    let (l0, r0) = (curve("netDspL"), curve("netDspR"));
     set("[data-act=\"stage\"][data-i=\"12\"]", true.into());
     check((l - l0 + 6.0).abs() < 0.01 && (r - r0).abs() < 0.01, format!("the graph shows it on the left only: {:.2} and {:.2} dB", l - l0, r - r0));
     // Up with its button, back by dragging it with the mouse.
@@ -880,6 +1073,9 @@ pub fn run(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated) {
     }
     if std::env::var("MYBRIR_PART").as_deref() == Ok("effects") {
         return effects(app, view, dir, other, &check);
+    }
+    if std::env::var("MYBRIR_PART").as_deref() == Ok("surround") {
+        return surround(app, view, dir, other, &part, &check);
     }
     if std::env::var("MYBRIR_PART").as_deref() == Ok("settings") {
         return settings(app, view, dir, other, &check);

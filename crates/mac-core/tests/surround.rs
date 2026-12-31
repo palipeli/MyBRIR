@@ -159,7 +159,7 @@ fn soon(what: &str, f: impl Fn() -> bool) {
 #[test]
 fn the_output_is_borrowed_only_while_it_is_on() {
     let (plays, borrowed, link) = (Arc::<AtomicBool>::default(), Arc::<AtomicBool>::default(), Link::default());
-    let system = simulated::Surround { plays: plays.clone(), link: link.clone(), borrowed: borrowed.clone() };
+    let system = simulated::Surround { plays: plays.clone(), lively: Default::default(), link: link.clone(), borrowed: borrowed.clone() };
     let s = Service::with(move |_| system, plain(), Arc::new(Scope::default()), |_| ());
     // Never heard without the room.
     s.send(Event::Enable(true));

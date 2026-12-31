@@ -47,7 +47,7 @@ fn main() {
     }), Box::new(move |deck, settings, scope, tell| {
         if silent { Service::with(move |_| mac_core::simulated::Tracks(deck), settings, scope, tell) } else { Service::tracks(deck, settings, scope, tell) }
     }), Box::new(move |link, path, settings, scope, tell| match surround.clone() {
-        Some(s) => Service::with(move |_| mac_core::simulated::Surround { plays: s.plays, link, borrowed: s.borrowed }, settings, scope, tell),
+        Some(s) => Service::with(move |_| mac_core::simulated::Surround { plays: s.plays, lively: s.lively, link, borrowed: s.borrowed }, settings, scope, tell),
         None => Service::surround(link, path, settings, scope, tell),
     }));
     let logic = Page::start(&mut doc, vec![ui.clone().into(), others], keep);

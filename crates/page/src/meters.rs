@@ -279,7 +279,8 @@ impl Ring {
             self.ctx.set_line_width(2.2);
             self.ctx.set_line_cap("round");
             self.look = look;
-            self.dirty = false;
+            // Without a size until the page has been laid out with it.
+            self.dirty = self.canvas.width() == 0;
         }
         let ctx = &self.ctx;
         let scale = f64::from(self.canvas.width()) / 24.0;

@@ -65,7 +65,7 @@ pub fn start() {
 
 /// For a window that shows them by itself: what moves with the sound leaves the page's picture.
 pub fn live_layers() {
-    for name in ["spectrumCanvas", "playerMeters", "audioScrubFill", "spatialSeekFill"] {
+    for name in ["spectrumCanvas", "playerMeters", "audioScrubFill", "spatialSeekFill", "surroundMeters", "spatialRingTurning"] {
         webish::canvas::make_live(&js::id(name).0);
     }
     app::live::draw_dot_by_itself();

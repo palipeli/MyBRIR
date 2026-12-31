@@ -27,6 +27,8 @@ ARRANGE = """css => { const s = document.createElement('style'); s.textContent =
   $('canvasWrapper').before(row); row.append($('canvasWrapper'), by); by.append(box); $('undoBtn').before(dsp);
   // Nor is there the upmix.
   for (const e of [$('sumSurroundInfo'), $('upmix71LiveToggleBtn'), ...document.querySelectorAll('[data-curve=surroundDf], [data-drawer=surround], [data-drawer-panel=surround]')]) e.remove();
+  // The surround page's tab is our own; only its place counts.
+  const sur = document.createElement('button'); sur.dataset.drawer = 'surround'; sur.dataset.dockTarget = 'bottom'; sur.innerHTML = '<svg class="rail-icon" viewBox="0 0 24 24"></svg><span class="rail-label">Surround</span>'; document.querySelector('[data-drawer=peq]').after(sur);
   // The settings' button above the logo.
   const set = document.createElement('button'); set.id = 'settingsBtn'; set.className = 'rail-btn'; set.append(document.createElement('span')); document.querySelector('.rail-logo').before(set);
   dispatchEvent(new Event('resize')); }"""
@@ -90,12 +92,13 @@ BAR = {"audioPlayPauseBtn", "iconPlay", "iconPause", "audioRestartBtn", "audioLo
        "audioCurrentTime", "audioScrubFill", "audioScrubber", "audioDuration", "audioMuteBtn", "iconVolOn", "iconVolMute", "audioOutputVolSlider", "audioOutputVolLabel",
        "playerMeters", "audioClipLed", "audioDspToggleBtn", "audioDspToggleDot", "audioDspToggleLabel", "audioLimiterBtn"}
 check(not GONE & set(b["shown"]), "the player switch, the list of tracks and the proxy are gone")
-missing = [k for k in a["shown"] if k not in b["shown"] and k not in GONE]; more = [k for k in b["shown"] if k not in a["shown"] and k not in {"spatialSourceSeg", "spatialFilesBtn", "spatialSystemBtn"} and not k.startswith("settings")]
+missing = [k for k in a["shown"] if k not in b["shown"] and k not in GONE]; more = [k for k in b["shown"] if k not in a["shown"] and k not in {"spatialSourceSeg", "spatialFilesBtn", "spatialSystemBtn"} and not k.startswith(("settings", "effectAdd", "surround"))]
 check(not missing, f"elements missing here: {len(missing)} {missing[:12]}"); check(not more, f"elements only here: {len(more)} {more[:12]}")
 both = [k for k in a["shown"] if k in b["shown"]]
 for i, what in ((0, "text or value"), (1, "classes"), (2, "disabled")):
     norm = (lambda x: sorted(x.split())) if i == 1 else (lambda x: x)
     d = [k for k in both if norm(a["shown"][k][i]) != norm(b["shown"][k][i])]
+    d = [k for k in d if k not in {"effetunePopover", "utilityPipelineList"}]  # the Effects menu is our own
     d = [k for k in d if k not in {"liveLatencyReadout", "audioDspChainSummary", "audioCtxRateBadge", "liveDspChainSummary", "spatialStorageLine"}]  # from the audio engine, which page-run has not; not a browser
     check(not d, f"{what}: {len(both) - len(d)} of {len(both)} the same")
     for k in d[:14]: print(f"       {k}: {str(a['shown'][k][i])[:90]!r} here {str(b['shown'][k][i])[:90]!r}")

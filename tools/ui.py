@@ -103,6 +103,17 @@ def ours(html):
     return html[:at] + part("settings") + html[at:]
 
 
+def surround(html):
+    """The surround page (owner, 2026-12-31): a strip for each speaker, room and head. One panel, for the Graph page and for
+    Spatial; `spatial/strips.rs`."""
+    part = lambda name: open(f"{ROOT}/tools/parts/{name}.html").read()
+    before = lambda html, at, name: html[:html.rindex("\n", 0, at) + 1] + part(name) + html[html.rindex("\n", 0, at) + 1:]
+    group = html.index('data-drawer="peq"')
+    html = before(html, html.index("</div>", group), "surround-tab")
+    html = before(html, html.index('<button type="button" class="lg-btn px-2.5 py-1 text-[11px]" data-drawer="spatial-details"'), "surround-button")
+    return before(html, html.index('<div data-drawer-panel="spatial-details"'), "surround")
+
+
 def effects(html):
     """The Effects menu can add, remove, change and move (owner, 2026-12-31): its buttons are made by `app/pipeline.rs`."""
     html = html.replace('<div id="effetunePopover" class="hidden w-[380px]', '<div id="effetunePopover" class="fx-pop hidden w-[380px]', 1)
@@ -125,7 +136,7 @@ def main():
     css += "\n".join(re.findall(r"<style[^>]*>(.*?)</style>", page, re.S))
     html = re.sub(r"<script\b.*?</script>|<style\b.*?</style>|<link\b[^>]*>|<!--.*?-->|<noscript\b.*?</noscript>", "", page, flags=re.S)
     os.makedirs(f"{OUT}/media", exist_ok=True); os.makedirs(f"{OUT}/fonts", exist_ok=True)
-    open(f"{OUT}/index.html", "w").write(ours(version(effects(upmix(meters(sources(direct(players(icons(html))))))))))
+    open(f"{OUT}/index.html", "w").write(ours(version(surround(effects(upmix(meters(sources(direct(players(icons(html)))))))))))
     open(f"{OUT}/style.css", "w").write(styles(css))
     for name in ("bg-dark.webp", "bg-light.webp"):
         shutil.copy(f"{WEB}/media/{name}", f"{OUT}/media/")

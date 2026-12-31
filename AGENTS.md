@@ -563,6 +563,15 @@ Each step is committed when its checks pass. State:
   The list is made only while the menu is open. Menus opened by the pointer stay when clicked, the next click closes them (owner).
 - An event goes on after its element is gone: `webish::dom` asks whether it is there (`closest`, `all`, `first`), else the app ends.
 - `MYBRIR_PART=effects`.
+- The menus Display, Summing and Effects are nearly solid (96%); move is blue, remove is red, there is no copying (owner).
+- **Surround page** (`page/src/spatial/strips.rs`, markup in `tools/parts/surround*.html`): one panel, second tab of the graph's lower drawer and a
+  drawer of the Spatial page. A strip for each speaker of 7.1.4: meter, M, S, polarity (a gain below zero), level, delay (the pair of ears is
+  moved, `model::delayed`); the room, and the head: listener and turn. The Room drawer's fields stay the ones that count, these only mirror them.
+  Turning the head makes the room's speakers anew in other directions. It switches live surround on and off; files stay on Spatial's page (owner).
+- Its meters are one live canvas, drawn only while seen; its strips are made when it is first seen.
+- The turning ring of Spatial's icon drew the whole page ten times a second while Spatial played: it is a live canvas now, and is seen
+  again (it had no size, because its canvas had not been laid out when it was asked).
+- `MYBRIR_PART=surround`: heard with noise on twelve simulated channels, SL / C / SR alone 11.2 / 0.8 / -11.7 dB between the ears.
 
 ### Next steps, written 2026-12-31 for a new session
 

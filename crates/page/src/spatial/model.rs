@@ -49,8 +49,10 @@ pub fn layout(name: &str) -> (u32, &'static [u8]) {
 /// snaps). ASH equalizes only exact post-grid directions; the layouts'
 /// nominal fractional angles (22.2's 37.5 degrees, say) would otherwise
 /// export as silence.
-pub fn synth_direction(slot: usize) -> (f64, f64) {
+/// `yaw`: degrees to the right that the head is turned.
+pub fn synth_direction(slot: usize, yaw: f64) -> (f64, f64) {
     let (az, el) = DIRECTIONS[slot];
+    let az = az - yaw;
     let az = (-az).rem_euclid(360.0);
     let az = ((az / 5.0).round() * 5.0).rem_euclid(360.0);
     let el = ((el / 5.0).round() * 5.0).clamp(-60.0, 60.0);
@@ -74,6 +76,10 @@ pub struct Channel {
     pub gain_db: f64,
     pub muted: bool,
     pub solo: bool,
+    /// Its polarity turned over.
+    pub invert: bool,
+    /// It comes later than the others.
+    pub delay_ms: f64,
 }
 
 /// The generated room set, kept in IndexedDB under `spatialBrirV2`.
@@ -91,6 +97,22 @@ pub struct RoomSet {
     pub layout: String,
     /// `ash_synth::room_key` when it was generated; empty in older sets.
     pub made_for: String,
+}
+
+/// Each pair of ears later by its own time. All stay as long as the latest needs.
+pub fn delayed(irs: Vec<f32>, delays_ms: &[f64], rate: f64) -> Vec<f32> {
+    let frames: Vec<usize> = delays_ms.iter().map(|ms| (ms * rate / 1000.0).round() as usize).collect();
+    let most = frames.iter().copied().max().unwrap_or(0);
+    if most == 0 || irs.is_empty() {
+        return irs;
+    }
+    let taps = irs.len() / (2 * frames.len());
+    let mut out = vec![0.0; 2 * frames.len() * (taps + most)];
+    for (i, (from, to)) in irs.chunks_exact(taps).zip(out.chunks_exact_mut(taps + most)).enumerate() {
+        let late = frames[i / 2];
+        to[late..late + taps].copy_from_slice(from);
+    }
+    out
 }
 
 /// Whether a set for `src` has every speaker of `dst` (an LFE takes the centre's).
@@ -115,6 +137,8 @@ pub struct Settings {
     pub repeat: String,
     pub shuffle: bool,
     pub show_objects: bool,
+    /// Degrees to the right that the head is turned; the speakers stay where they are in the room.
+    pub head_yaw: f64,
     pub channels: BTreeMap<String, Channel>,
     pub brir_set_meta: Option<RoomSet>,
 }
@@ -134,6 +158,7 @@ impl Default for Settings {
             repeat: "off".into(),
             shuffle: false,
             show_objects: true,
+            head_yaw: 0.0,
             channels: SPEAKERS.iter().map(|id| (id.to_string(), Channel::default())).collect(),
             brir_set_meta: None,
         }
@@ -174,6 +199,11 @@ impl Settings {
         !c.muted && (c.solo || !self.any_solo())
     }
 
+    /// Milliseconds that each speaker comes later, in the layout's decoder order.
+    pub fn delays(&self) -> Vec<f64> {
+        layout(&self.layout).1.iter().map(|&u| self.channel(u as usize).delay_ms.clamp(0.0, 20.0)).collect()
+    }
+
     /// Linear gains in the layout's decoder order, for the worker's fold.
     pub fn gains(&self) -> Vec<f64> {
         layout(&self.layout)
@@ -181,7 +211,8 @@ impl Settings {
             .iter()
             .map(|&u| {
                 let slot = u as usize;
-                if self.audible(slot) { gain(self.channel(slot).gain_db) } else { 0.0 }
+                let c = self.channel(slot);
+                if self.audible(slot) { gain(c.gain_db) * if c.invert { -1.0 } else { 1.0 } } else { 0.0 }
             })
             .collect()
     }
@@ -548,13 +579,13 @@ mod tests {
     #[test]
     fn synth_directions_snap_to_the_5_degree_grid() {
         // 22.2's fractional nominal angles snap like the HRIR grid's do.
-        assert_eq!(synth_direction(22), (55.0, 40.0)); // TpFL: signed -52.5/37.5
-        assert_eq!(synth_direction(31), (0.0, -25.0)); // BtFC: 0/-22.5
-        assert_eq!(synth_direction(25), (0.0, 60.0)); // TpC: overhead clamps to the grid top
-        assert_eq!(synth_direction(12), (55.0, 0.0)); // Lw: -55.88
-        assert_eq!(synth_direction(16), (25.0, 0.0)); // FLc: -26.25
+        assert_eq!(synth_direction(22, 0.0), (55.0, 40.0)); // TpFL: signed -52.5/37.5
+        assert_eq!(synth_direction(31, 0.0), (0.0, -25.0)); // BtFC: 0/-22.5
+        assert_eq!(synth_direction(25, 0.0), (0.0, 60.0)); // TpC: overhead clamps to the grid top
+        assert_eq!(synth_direction(12, 0.0), (55.0, 0.0)); // Lw: -55.88
+        assert_eq!(synth_direction(16, 0.0), (25.0, 0.0)); // FLc: -26.25
         for slot in 0..SLOTS {
-            let (az, el) = synth_direction(slot);
+            let (az, el) = synth_direction(slot, 0.0);
             assert_eq!(az % 5.0, 0.0, "{slot}");
             assert_eq!(el % 5.0, 0.0, "{slot}");
             assert!((-60.0..=60.0).contains(&el), "{slot}");
@@ -628,5 +659,20 @@ mod tests {
         t.merge(r#"{"album":"Drama - EP","durationSec":215.4,"trackNo":1}"#);
         assert_eq!((t.album.as_str(), t.duration_sec, t.title.as_str()), ("Drama - EP", Some(215.4), "Drama"));
         assert_eq!((time(215.4).as_str(), bytes(20.5e6).as_str(), bitrate(768e3).as_str()), ("3:35", "19.6 MB", "768 kbps"));
+    }
+
+    #[test]
+    fn a_turned_head_and_later_speakers() {
+        let at = |name: &str, yaw: f64| synth_direction(SPEAKERS.iter().position(|s| *s == name).unwrap(), yaw);
+        // Turned to the right by 90 degrees, the front is where the left was.
+        assert_eq!(at("C", 90.0), at("SL", 0.0));
+        assert_eq!(at("SR", 90.0), at("C", 0.0));
+        assert_eq!(at("C", -45.0), at("FR", 0.0));
+        let irs = vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0];
+        assert_eq!(delayed(irs.clone(), &[0.0, 0.0], 48000.0), irs);
+        assert_eq!(delayed(irs, &[0.0, 1.0], 2000.0), [1.0, 2.0, 0.0, 0.0, 3.0, 4.0, 0.0, 0.0, 0.0, 0.0, 5.0, 6.0, 0.0, 0.0, 7.0, 8.0]);
+        let mut s = Settings::default();
+        s.edit_channel(1, |c| (c.invert, c.gain_db, c.delay_ms) = (true, -20.0, 5.0));
+        assert!((s.gains()[1] + 0.1).abs() < 1e-12 && s.gains()[0] == 1.0 && s.delays()[1] == 5.0);
     }
 }

@@ -287,6 +287,32 @@ fn keep_sound(s: Saved) {
     show_sound();
 }
 
+/// Shows in one field what another has: a select with its choices, a number, a slider.
+pub fn mirror(ours: &str, theirs: &str) {
+    let (ours, theirs) = (id(ours), id(theirs));
+    let (list, wanted) = (ours.get("options"), theirs.get("options"));
+    // Another list of listeners can be as long as the last.
+    let same = || list.len() == wanted.len() && list.iter().zip(wanted.iter()).all(|(a, b)| a.str("value") == b.str("value") && a.str("textContent") == b.str("textContent").trim());
+    if wanted.some() && !same() {
+        ours.set("textContent", "");
+        for o in wanted.iter() {
+            if let Ok(copy) = win().get("Option").construct(args![o.str("textContent").trim(), o.str("value")]) {
+                ours.call("appendChild", args![copy]);
+            }
+        }
+    }
+    if doc().get("activeElement") != ours || wanted.some() {
+        ours.set("value", theirs.get("value"));
+    }
+}
+
+/// What was chosen here is chosen there, as if by hand.
+pub fn mirrored(ours: &str, theirs: &str) {
+    let el = id(theirs);
+    el.set("value", value_of(ours));
+    persist::announce(&el);
+}
+
 /// The same choice as in another place of the page.
 const MIRRORS: [(&str, &str); 3] = [("settingsIrLatency", "liveIrLatencySelect"), ("settingsBlock", "liveLatencyHintSelect"), ("settingsWindow", "brirTimeWindow")];
 
@@ -302,16 +328,7 @@ fn show_sound() {
     }
     id("settingsLimiter").set("checked", engine().bool("limiterEnabled"));
     for (ours, theirs) in MIRRORS {
-        let (ours, theirs) = (id(ours), id(theirs));
-        if ours.get("options").len() != theirs.get("options").len() {
-            ours.set("textContent", "");
-            for o in theirs.get("options").iter() {
-                if let Ok(copy) = win().get("Option").construct(args![o.str("textContent").trim(), o.str("value")]) {
-                    ours.call("appendChild", args![copy]);
-                }
-            }
-        }
-        ours.set("value", theirs.get("value"));
+        mirror(ours, theirs);
     }
     text_of("settingsEngine", &format!("Now: {} · {}", id("liveLatencyReadout").str("textContent").trim(), id("audioCtxRateBadge").str("textContent").trim()));
 }
@@ -466,9 +483,7 @@ pub fn init() {
             return show_sound();
         }
         if let Some((ours, theirs)) = MIRRORS.into_iter().find(|m| m.0 == name) {
-            let el = id(theirs);
-            el.set("value", value_of(ours));
-            persist::announce(&el);
+            mirrored(ours, theirs);
             return show_sound();
         }
         read_sound();

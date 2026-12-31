@@ -229,10 +229,7 @@ fn stage_row(i: usize, stage: &J) -> String {
         more = format!(r#"<label class="fx-param"><span>For</span><select data-act="side" data-i="{i}" class="lg-input fx-pick">{sides}</select><i></i></label>"#) + &more;
     }
     let side = match stage.str("channel").as_str() { "L" if sided => r#"<b class="fx-side text-cyan-200">L</b>"#, "R" if sided => r#"<b class="fx-side text-orange-200">R</b>"#, _ => "" };
-    if open && known.is_some() {
-        more += &format!(r#"<button type="button" class="lg-btn fx-copy" data-act="copy" data-i="{i}">Copy it below</button>"#);
-    }
-    let more_to_show = known.is_some();
+    let more_to_show = sided || known.is_some_and(|e| e.params.len() > 1);
     let arrow = if more_to_show { format!(r#"<button type="button" class="fx-open" data-act="open" data-i="{i}" title="All settings">{}</button>"#, if open { "▾" } else { "▸" }) } else { r#"<span class="fx-open"></span>"#.into() };
     let body = if more.is_empty() { String::new() } else { format!(r#"<div class="fx-body">{more}</div>"#) };
     format!(
@@ -383,15 +380,6 @@ fn move_to(i: usize, to: usize) {
     if let Some(order) = moved(&names(), i, to) {
         let all = stages();
         arrange(order.into_iter().map(|k| all[k].clone()).collect());
-    }
-}
-
-fn copy(i: usize) {
-    let mut all = stages();
-    if let Some((_, stage)) = all.get(i) {
-        let twin = from_value(&stage.value());
-        all.insert(i + 1, (None, twin));
-        arrange(all);
     }
 }
 
@@ -598,7 +586,6 @@ fn act(e: &J, clicked: bool) {
         ("open", true) => toggle_open("treeExpandedPeqs", i),
         ("up", true) => if let Some(to) = step(&names(), i, false) { move_to(i, to) },
         ("down", true) => if let Some(to) = step(&names(), i, true) { move_to(i, to) },
-        ("copy", true) => copy(i),
         ("remove", true) => remove(i),
         ("stage", false) => toggle(i, el.bool("checked")),
         ("side", false) => {

@@ -148,6 +148,8 @@ impl Shown {
                     l.setFillColor(None);
                     l.setStrokeColor(Some(&colour(*brush)));
                     l.setLineWidth(c.style.width * t.determinant().abs().sqrt());
+                    // SAFETY: constants of the framework.
+                    l.setLineCap(unsafe { if c.style.start_cap == kurbo::Cap::Round { kCALineCapRound } else { kCALineCapButt } });
                 }
                 (Piece::Graded(l, mask), RenderCommand::Fill(c)) => {
                     let Paint::Gradient(g) = &c.brush else { continue };

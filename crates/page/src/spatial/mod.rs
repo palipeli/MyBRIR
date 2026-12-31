@@ -5,6 +5,7 @@
 mod model;
 mod output;
 mod scene;
+mod strips;
 pub(crate) mod system;
 
 pub use output::{apply, end, system as told};
@@ -262,6 +263,7 @@ impl Spatial {
 
     fn status(&self, message: &str) {
         self.set_text("spatialStatusLine", message);
+        strips::status(message);
     }
 
     fn toast(&self, message: &str, kind: &str) {
@@ -358,13 +360,15 @@ impl Spatial {
 
     fn apply(self: &Rc<Self>, next: Settings) {
         let before = self.settings.replace(next);
-        let (same_layout, same_decoder, same_gains, same_room, vol_changed, vol_db) = {
+        let (same_layout, same_decoder, same_gains, same_room, same_delays, same_head, vol_changed, vol_db) = {
             let now = self.settings.borrow();
             (
                 now.layout == before.layout,
                 now.decoder() == before.decoder(),
                 now.gains() == before.gains() && !system::on(),
                 now.brir_set_meta == before.brir_set_meta,
+                now.delays() == before.delays(),
+                now.head_yaw == before.head_yaw,
                 (now.volume_db - before.volume_db).abs() > 1e-9,
                 now.volume_db,
             )
@@ -374,6 +378,7 @@ impl Spatial {
         }
         self.set_volume();
         self.render_settings();
+        strips::show(self);
         self.render_transport();
         if !same_layout {
             self.follow();
@@ -394,8 +399,11 @@ impl Spatial {
                 run.link.set_gains(gains(&self.settings.borrow()));
             }
         }
-        if !same_room && self.settings.borrow().brir_set_meta.is_some() {
+        if (!same_room || !same_delays) && self.settings.borrow().brir_set_meta.is_some() {
             self.swap_set();
+        }
+        if !same_head {
+            self.follow();
         }
     }
 
@@ -467,6 +475,10 @@ impl Spatial {
         }
         drop(s);
         self.render_room();
+    }
+
+    fn status_text(&self) -> String {
+        self.el("spatialStatusLine").and_then(|e| e.text_content()).unwrap_or_default().trim().to_string()
     }
 
     fn render_room(&self) {
@@ -552,7 +564,11 @@ impl Spatial {
         let _one = self.making.lock().await;
         // Another choice meanwhile needs another set.
         for _ in 0..8 {
-            let (wanted, layout) = (ash_synth::room_key().await, self.layout()?);
+            let (mut wanted, layout) = (ash_synth::room_key().await, self.layout()?);
+            let yaw = self.settings.borrow().head_yaw;
+            if yaw != 0.0 {
+                wanted += &format!("|head {yaw}");
+            }
             if let Some(meta) = self.usable(&wanted, layout).filter(|_| !anew) {
                 return Ok(meta);
             }
@@ -573,6 +589,7 @@ impl Spatial {
             self.set_class("spatialGenProgressWrap", "hidden", made.is_err());
             self.set_disabled("spatialGenerateBtn", false);
             self.render_room();
+            strips::show(&self);
             let made = made?;
             let loaded = ash_data::loaded_ms();
             self.progress(1.0, &format!("Speakers ready · {} · {}", made.space_id, made.layout));
@@ -610,6 +627,7 @@ impl Spatial {
                 Some(pairs) => {
                     self.set_used.replace(meta.key);
                     let irs = self.resampled(&pairs, number(&saved, "fs"), layout.channels.len()).await?.to_vec();
+                    let irs = model::delayed(irs, &self.sounding().delays(), RATE);
                     return Ok(Arc::new(SpeakerSet { rate: RATE as u32, irs }));
                 }
                 None => anew = true,
@@ -686,6 +704,10 @@ impl Spatial {
         if !label.is_empty() {
             self.set_text("spatialGenProgressLabel", label);
         }
+        if strips::seen() && self.generating.get() {
+            let label = self.el("spatialGenProgressLabel").and_then(|e| e.text_content()).unwrap_or_default();
+            self.set_text("surroundMeta", &format!("{label} {percent}"));
+        }
     }
 
     async fn generate(self: Rc<Self>) {
@@ -706,7 +728,7 @@ impl Spatial {
     /// player is in use, else before it plays. What plays goes on with the last set until then.
     fn follow(self: &Rc<Self>) {
         self.render_room();
-        if undo::restoring() || !self.loaded() && !self.visible.get() && !system::on() {
+        if undo::restoring() || !self.loaded() && !self.visible.get() && !strips::seen() && !system::on() {
             return;
         }
         self.timer(FOLLOW, FOLLOW_MS, |a| {
@@ -722,9 +744,10 @@ impl Spatial {
     async fn synthesize(self: &Rc<Self>, wanted: &str, layout: &'static Layout) -> Result<RoomSet, JsValue> {
         let space_id = self.room();
         let ids = layout.full_range();
+        let yaw = self.settings.borrow().head_yaw;
         let directions: Array = ids
             .iter()
-            .map(|s| model::synth_direction(*s))
+            .map(|s| model::synth_direction(*s, yaw))
             .map(|(az, el)| object(&[("azimDeg", az.into()), ("elevDeg", el.into())]))
             .collect();
         let a = self.clone();
@@ -842,7 +865,7 @@ impl Spatial {
         }
         let a = self.clone();
         spawn_local(async move {
-            let what = "Live surround makes BlackHole 16ch the sound output of this Mac, with a 7.1.4 speaker layout, so that apps send their channels there. You hear them in your room on the output you use now. Both are put back when you switch to Files or quit.";
+            let what = "Live surround makes BlackHole 16ch the sound output of this Mac, with a 7.1.4 speaker layout, so that apps send their channels there. You hear them in your room on the output you use now. Both are put back when you switch it off or quit.";
             if !a.confirm(what).await {
                 return;
             }
@@ -1181,6 +1204,7 @@ impl Spatial {
     fn tick(&self) {
         if system::on() {
             let levels = system::link().peaks();
+            strips::levels(&levels);
             if self.visible.get() {
                 if let Some(scene) = self.scene.borrow_mut().as_mut() {
                     scene.sound(self.now() / 1000.0, &levels, Vec::new());
@@ -1224,6 +1248,9 @@ impl Spatial {
     /// Take over a moment, and draw it if it is the `latest`.
     fn show(&self, frame: &Frame, latest: bool) {
         self.moved(frame.seconds);
+        if latest {
+            strips::levels(&frame.speakers);
+        }
         if !self.visible.get() {
             return;
         }
@@ -1256,6 +1283,7 @@ impl Spatial {
     }
 
     fn clear_scene(&self) {
+        strips::silence();
         self.count_objects(None);
         if let Some(scene) = self.scene.borrow_mut().as_mut() {
             scene.clear();
@@ -1750,7 +1778,15 @@ impl Spatial {
                 scene.release();
             }
         }
-        if on && self.restore.get() == Restore::Waiting {
+        if on {
+            self.begin();
+        }
+        strips::look(self);
+    }
+
+    /// The library, when the player or the speakers are first seen.
+    fn begin(self: &Rc<Self>) {
+        if self.restore.get() == Restore::Waiting {
             self.restore.set(Restore::Running);
             spawn_local(self.clone().load());
             self.fill_rooms();
@@ -2131,7 +2167,7 @@ impl Spatial {
     }
 }
 
-/// The workspace tab changed.
+/// The workspace tab or its drawers changed.
 pub fn tab_changed() {
     if let Some(player) = PLAYER.with_borrow(|p| p.clone()) {
         player.update_visible();
@@ -2198,6 +2234,7 @@ pub fn room_changed(new_data: bool) {
             player.keep_set(None);
         }
         player.follow();
+        strips::show(&player);
     }
 }
 
@@ -2246,6 +2283,7 @@ pub fn init(window: &Window) {
         timers: Default::default(),
     });
     player.wire();
+    strips::wire(&player);
     player.sync();
     // For the page's scripts: undo, the room list, and whoever needs the
     // output for itself.

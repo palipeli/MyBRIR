@@ -203,6 +203,7 @@ fn sync_drawers(layout: &Shared) {
         }
     }
     place_drawer_tabs(&doc, tab, narrow);
+    crate::spatial::tab_changed();
 }
 
 fn set_drawer(layout: &Shared, tab: &str, dock: &str, id: Option<String>) {
@@ -236,7 +237,7 @@ fn close_dock(layout: &Shared, dock: &str) {
     let Some(current) = current else { return };
     if let Some(button) = drawer_buttons(&doc)
         .into_iter()
-        .find(|b| attr(b, "data-drawer") == current)
+        .find(|b| attr(b, "data-drawer") == current && attr(b, "data-tabs") == tab)
     {
         focus(&button);
     }

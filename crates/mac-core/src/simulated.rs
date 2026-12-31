@@ -137,10 +137,11 @@ impl System for Tracks {
 }
 
 /// Live surround without BlackHole: another app plays a tone on every channel of 7.1.4, 400 Hz and 100
-/// more for each, as Core Audio orders them.
+/// more for each, as Core Audio orders them; `lively`: noise.
 #[cfg(target_os = "macos")]
 pub struct Surround {
     pub plays: Arc<AtomicBool>,
+    pub lively: Arc<AtomicBool>,
     pub link: crate::surround::Link,
     /// Whether the output is borrowed now.
     pub borrowed: Arc<AtomicBool>,
@@ -173,8 +174,16 @@ impl System for Surround {
         let mixer = make(output.rate, block)?;
         let (mut live, side) = crate::surround::live(&self.link, mixer, output.rate, block, std::array::from_fn(|i| i))?;
         let (mut input, mut n) = (vec![0.0; 16 * block], 0usize);
+        let (lively, mut seed) = (self.lively.clone(), 1u32);
         let running = Running::new(block, move |left, right| {
             for (i, frame) in input.chunks_exact_mut(16).enumerate() {
+                if lively.load(Relaxed) {
+                    frame[..12].iter_mut().for_each(|x| {
+                        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                        *x = 0.05 * (seed as i32 as f32 / 2147483648.0);
+                    });
+                    continue;
+                }
                 let t = ((n + i) % 48000) as f32 / 48000.0;
                 frame[..12].iter_mut().enumerate().for_each(|(c, x)| *x = 0.05 * (TAU * (400.0 + 100.0 * c as f32) * t).sin());
             }

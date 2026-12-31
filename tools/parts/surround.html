@@ -1,0 +1,41 @@
+        <div id="surroundPanel" data-drawer-panel="surround" hidden>
+          <div class="sur-top">
+            <button id="surroundSystemBtn" type="button" class="lg-btn px-3 py-1.5 text-xs font-semibold" aria-pressed="false" title="What other apps play, up to 7.1.4, in your room, through BlackHole 16ch">Live surround: off</button>
+            <span id="surroundLayout" class="font-mono text-[11px] text-slate-300"></span>
+            <span id="surroundStatus" class="font-mono text-[11px] text-slate-400" aria-live="polite"></span>
+            <div class="sur-acts">
+              <button id="surroundClearSolo" type="button" class="lg-btn lg-btn-rose hidden px-2.5 py-1 text-[11px]">Clear solo</button>
+              <button id="surroundMuteAll" type="button" class="lg-btn px-2.5 py-1 text-[11px]">Mute all</button>
+              <button id="surroundUnmuteAll" type="button" class="lg-btn px-2.5 py-1 text-[11px]">Unmute all</button>
+              <button id="surroundReset" type="button" class="lg-btn px-2.5 py-1 text-[11px]" title="Levels, delays, mutes, solos, polarity and the head as they were">Reset</button>
+            </div>
+          </div>
+          <div class="sur-cols">
+            <div class="sur-units"><i>dB</i><i>ms</i></div>
+            <div class="sur-board"><canvas id="surroundMeters"></canvas><div id="surroundStrips" role="group" aria-label="Speakers"></div></div>
+            <div class="lg-subcard sur-card">
+              <div class="sur-title"><span class="w-1.5 h-1.5 rounded-full bg-violet-400 shrink-0"></span>
+                <h3 class="font-mono text-[10px] uppercase tracking-wider text-purple-300/80">Room</h3></div>
+              <div class="set-row"><span>Room</span><select id="surroundRoomSelect" aria-label="Room" class="lg-input px-2 py-1 text-xs"></select></div>
+              <div title="Of the direct sound against the room&#39;s">
+                <div class="set-row"><span>Direct sound</span><span id="surroundDirectVal" class="font-mono text-[11px]"></span></div>
+                <input id="surroundDirect" aria-label="Direct sound" type="range" min="-10" max="10" step="0.1" value="3" class="lg-range w-full" />
+              </div>
+              <div class="set-row"><span>Reflections after</span><label class="set-field"><input id="surroundReflections" type="number" min="0" max="10" step="0.1" value="0.5" aria-label="First reflections after, in milliseconds" class="lg-input fx-num" /><i>ms</i></label></div>
+              <div class="set-row"><span id="surroundRoomInfo" class="font-mono text-[11px] text-slate-400"></span><button id="surroundGenerate" type="button" class="lg-btn lg-btn-sky px-2.5 py-1 text-[11px] font-semibold" title="Make the speakers in this room for your listener">Generate</button></div>
+              <p id="surroundMeta" class="text-[11px] text-slate-400"></p>
+            </div>
+            <div class="lg-subcard sur-card">
+              <div class="sur-title"><span class="w-1.5 h-1.5 rounded-full bg-sky-400 shrink-0"></span>
+                <h3 class="font-mono text-[10px] uppercase tracking-wider text-sky-300/80">Head</h3></div>
+              <div class="set-row"><span>Kind</span><select id="surroundListenerType" aria-label="Kind" class="lg-input px-2 py-1 text-xs"></select></div>
+              <div class="set-row" id="surroundDatasetRow"><span>Dataset</span><select id="surroundDataset" aria-label="Dataset" class="lg-input px-2 py-1 text-xs"></select></div>
+              <div class="set-row" id="surroundListenerRow"><span>Listener</span><select id="surroundListener" aria-label="Listener" class="lg-input px-2 py-1 text-xs"></select></div>
+              <div title="The head turns, the speakers stay where they are in the room">
+                <div class="set-row"><span>Turned</span><span id="surroundYawVal" class="font-mono text-[11px]"></span></div>
+                <input id="surroundYaw" aria-label="Turned" type="range" min="-180" max="180" step="1" value="0" class="lg-range w-full" />
+              </div>
+              <div class="set-row"><span></span><button id="surroundAhead" type="button" class="lg-btn px-2.5 py-1 text-[11px]">Straight ahead</button></div>
+            </div>
+          </div>
+        </div>
