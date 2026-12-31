@@ -21,7 +21,92 @@ reference for look, features and sound. **Never change it from here** (owner dec
 - Bit-identity with the web app is not required, its gates are: at most -100 dB (`briq`), -80 dB
   (`ash-core`, generated rooms).
 
-## Current work: removing system surround, UI fixes, two bugs (owner, 2026-12-31)
+## Current work: 0.3 (owner, 2027-01-01)
+
+Checklist for any agent. Tick a box only when its checks pass and it is committed; write findings and measured figures under it, also when a step
+brought nothing (then revert it). **This section wins over all older text below**, where the old plans stay as history and as a source of figures.
+
+**Owner's answers, 2027-01-01**
+
+- "More native" keeps the Rust layout engine (`blitz-dom`): browser-like behaviour goes, native menus, controls, scrolling and focus come, transitions run in
+  Core Animation or Metal. No AppKit rewrite.
+- **Simulated sound only.** No real sound, no permission question, no device change. The owner checks the finished build with real sound.
+- The flat effects template is the default of a first start; "Michelle's RED tuning" stays in the preset library. Saved setups are not touched.
+- "Heads" downloads ASH's ready-made set (71 MB); SOFA listeners by dataset (SADIE, ARI, ...), with licence and credits shown.
+- No feature and no appearance is given up for speed. If a target cannot be met without that, the figure is reported as missed.
+
+The look may now leave the web app's: `tests/mac-page-logic.py` still guards curves, presets and values, no longer places and sizes.
+
+**Targets** (Activity Monitor's figures: `phys_footprint` and CPU, all of our processes together; M1, 1440 x 900 at 2x)
+
+| | Target | 0.2.1a |
+|---|---|---|
+| Memory, live, everything opened once | below 30 MB | 82 simulated, 98-116 real (owner's run after 1 h: 116 + 2.7 guard) |
+| Memory while a BRIR is generated, at most | 40 MB | 72 before, peak not measured |
+| Memory, Spatial track with visualizer | below 40 MB | 139-150 |
+| CPU hidden / in the background | below 0.4% | 0.9% |
+| CPU open, graph with playback spectrum at 60 fps | below 1% | 2.4% at 10 fps |
+
+### How to work here at the same time as others
+
+- One git worktree for each agent, `.claude/worktrees/NAME`; first `cp -c -R` of `target/quick` from the main folder (a clone, takes no space). Commit there; the
+  orchestrator merges into `main` and pushes. Edit only your own part of this section.
+- 8 GB of memory: every `cargo` build and every measurement goes through one lock, so that no measurement runs beside a build:
+  `lockf -k /private/tmp/mybrir.lock COMMAND`. Hold it for one command, never for a wait. Tests already built need no lock and may run side by side.
+- `--profile quick` for trying out and for `cargo test`; `release` only for the final figures of a step. Scripts that measure should end within about a minute.
+- Never touch `/Applications/MyBRIR.app`, its process or `~/Library/Application Support/MyBRIR`.
+
+### 1. Resources
+
+- [ ] **1.1 Measure** (`check.rs`): `MYBRIR_PART=memory` with stages (live; all opened once; Spatial track; generation peak; covered), saved data from a folder of the test's own
+- [ ] **1.2 Give back what nobody sees**: covered window, `Lives::on_top`, Spatial after stop, covers (old plan, step 2)
+- [ ] **1.3 The window's picture** smaller without loss: transparent and one-colour cells, tiles without colour in one byte (old plan, 7.1 and 7.3)
+- [ ] **1.4 Drawing**: letters, fonts, recorded frame, Metal pipelines (old plan, step 4)
+- [ ] **1.5 Layout and styles**: hidden parts give back boxes, lazy panels, `Node` size, fonts, unused rules (old plan, step 3)
+- [ ] **1.6 Page data**: one copy of a room, history as text, element objects (old plan, step 5)
+- [ ] **1.7 Sound and guard**: convolver buffers, idle services, a small guard program (old plan, step 6)
+- [ ] **1.8 CPU in the background** below 0.4%
+- [ ] **1.9 Graph at 60 fps** below 1%: spectrum and meters with Metal
+- [ ] **1.10 Spatial** with visualizer below 40 MB
+
+### 2. BRIR generation
+
+- [ ] **2.1 Profile** each stage; research (literature, Accelerate, Metal, threads) written here before code
+- [ ] **2.2 Faster**: more on Metal and NEON where it measures faster; `golden/` stays within -80 dB
+- [ ] **2.3 Peak memory** at most 40 MB while generating
+
+### 3. Datasets
+
+- [ ] **3.1 Consent**: asks once whether to download ASH's datasets and to use them, with source, size, licences and credits; "not now" keeps downloads on demand
+- [ ] **3.2 Rooms only, heads only, or all**; progress, cancel, resume, errors shown; SOFA listeners by dataset
+- [ ] **3.3 Settings, "Data"**: what is there and its size, update, remove, check for a newer version
+- [ ] **3.4 Generation uses local data first**, downloads what is missing
+
+### 4. Backup
+
+- [ ] **4.1 Snapshots** in the app: name, date, restore, rename, delete; the state before a restore is kept
+- [ ] **4.2 Backup to a file and restore from it**: settings, presets, room choices, loaded BRIR and files; checked before anything is replaced
+
+### 5. Effects
+
+- [ ] **5.1 Template**: Volume; IR Reverb; section "Main corrections" (two 15-band PEQs); section "Channel corrections" (right PEQ, left PEQ, balance), all flat
+- [ ] **5.2 Default of a first start**, saved setups untouched; "Reset" in the Effects menu, can be undone
+
+### 6. Interface
+
+- [ ] **6.1 One scale** for font sizes, spacing, control heights and radii; inconsistencies fixed on every page
+- [ ] **6.2 Colourways** that also reach buttons, tabs, sliders, checks and the graph; both themes, readable contrast
+- [ ] **6.3 Settings panel**: symmetric cards, same rows and buttons everywhere
+- [ ] **6.4 Native behaviour**: what is browser-like goes (list first, here)
+- [ ] **6.5 Animations** in Core Animation or Metal: drawers, tabs, menus, layout changes on resize; "Reduce motion" respected; nothing runs at rest
+- [ ] **6.6 Resizing** smooth at the display's rate
+- [ ] **6.7 Menu bar item**: small spectrum, volume and other sliders, presets, effects; nothing is computed while its menu is closed
+
+### 7. End
+
+- [ ] **7.1 All checks below**, `sweep`, `chance`; figures against the targets, README
+
+## Done before (0.2.1a): removing system surround, UI fixes, two bugs (owner, 2026-12-31)
 
 Checklist for any agent: tick a box only when its checks pass and it is committed; add findings under it. This section wins over
 older text below: what that says about BlackHole, live surround (`borrow.rs`, `surround.rs`) and the Surround page's room and head is history.
