@@ -3,26 +3,58 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use futures_channel::mpsc::UnboundedReceiver;
 use futures_util::StreamExt;
 
 use crate::{files, object::method, promise, value::{error, Kind}, JsValue};
 
+/// What is asked for.
+#[derive(Clone, Default)]
+pub struct Request {
+    pub url: String,
+    /// The first byte wanted, if the rest is here already.
+    pub from: u64,
+    /// The `tag` that came with that rest: the server begins anew if its file is another one now.
+    pub tag: Option<String>,
+    /// The kind of answer wanted, where a server has several.
+    pub accept: Option<String>,
+    /// As it is stored, not compressed for the way: only then sizes and parts can be trusted.
+    pub exact: bool,
+}
+
+impl Request {
+    pub fn plain(url: &str) -> Request {
+        Request { url: url.into(), ..Request::default() }
+    }
+}
+
 /// What comes in for one request, in this order. An end without `Head` is a failure too.
 pub enum Part {
-    Head { status: u16, length: Option<u64> },
+    /// `length`: of what follows. `tag`: names this state of the file. `wait`: seconds the server asks to wait.
+    Head { status: u16, length: Option<u64>, tag: Option<String>, wait: Option<u64> },
     Bytes(Vec<u8>),
     Failed(String),
 }
 
 pub type Parts = UnboundedReceiver<Part>;
-type Network = Rc<dyn Fn(&str) -> Parts>;
+/// Can be used on any thread.
+pub type Loader = Arc<dyn Fn(&Request) -> Parts + Send + Sync>;
 
-thread_local!(static NETWORK: RefCell<Option<Network>> = const { RefCell::new(None) });
+thread_local!(static LOADER: RefCell<Option<Loader>> = const { RefCell::new(None) });
 
-pub fn set_network(f: impl Fn(&str) -> Parts + 'static) {
-    NETWORK.set(Some(Rc::new(f)));
+/// A network that knows whole files only: it answers with 200 and all of it, whatever was asked for.
+pub fn set_network(f: impl Fn(&str) -> Parts + Send + Sync + 'static) {
+    set_loader(move |r| f(&r.url));
+}
+
+pub fn set_loader(f: impl Fn(&Request) -> Parts + Send + Sync + 'static) {
+    LOADER.set(Some(Arc::new(f)));
+}
+
+pub fn loader() -> Option<Loader> {
+    LOADER.with_borrow(Clone::clone)
 }
 
 fn plain() -> JsValue {
@@ -52,12 +84,12 @@ async fn rest(parts: &RefCell<Option<Parts>>) -> Result<JsValue, JsValue> {
 
 /// The promise of `fetch(url)`, or nothing without a network.
 pub fn fetch(url: &str) -> Option<JsValue> {
-    let network = NETWORK.with_borrow(Clone::clone)?;
+    let network = loader()?;
     let url = url.to_string();
     Some(promise::future_to_promise(async move {
-        let mut parts = network(&url);
+        let mut parts = network(&Request::plain(&url));
         let (status, length) = match parts.next().await {
-            Some(Part::Head { status, length }) => (status, length),
+            Some(Part::Head { status, length, .. }) => (status, length),
             Some(Part::Failed(e)) => return Err(error(&e)),
             _ => return Err(error("No answer")),
         };

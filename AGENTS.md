@@ -77,10 +77,24 @@ The look may now leave the web app's: `tests/mac-page-logic.py` still guards cur
 
 ### 3. Datasets
 
-- [ ] **3.1 Consent**: asks once whether to download ASH's datasets and to use them, with source, size, licences and credits; "not now" keeps downloads on demand
-- [ ] **3.2 Rooms only, heads only, or all**; progress, cancel, resume, errors shown; SOFA listeners by dataset
-- [ ] **3.3 Settings, "Data"**: what is there and its size, update, remove, check for a newer version
-- [ ] **3.4 Generation uses local data first**, downloads what is missing
+- [x] **3.1 Consent**: asks once whether to download ASH's datasets and to use them, with source, size, licences and credits; "not now" keeps downloads on demand
+- [x] **3.2 Rooms only, heads only, or all**; progress, cancel, resume, errors shown; SOFA listeners by dataset
+- [x] **3.3 Settings, "Data"**: what is there and its size, update, remove, check for a newer version
+- [x] **3.4 Generation uses local data first**, downloads what is missing
+  - Code: `page/src/app/datasets/` (`mod.rs` page, question, updates; `bulk.rs` threads that write to the disk; `lists.rs` lists of files), markup
+    `tools/parts/settings-data.html` and `data-ask.html`. `tools/datasets.py` writes the built-in list and the credits: run it with a new `COMMIT`.
+  - On the disk, `datasets/` in the app's folder: `ash/SUM` (named by git's sum, checked after each download, so versions share files), `sofa/HOST/PATH`,
+    `versions/COMMIT`. Never pruned. A backup should leave this folder out; consent and version are `mybrirData` in localStorage.
+  - Sizes of the pinned commit: 199 rooms 606.0 MB, 18 ready-made heads 66.4 MB, 23 shared tables 12.2 MB (they come with either).
+  - `net::Request` has a first byte, a tag and "exact"; the app has one `NSURLSession` for all requests. Both servers answer with 206 and an ETag (tried
+    with one small request each). ASH-Toolset's newest commit, `c0f7d4d`, has the same files as the pinned one (2027-01-01).
+  - **A ready-made head that is stored is now used before a SOFA file that would have to be downloaded** (upstream's order is SOFA first); a stored or cached
+    SOFA file still wins. The Room panel says which. How far both are apart has not been measured. `golden/` is not touched by it.
+  - ASH's table names sources and citations of the rooms, but no licence; the credits say so.
+  - The question comes only with a folder to store in: checks without one never see it. A check that calls `keep_in` does, at the first opening of the Room drawer.
+  - `MYBRIR_PART=data` (needs `target/ash-data`, `ASH_TOOLSET`), simulated servers: all pass. 178 rooms in 3.5 s from the local copy, sums checked; at some
+    20 MB/s 13% CPU and at most 11 MB more memory (`quick`, Settings open and drawn). A room without a network: made, no request.
+  - Not tried: a whole real download (none was wanted on this Mac), a real SOFA dataset.
 
 ### 4. Backup
 

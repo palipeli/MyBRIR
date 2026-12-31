@@ -6,7 +6,7 @@ use std::cell::RefCell;
 use mac_core::sound::{Limit, Output};
 use serde::{Deserialize, Serialize};
 
-use super::{engine, files, persist};
+use super::{datasets, engine, files, persist};
 use crate::{args, graph_render::{self, Colours}, js::*};
 
 const LOOK: &str = "mybrirLook";
@@ -14,6 +14,8 @@ const OUTPUT: &str = "mybrirOutput";
 const ACCENT: &str = "#ff45fc";
 /// The page's own colour, light and dark.
 const PLAIN: [&str; 2] = ["#f6f5f4", "#121212"];
+/// Its parts: the name of the tab, and the element.
+const PAGES: [(&str, &str); 4] = [("look", "settingsLook"), ("sound", "settingsSound"), ("data", "settingsData"), ("about", "settingsAbout")];
 const THEMES: [(&str, &str); 2] = [("light", "Light"), ("dark", "Dark")];
 
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
@@ -334,9 +336,10 @@ fn show_sound() {
 }
 
 fn page(which: &str) {
-    for (name, el) in [("look", "settingsLook"), ("sound", "settingsSound"), ("about", "settingsAbout")] {
+    for (name, el) in PAGES {
         id(el).set("hidden", name != which);
     }
+    datasets::shown(which == "data");
     pressed("page", which);
 }
 
@@ -351,6 +354,7 @@ fn open(on: bool) {
     if on {
         shown();
     } else {
+        datasets::shown(false);
         // A number that is still being written counts.
         doc().get("activeElement").call("blur", &[]);
     }
@@ -362,7 +366,7 @@ fn shown() {
     after(60, || {
         show_look();
         show_sound();
-        let open = [("look", "settingsLook"), ("sound", "settingsSound"), ("about", "settingsAbout")].into_iter().find(|(_, el)| !id(el).bool("hidden"));
+        let open = PAGES.into_iter().find(|(_, el)| !id(el).bool("hidden"));
         page(open.map_or("look", |o| o.0));
     });
 }

@@ -13,6 +13,7 @@ mod calc;
 pub(crate) mod controls;
 mod cores;
 mod corrections;
+mod datasets;
 pub(crate) mod engine;
 mod export;
 mod files;

@@ -252,7 +252,7 @@ impl Page {
         // Checks keep nothing and load nothing from the web.
         if let Some(folder) = keep {
             files::keep_in(folder);
-            webish::net::set_network(crate::download::download);
+            webish::net::set_loader(crate::download::load);
         }
         // Tasks can become ready on any thread.
         let rung = Arc::new(AtomicBool::new(false));
