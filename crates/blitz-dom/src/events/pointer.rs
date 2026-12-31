@@ -225,6 +225,17 @@ pub(crate) fn handle_pointermove(
 
     let mut changed = doc.set_pointer_hover_to(event.id, x, y);
 
+    // What was dragged is no click of a double click, neither this one nor the next: else a
+    // click and a drag, or two drags from one place, would be taken for one.
+    if buttons != MouseEventButtons::None
+        && (event.page_x() - doc.mousedown_position.x)
+            .hypot(event.page_y() - doc.mousedown_position.y)
+            > 3.0
+    {
+        doc.click_count = 0;
+        doc.last_mousedown_time = None;
+    }
+
     // Check if we've moved enough to be considered a selection drag (2px threshold).
     // A captured pointer is being dragged by the application, so it doesn't select text.
     if buttons != MouseEventButtons::None

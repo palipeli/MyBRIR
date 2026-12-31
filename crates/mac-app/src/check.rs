@@ -1105,6 +1105,9 @@ pub fn run(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated) {
     if std::env::var("MYBRIR_PART").as_deref() == Ok("tabs") {
         return tabs(app, view, dir, &check);
     }
+    if std::env::var("MYBRIR_PART").as_deref() == Ok("presses") {
+        return presses(app, view, &check);
+    }
     if std::env::var("MYBRIR_PART").as_deref() == Ok("drawn") {
         return drawn(app, view, dir, other, &check);
     }
@@ -1521,6 +1524,81 @@ fn tabs(app: &NSApplication, view: &PageView, dir: &str, check: &dyn Fn(bool, St
         println!("     {f}");
     }
     check(failed.is_empty(), format!("Spatial opens from the other pages while it plays: {} of {rounds} rounds failed", failed.len()));
+}
+
+/// What presses, drags and quick seconds of them do and do not do, by the mouse.
+fn presses(app: &NSApplication, view: &PageView, check: &dyn Fn(bool, String)) {
+    use NSEventType as E;
+    let drag = |from: (f64, f64), to: (f64, f64)| {
+        real(view, E::MouseMoved, from);
+        real(view, E::LeftMouseDown, from);
+        wait(app, 0.03);
+        if to != from {
+            real(view, E::LeftMouseDragged, to);
+            wait(app, 0.05);
+        }
+        real(view, E::LeftMouseUp, to);
+        wait(app, 0.05);
+    };
+    let at = |x: f64, y: f64| place(view, "frCanvas", x, y);
+    // Every band: stage, band, frequency, gain and whether it is on.
+    let bands = || page(view, || {
+        let pipeline = webish::dom::window().get("state").get("preset").get("pipeline");
+        let mut all = Vec::new();
+        for i in 0..pipeline.get("length").number() as u32 {
+            let p = pipeline.get(&i.to_string()).get("parameters");
+            for b in 0..15 {
+                let n = |k: &str| p.get(&format!("{k}{b}")).number();
+                all.push((i, b, n("f"), n("g"), p.get(&format!("e{b}")) != false));
+            }
+        }
+        all
+    });
+    let span = || page(view, || ["fMin", "fMax", "yMin", "yMax"].map(|k| webish::dom::window().get("state").get(k).number()));
+    let rest = || wait(app, 0.8);
+    let changed = |was: &[(u32, i32, f64, f64, bool)]| bands().into_iter().enumerate().filter(|(i, n)| was.get(*i).is_none_or(|w| format!("{w:?}") != format!("{n:?}"))).map(|(_, n)| n).collect::<Vec<_>>();
+    // A new node by a drag, then a click on it and at once a drag of it: it moves and stays.
+    let (a, b, c) = (at(0.37, 0.4), at(0.37, 0.25), at(0.63, 0.25));
+    let start = bands();
+    drag(a, b);
+    rest();
+    let made = changed(&start);
+    check(matches!(made[..], [(.., g, true)] if g > 1.0), format!("a drag on the empty graph makes a node: {made:?}"));
+    let before = bands();
+    drag(b, b);
+    drag(b, c);
+    rest();
+    let moved = changed(&before);
+    check(matches!(moved[..], [(.., g, true)] if g > 1.0), format!("a click on a node and at once a drag of it moves it and leaves it: {moved:?}"));
+    // Two clicks take a node away, as in the web app.
+    let before = bands();
+    drag(c, c);
+    drag(c, c);
+    rest();
+    let gone = changed(&before);
+    check(matches!(gone[..], [(.., g, false)] if g == 0.0), format!("two clicks on a node delete it: {gone:?}"));
+    page(view, || id("toolModePanBtn").call("click", &[])).ok();
+    view.run();
+    rest();
+    let home = span();
+    drag(at(0.3, 0.5), at(0.3, 0.7));
+    let once = span();
+    drag(at(0.3, 0.5), at(0.3, 0.7));
+    let twice = span();
+    check(once != home && twice != once && twice != home, format!("two quick drags from one place pan twice: {home:?}, {once:?}, {twice:?}"));
+    drag(at(0.3, 0.5), at(0.3, 0.5));
+    rest();
+    drag(at(0.3, 0.5), at(0.3, 0.5));
+    drag(at(0.3, 0.5), at(0.3, 0.5));
+    rest();
+    check(span() == home, format!("two clicks on the empty graph bring the view home: {:?}", span()));
+    // A button let go beside the one pressed does nothing.
+    let tab = || page(view, || id("app").call("getAttribute", &["data-tab".into()]).unwrap_or_default().text());
+    let (graph, live) = (tab(), place(view, "uiTabBtn-live", 0.5, 0.5));
+    drag(place(view, "uiTabBtn-mushra", 0.5, 0.5), live);
+    check(tab() == graph, format!("a press on one tab let go on another opens neither: {}", tab()));
+    drag(live, live);
+    check(tab() == "live", format!("a click opens a tab: {}", tab()));
 }
 
 /// The window's own buttons in the page's top row, in both layouts and with every tab.
