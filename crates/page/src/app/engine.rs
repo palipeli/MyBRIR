@@ -50,7 +50,7 @@ pub fn spatial_playing() -> bool {
     quick::spatial_playing()
 }
 
-fn playing() -> bool {
+pub fn playing() -> bool {
     live::sounding() || spatial_playing() || (file_playing() && quick::engine(|e| e.track_loaded()) == Some(true))
 }
 

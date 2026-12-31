@@ -9,6 +9,8 @@ pub mod frame;
 pub mod live;
 pub mod logic;
 pub mod menu;
+pub mod menu_check;
+pub mod menu_views;
 pub mod metal;
 pub mod page;
 pub mod places;

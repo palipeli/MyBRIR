@@ -27,7 +27,10 @@ mod track_list;
 /// What plays: `connect` before `start`, `end` before the app ends, `system` for what macOS tells.
 pub use app::sound::{connect, end, system};
 
-/// For checks: `levels` works on pages without meters, too.
+/// For the item in macOS's menu bar.
+pub use app::menubar;
+
+/// For checks and the menu bar's meter: `levels` works on pages without meters, too.
 pub fn listen(on: bool) {
     app::engine::listen(on);
 }
