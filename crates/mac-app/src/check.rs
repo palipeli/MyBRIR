@@ -1450,7 +1450,10 @@ fn top_row(app: &NSApplication, view: &PageView, dir: &str, check: &dyn Fn(bool,
             check(under.is_empty() && gets && x0 > 0.0, format!("{name}, {tab}: buttons at {x0:.0} to {x1:.0}, {y0:.0} to {y1:.0}, over {under:?}; clicks reach them: {gets}"));
             if name == "wide" {
                 let (lx, ly) = page(view, || {
-                    let logo = webish::dom::document().call("querySelector", &[".rail-logo img".into()]).unwrap_or_default();
+                    // Only the picture of the theme in use is shown; the other one has no place.
+                    let light = webish::dom::document().get("documentElement").call("getAttribute", &["data-theme".into()]).unwrap_or_default().text() == "light";
+                    let sel = if light { ".rail-logo .logo-light" } else { ".rail-logo .logo-dark" };
+                    let logo = webish::dom::document().call("querySelector", &[sel.into()]).unwrap_or_default();
                     let r = logo.call("getBoundingClientRect", &[]).unwrap_or_default();
                     (r.get("left").number(), r.get("top").number())
                 });

@@ -98,6 +98,11 @@ def ours(html):
     at = html.index('<div class="rail-logo"')
     at = html.rindex("\n", 0, at) + 1
     html = html[:at] + part("settings-button") + html[at:]
+    # The logo has one picture per theme: app.css shows one of them (`[data-theme]`). The dark one keeps its alt text.
+    dark = re.search(r'<img\s+src="media/favicon\.png"[^>]*>', html)
+    assert dark and html.count("media/favicon.png") == 1, "the logo is not where it was"
+    light_tag = '<img class="logo-light" src="media/favicon-light.png" alt="" width="40" height="40">'
+    html = html.replace(dark.group(0), dark.group(0).replace("<img", '<img class="logo-dark"', 1) + light_tag, 1)
     # Over everything, like the page's own dialogs, which come first.
     at = html.rindex("\n", 0, html.index('<div id="pasteModal"')) + 1
     return html[:at] + part("settings") + html[at:]
@@ -159,6 +164,9 @@ def main():
         shutil.copy(f"{WEB}/media/{name}", f"{OUT}/media/")
     # Shown with 40 pixels a side at most: the original would be 1 MB in memory.
     subprocess.run(["sips", "-z", "128", "128", f"{WEB}/media/favicon.png", "--out", f"{OUT}/media/favicon.png"], check=True, stdout=subprocess.DEVNULL)
+    # The light theme's logo: the same waves on a near-white tile (`tools/logo_light.py`).
+    from logo_light import light
+    light(f"{WEB}/media/favicon.png", f"{OUT}/media/favicon-light.png", 128)
     with tempfile.TemporaryDirectory() as t:
         subprocess.run(["swiftc", f"{ROOT}/tools/unpack-font.swift", "-o", f"{t}/unpack"], check=True)
         for name in ("regular", "bold"):
