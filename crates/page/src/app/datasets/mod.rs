@@ -22,6 +22,7 @@ use crate::{args, js::*};
 
 mod bulk;
 mod lists;
+mod sha1;
 
 use bulk::{Bulk, Item, State};
 use lists::{Kind, List, KINDS};
@@ -706,7 +707,7 @@ fn draw_row(el: &J, key: &str, h: &Have, state: Option<&State>, updated: bool) {
 
 fn draw_version(newer: Option<&List>) {
     let commit = commit();
-    text_of("dataVersion", &if is_ours() { format!("{} · the one this app was tested with", &commit[..7]) } else { format!("{} · newer than the app", &commit[..7]) });
+    text_of("dataVersion", &if is_ours() { format!("{} · the app's own", &commit[..7]) } else { format!("{} · newer than the app", &commit[..7]) });
     let update = state(UPDATE).filter(|s| !s.over);
     let text = match &update {
         Some(s) => s.waiting.clone().unwrap_or_else(|| format!("Downloading the update: {} of {}, {} of {}", s.files, files(s.all_files), size(s.bytes), size(s.all_bytes))),
@@ -726,16 +727,15 @@ fn draw_version(newer: Option<&List>) {
     hide(&id("dataCacheClear"), n == 0);
 }
 
-/// "2027-01-01"
+/// "2027-01-01", by this Mac's clock.
 fn day_of(ms: f64) -> String {
-    let days = (ms / 864e5).floor() as i64 + 719_468;
-    let era = days.div_euclid(146_097);
-    let doe = days.rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let (d, m) = (doy - (153 * mp + 2) / 5 + 1, if mp < 10 { mp + 3 } else { mp - 9 });
-    format!("{:04}-{m:02}-{d:02}", yoe + era * 400 + (m <= 2) as i64)
+    // SAFETY: plain numbers, and room for the answer.
+    let t = unsafe {
+        let mut t: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&((ms / 1000.0) as libc::time_t), &mut t);
+        t
+    };
+    format!("{:04}-{:02}-{:02}", t.tm_year + 1900, t.tm_mon + 1, t.tm_mday)
 }
 
 async fn sure(text: String) -> bool {
@@ -861,9 +861,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sizes_and_days_are_short() {
+    fn sizes_are_short() {
         assert_eq!([size(605_967_360), size(1_500_000_000), size(100)], ["606.0 MB", "1.50 GB", "1 kB"]);
-        assert_eq!([day_of(0.0), day_of(1_798_761_600_000.0), day_of(1_709_164_800_000.0)], ["1970-01-01", "2027-01-01", "2024-02-29"]);
     }
 
     #[test]

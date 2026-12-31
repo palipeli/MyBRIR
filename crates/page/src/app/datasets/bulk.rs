@@ -13,6 +13,8 @@ use std::time::{Duration, Instant};
 use futures_util::Stream;
 use webish::net::{Loader, Part, Parts, Request};
 
+use super::sha1::Sha1;
+
 /// What stays free on the disk.
 const RESERVE: u64 = 1 << 30;
 
@@ -438,31 +440,15 @@ fn room_for(at: &Path, bytes: u64) -> Result<(), String> {
 
 /// Git's name for a file's content: SHA-1 of a header and all of it.
 pub fn git_sum(path: &Path) -> std::io::Result<String> {
-    #[repr(C)]
-    struct Sha([u32; 24]);
-    extern "C" {
-        // Of libSystem, always there.
-        fn CC_SHA1_Init(c: *mut Sha) -> i32;
-        fn CC_SHA1_Update(c: *mut Sha, data: *const u8, n: u32) -> i32;
-        fn CC_SHA1_Final(out: *mut u8, c: *mut Sha) -> i32;
-    }
     let mut file = File::open(path)?;
-    let (mut sha, mut out, mut piece) = (Sha([0; 24]), [0u8; 20], vec![0u8; 1 << 16]);
-    // SAFETY: the state is as large as CC_SHA1_CTX (96 bytes), the lengths are those of the slices.
-    unsafe {
-        CC_SHA1_Init(&mut sha);
-        let head = format!("blob {}\0", file.metadata()?.len());
-        CC_SHA1_Update(&mut sha, head.as_ptr(), head.len() as u32);
-        loop {
-            let n = file.read(&mut piece)?;
-            if n == 0 {
-                break;
-            }
-            CC_SHA1_Update(&mut sha, piece.as_ptr(), n as u32);
+    let (mut sha, mut piece) = (Sha1::new(), vec![0u8; 1 << 16]);
+    sha.update(format!("blob {}\0", file.metadata()?.len()).as_bytes());
+    loop {
+        match file.read(&mut piece)? {
+            0 => return Ok(sha.hex()),
+            n => sha.update(&piece[..n]),
         }
-        CC_SHA1_Final(out.as_mut_ptr(), &mut sha);
     }
-    Ok(out.iter().map(|b| format!("{b:02x}")).collect())
 }
 
 #[cfg(test)]

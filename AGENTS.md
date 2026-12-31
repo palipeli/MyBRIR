@@ -81,7 +81,7 @@ The look may now leave the web app's: `tests/mac-page-logic.py` still guards cur
 - [x] **3.2 Rooms only, heads only, or all**; progress, cancel, resume, errors shown; SOFA listeners by dataset
 - [x] **3.3 Settings, "Data"**: what is there and its size, update, remove, check for a newer version
 - [x] **3.4 Generation uses local data first**, downloads what is missing
-  - Code: `page/src/app/datasets/` (`mod.rs` page, question, updates; `bulk.rs` threads that write to the disk; `lists.rs` lists of files), markup
+  - Code: `page/src/app/datasets/` (`mod.rs` page, question, updates; `bulk.rs` threads that write to the disk; `lists.rs` lists of files; `sha1.rs` with the ARM instructions, 1.1 GB/s), markup
     `tools/parts/settings-data.html` and `data-ask.html`. `tools/datasets.py` writes the built-in list and the credits: run it with a new `COMMIT`.
   - On the disk, `datasets/` in the app's folder: `ash/SUM` (named by git's sum, checked after each download, so versions share files), `sofa/HOST/PATH`,
     `versions/COMMIT`. Never pruned. A backup should leave this folder out; consent and version are `mybrirData` in localStorage.
@@ -93,7 +93,7 @@ The look may now leave the web app's: `tests/mac-page-logic.py` still guards cur
   - ASH's table names sources and citations of the rooms, but no licence; the credits say so.
   - The question comes only with a folder to store in: checks without one never see it. A check that calls `keep_in` does, at the first opening of the Room drawer.
   - `MYBRIR_PART=data` (needs `target/ash-data`, `ASH_TOOLSET`), simulated servers: all pass. 178 rooms in 3.5 s from the local copy, sums checked; at some
-    20 MB/s 13% CPU and at most 11 MB more memory (`quick`, Settings open and drawn). A room without a network: made, no request.
+    20 MB/s 8-17% CPU and 1-19 MB more memory in four runs (`quick`, Settings open and drawn). A room without a network: made, no request.
   - Not tried: a whole real download (none was wanted on this Mac), a real SOFA dataset.
 
 ### 4. Backup

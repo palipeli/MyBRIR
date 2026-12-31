@@ -1295,25 +1295,16 @@ pub fn npy_info(data: &[u8], meta: &mut [f64], descr_out: &mut [u8]) -> i32 {
 /// 1) output supplied by the caller. `out_f32`/`out_f64` generic over the
 /// two via kind flag: kind 4 = f32 out, 8 = f64 out (caller passes the
 /// matching buffer through the union pointer params in the export layer).
+// The bytes are in this Mac's order already: without a check for each value the compiler makes one copy of it.
 pub fn npy_decode_f32(data: &[u8], data_offset: usize, out: &mut [f32]) {
-    let payload = &data[data_offset.min(data.len())..];
-    for (i, v) in out.iter_mut().enumerate() {
-        let p = i * 4;
-        if p + 4 <= payload.len() {
-            *v = f32::from_le_bytes([payload[p], payload[p + 1], payload[p + 2], payload[p + 3]]);
-        }
+    for (v, b) in out.iter_mut().zip(data[data_offset.min(data.len())..].as_chunks::<4>().0) {
+        *v = f32::from_le_bytes(*b);
     }
 }
 
 pub fn npy_decode_f64(data: &[u8], data_offset: usize, out: &mut [f64]) {
-    let payload = &data[data_offset.min(data.len())..];
-    for (i, v) in out.iter_mut().enumerate() {
-        let p = i * 8;
-        if p + 8 <= payload.len() {
-            let mut b = [0u8; 8];
-            b.copy_from_slice(&payload[p..p + 8]);
-            *v = f64::from_le_bytes(b);
-        }
+    for (v, b) in out.iter_mut().zip(data[data_offset.min(data.len())..].as_chunks::<8>().0) {
+        *v = f64::from_le_bytes(*b);
     }
 }
 
