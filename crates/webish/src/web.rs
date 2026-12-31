@@ -377,11 +377,12 @@ impl Window {
     pub fn clear_interval_with_handle(&self, id: i32) {
         crate::promise::cancel(id);
     }
-    pub fn prompt_with_message_and_default(&self, text: &str, default: &str) -> R<Option<String>> {
-        self.0.call("prompt", &[text.into(), default.into()]).map(|v| v.as_string())
+    /// Unlike in a browser, the answers come later: see `dom::ask`.
+    pub async fn prompt_with_message_and_default(&self, text: &str, default: &str) -> R<Option<String>> {
+        crate::promise::JsFuture::from(self.0.call("prompt", &[text.into(), default.into()])?).await.map(|v| v.as_string())
     }
-    pub fn confirm_with_message(&self, text: &str) -> R<bool> {
-        self.0.call("confirm", &[text.into()]).map(|v| v.is_truthy())
+    pub async fn confirm_with_message(&self, text: &str) -> R<bool> {
+        crate::promise::JsFuture::from(self.0.call("confirm", &[text.into()])?).await.map(|v| v.is_truthy())
     }
 }
 

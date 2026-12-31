@@ -132,6 +132,48 @@ fn place(view: &PageView, name: &str, x: f64, y: f64) -> (f64, f64) {
     })
 }
 
+/// Presses a button of the real dialog that opens within the next moments. What the window does when it is no longer in
+/// front, and what the page has to do meanwhile, happens while the dialog is open. The result: the dialog's text.
+fn answer(view: &PageView, button: &'static str) -> std::rc::Rc<std::cell::RefCell<Option<String>>> {
+    use objc2::{rc::Retained, MainThreadMarker, Message};
+    use objc2_app_kit::{NSButton, NSTextField, NSView};
+    fn all(v: &NSView, list: &mut Vec<Retained<NSView>>) {
+        for s in v.subviews() {
+            all(&s, list);
+            list.push(s);
+        }
+    }
+    let seen = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let (out, view, tries) = (seen.clone(), view.retain(), std::cell::Cell::new(0));
+    let look = block2::RcBlock::new(move |t: std::ptr::NonNull<objc2_foundation::NSTimer>| {
+        let Some(app) = MainThreadMarker::new().map(NSApplication::sharedApplication) else { return };
+        tries.set(tries.get() + 1);
+        let dialog = app.modalWindow();
+        if dialog.is_some() || tries.get() > 50 {
+            // SAFETY: the timer that calls this.
+            unsafe { t.as_ref() }.invalidate();
+        }
+        let Some(content) = dialog.and_then(|d| d.contentView()) else { return };
+        view.place_buttons();
+        view.run();
+        view.refresh();
+        let mut parts = Vec::new();
+        all(&content, &mut parts);
+        let texts: Vec<String> = parts.iter().filter_map(|p| p.downcast_ref::<NSTextField>()).map(|t| t.stringValue().to_string()).collect();
+        *out.borrow_mut() = Some(texts.join(" | "));
+        if let Some(b) = parts.iter().filter_map(|p| p.downcast_ref::<NSButton>()).find(|b| b.title().to_string() == button) {
+            // SAFETY: a click by nobody in particular.
+            unsafe { b.performClick(None) };
+        }
+    });
+    // SAFETY: the block and the run loop are the main thread's.
+    unsafe {
+        let timer = objc2_foundation::NSTimer::timerWithTimeInterval_repeats_block(0.1, true, &look);
+        objc2_foundation::NSRunLoop::currentRunLoop().addTimer_forMode(&timer, objc2_foundation::NSRunLoopCommonModes);
+    }
+    seen
+}
+
 /// `other`: the simulated other app.
 pub fn run(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated) {
     use NSEventType as E;
@@ -728,7 +770,35 @@ fn spatial(app: &NSApplication, view: &PageView, dir: &str, player: &Simulated, 
     let borrowed = || player.borrowed.load(Relaxed);
     let status = || text("spatialStatusLine");
     let chosen = |name: &str| page(view, || id(name).call("getAttribute", &["aria-pressed".into()]).is_ok_and(|v| v.text() == "true"));
-    press("spatialSystemBtn");
+    // Asked once, in a real dialog, with a real click.
+    crate::logic::stop_catching();
+    let click = |name: &str| {
+        for kind in [NSEventType::MouseMoved, NSEventType::LeftMouseDown, NSEventType::LeftMouseUp] {
+            real(view, kind, place(view, name, 0.5, 0.5));
+        }
+        wait(app, 0.5);
+    };
+    let lists = || page(view, || id("spatialPlaylistSelect").get("options").get("length").number());
+    let before = lists();
+    let asked = answer(view, "Cancel");
+    page(view, || id("spatialPlaylistNewBtn").call("click", &[])).ok();
+    view.run();
+    wait(app, 1.0);
+    check(asked.borrow().as_ref().is_some_and(|t| t.contains("Playlist name:")) && lists() == before, format!("a playlist's name is asked for, cancelled: {:?}", asked.take()));
+    let asked = answer(view, "OK");
+    page(view, || id("spatialPlaylistNewBtn").call("click", &[])).ok();
+    view.run();
+    wait(app, 1.0);
+    check(asked.borrow().is_some() && lists() == before + 1.0, format!("and given: {before} playlists, then {}", lists()));
+    press("spatialPlaylistDeleteBtn");
+    check(lists() == before, "the empty playlist is deleted without a question".into());
+    let asked = answer(view, "Cancel");
+    click("spatialSystemBtn");
+    check(asked.borrow().as_ref().is_some_and(|t| t.contains("BlackHole 16ch")) && !borrowed() && chosen("spatialFilesBtn"), format!("System explains itself, and nothing changes when cancelled: {:?}", asked.take().map(|t| t.chars().take(60).collect::<String>())));
+    let asked = answer(view, "OK");
+    click("spatialSystemBtn");
+    check(asked.borrow().is_some(), "and is asked again the next time".into());
+    crate::logic::catch_saved();
     let on = until(20.0, &|| status().contains("nothing plays"));
     check(on && borrowed() && chosen("spatialSystemBtn"), format!("live surround waits for an app, the output is borrowed: {} {}", status(), said()));
     player.plays.store(true, Relaxed);

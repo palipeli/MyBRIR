@@ -837,15 +837,26 @@ impl Spatial {
         }
         let storage = self.window.local_storage().ok().flatten();
         let explained = storage.as_ref().and_then(|s| s.get_item(EXPLAINED_KEY).ok().flatten()).is_some();
-        if !explained {
+        if explained {
+            return self.system_begin();
+        }
+        let a = self.clone();
+        spawn_local(async move {
             let what = "Live surround makes BlackHole 16ch the sound output of this Mac, with a 7.1.4 speaker layout, so that apps send their channels there. You hear them in your room on the output you use now. Both are put back when you switch to Files or quit.";
-            if !self.confirm(what) {
+            if !a.confirm(what).await {
                 return;
             }
             if let Some(s) = &storage {
                 let _ = s.set_item(EXPLAINED_KEY, "1");
             }
-        }
+            // Something else may have begun while it was read.
+            if !system::on() && !crate::app::mushra::auditioning() {
+                a.system_begin();
+            }
+        });
+    }
+
+    fn system_begin(self: &Rc<Self>) {
         if self.loaded() {
             self.stop();
         }
@@ -1540,12 +1551,12 @@ impl Spatial {
         self.list_changed(before);
     }
 
-    fn ask(&self, message: &str, default: &str) -> Option<String> {
-        self.window.prompt_with_message_and_default(message, default).ok().flatten()
+    async fn ask(&self, message: &str, default: &str) -> Option<String> {
+        self.window.prompt_with_message_and_default(message, default).await.ok().flatten()
     }
 
-    fn confirm(&self, message: &str) -> bool {
-        self.window.confirm_with_message(message).unwrap_or(false)
+    async fn confirm(&self, message: &str) -> bool {
+        self.window.confirm_with_message(message).await.unwrap_or(false)
     }
 
     fn save(self: &Rc<Self>) {
@@ -1879,32 +1890,45 @@ impl Spatial {
         self.on("spatialPlaylistSelect", "change", |a, id| a.edit_library(|l| l.switch(id.parse().unwrap_or(1))));
         self.click("spatialPlaylistNewBtn", |a| {
             let next = a.library.borrow().next_id;
-            if let Some(name) = a.ask("Playlist name:", &format!("Playlist {next}")) {
-                a.edit_library(|l| l.add_playlist(&name));
-            }
+            let a = a.clone();
+            spawn_local(async move {
+                if let Some(name) = a.ask("Playlist name:", &format!("Playlist {next}")).await {
+                    a.edit_library(|l| l.add_playlist(&name));
+                }
+            });
         });
         self.click("spatialPlaylistRenameBtn", |a| {
             let name = a.library.borrow().active().name.clone();
-            if let Some(name) = a.ask("Playlist name:", &name).filter(|n| !n.trim().is_empty()) {
-                a.edit_library(|l| l.active_mut().name = name.trim().into());
-            }
+            let a = a.clone();
+            spawn_local(async move {
+                if let Some(name) = a.ask("Playlist name:", &name).await.filter(|n| !n.trim().is_empty()) {
+                    a.edit_library(|l| l.active_mut().name = name.trim().into());
+                }
+            });
         });
         self.click("spatialPlaylistDeleteBtn", |a| {
             let (count, list) = (a.library.borrow().playlists.len(), a.library.borrow().active().clone());
             if count == 1 {
-                a.toast("This is the only playlist.", "warn");
-            } else if list.track_keys.is_empty() || a.confirm(&format!("Delete “{}” with its {} tracks?", list.name, list.track_keys.len())) {
-                a.edit_library(Library::delete_playlist);
+                return a.toast("This is the only playlist.", "warn");
             }
+            let a = a.clone();
+            spawn_local(async move {
+                if list.track_keys.is_empty() || a.confirm(&format!("Delete “{}” with its {} tracks?", list.name, list.track_keys.len())).await {
+                    a.edit_library(Library::delete_playlist);
+                }
+            });
         });
         self.click("spatialPlaylistClearBtn", |a| {
             let list = a.library.borrow().active().clone();
-            if !list.track_keys.is_empty() && a.confirm(&format!("Remove all {} tracks from “{}”?", list.track_keys.len(), list.name)) {
-                a.edit_library(|l| {
-                    l.active_mut().track_keys.clear();
-                    l.current_key = None;
-                });
-            }
+            let a = a.clone();
+            spawn_local(async move {
+                if !list.track_keys.is_empty() && a.confirm(&format!("Remove all {} tracks from “{}”?", list.track_keys.len(), list.name)).await {
+                    a.edit_library(|l| {
+                        l.active_mut().track_keys.clear();
+                        l.current_key = None;
+                    });
+                }
+            });
         });
         if let Some(input) = self.el("spatialFileInput") {
             let (a, el) = (self.clone(), JsValue::from(input.clone()));

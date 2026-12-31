@@ -100,7 +100,7 @@ fn keep_awake() -> JsValue {
     lock
 }
 
-/// A question in the system's way. `field`: with a text to edit.
+/// A question in the system's way. `field`: with a text to edit. Never while the page is in use: `dom::ask`.
 fn ask(text: &str, field: Option<&str>) -> Option<String> {
     // In checks nobody is there: what is asked is said, and the answer is yes.
     if CAUGHT.with_borrow(Option::is_some) {
@@ -173,6 +173,11 @@ pub fn catch_saved() -> Vec<(String, Vec<u8>)> {
     CAUGHT.with_borrow_mut(|c| c.replace(Vec::new()).unwrap_or_default())
 }
 
+/// For checks: questions are shown again.
+pub fn stop_catching() {
+    CAUGHT.set(None);
+}
+
 fn save(name: &str, file: &JsValue) {
     if let Some(f) = file.host_ref::<files::File>() {
         let caught = CAUGHT.with_borrow_mut(|c| c.as_mut().map(|c| c.push((name.into(), f.bytes().to_vec()))));
@@ -217,12 +222,12 @@ impl Page {
             webish::globals::install(assets);
             let w = dom::window();
             let text = |a: &[JsValue], i: usize| a.get(i).map(JsValue::text).unwrap_or_default();
-            w.set("confirm", method(move |_, a| Ok(ask(&text(a, 0), None).is_some().into())));
-            w.set("alert", method(move |_, a| {
-                ask(&text(a, 0), None);
-                Ok(JsValue::Undefined)
+            w.set("confirm", method(move |_, a| {
+                let yes = method(|_, a| Ok((!a[0].is_null()).into()));
+                Ok(promise::then(&dom::ask(text(a, 0), None), yes, JsValue::Undefined))
             }));
-            w.set("prompt", method(move |_, a| Ok(ask(&text(a, 0), Some(&text(a, 1))).map_or(JsValue::Null, Into::into))));
+            w.set("alert", method(move |_, a| Ok(dom::ask(text(a, 0), None))));
+            w.set("prompt", method(move |_, a| Ok(dom::ask(text(a, 0), Some(text(a, 1))))));
             let board = JsValue::new(webish::value::Kind::Plain);
             board.set("writeText", method(move |_, a| {
                 put_text(&text(a, 0));
@@ -366,6 +371,10 @@ impl Logic for Page {
                 match w {
                     Wish::Files(field) => open_files(view, field),
                     Wish::Save(name, file) => save(&name, &file),
+                    Wish::Ask(text, field, answer) => {
+                        promise::settle(&answer, Ok(ask(&text, field.as_deref()).map_or(JsValue::Null, Into::into)));
+                        view.run();
+                    }
                 }
             }
         }) as Box<dyn FnOnce(&PageView)>)

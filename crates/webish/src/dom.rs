@@ -642,8 +642,17 @@ pub enum Wish {
     Files(NodeId),
     /// Keep a file under this name.
     Save(String, JsValue),
+    /// A question, a text to edit with it, and the promise for the answer: the text, or null when cancelled.
+    Ask(String, Option<String>, JsValue),
 }
 thread_local!(static WISHES: RefCell<Vec<Wish>> = const { RefCell::new(Vec::new()) });
+
+/// Asks once the page logic has finished its turn. A dialog that opens at once would run the window while the page is in use.
+pub fn ask(text: String, field: Option<String>) -> JsValue {
+    let answer = crate::promise::new();
+    WISHES.with_borrow_mut(|w| w.push(Wish::Ask(text, field, answer.clone())));
+    answer
+}
 
 pub fn wishes() -> Vec<Wish> {
     WISHES.take()
