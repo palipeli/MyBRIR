@@ -36,6 +36,11 @@ pub fn levels(right: bool, to: &mut [f32]) {
     app::sound::last(right as usize, to);
 }
 
+/// Highest samples of live surround's speakers since the last call, by their slots: for checks, with its page left.
+pub fn surround_peaks() -> Vec<f32> {
+    spatial::system::link().peaks().to_vec()
+}
+
 /// Starts everything, in the web app's order. Call it inside of `webish::dom::enter`, after
 /// `webish::globals::install`.
 pub fn start() {

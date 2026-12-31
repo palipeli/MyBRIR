@@ -84,6 +84,161 @@ pub fn shot(view: &PageView, path: &str) {
     }
 }
 
+/// Tones of a third of a second on one channel after the other, as a CAF file: their level at the start, and the layout's tag.
+fn one_by_one(path: &str, channels: u32, tag: u32, level: f32) -> std::io::Result<()> {
+    let mut b = b"caff\0\x01\0\0desc".to_vec();
+    b.extend(32u64.to_be_bytes());
+    b.extend(48000f64.to_be_bytes());
+    b.extend(b"lpcm");
+    for v in [3u32, 4 * channels, 1, channels, 32] {
+        b.extend(v.to_be_bytes());
+    }
+    b.extend(b"chan");
+    b.extend(12u64.to_be_bytes());
+    for v in [tag, 0, 0] {
+        b.extend(v.to_be_bytes());
+    }
+    // Half a second of nothing first, and at the end.
+    let (part, quiet) = (16000u32, 24000u32);
+    let frames = 2 * quiet + part * channels;
+    b.extend(b"data");
+    b.extend((4 + 4 * channels as u64 * frames as u64).to_be_bytes());
+    b.extend(0u32.to_be_bytes());
+    for i in 0..frames {
+        for c in 0..channels {
+            let t = i as i64 - (quiet + part * c) as i64;
+            let on = (0..part as i64 * 3 / 4).contains(&t);
+            let soft = (t as f32 / 480.0).min((part as f32 * 0.75 - t as f32) / 480.0).clamp(0.0, 1.0);
+            let x = if on { level * soft * (t as f32 / 48000.0 * 440.0 * std::f32::consts::TAU).sin() } else { 0.0 };
+            b.extend(x.to_le_bytes());
+        }
+    }
+    std::fs::write(path, b)
+}
+
+/// Live surround with the Mac's own devices: the owner's yes is needed. Changes macOS's output and puts it back; ends with
+/// waiting to be killed, which the guard has to clean up after. It never ends while macOS's question is open.
+pub fn real_surround(app: &NSApplication, view: &PageView, dir: &str) {
+    use mac_audio::{borrow::{self, Devices}, hal, permission};
+    let check = |ok: bool, what: String| println!("{} {what}", if ok { "ok  " } else { "FAIL" });
+    let press = |name: &str| {
+        page(view, || id(name).call("click", &[])).ok();
+        view.run();
+    };
+    let text = |name: &str| page(view, || id(name).get("textContent").text().trim().to_string());
+    let until = |seconds: f64, f: &dyn Fn() -> bool| {
+        let end = Instant::now() + Duration::from_secs_f64(seconds);
+        while Instant::now() < end && !f() {
+            wait(app, 0.05);
+        }
+        f()
+    };
+    let output = || hal::default_output().map_or_else(|e| e.to_string(), |d| d.uid);
+    let hole = || hal::device_by_uid(borrow::BLACKHOLE).map(|d| d.id);
+    let layout = || hal::Mac.layout(borrow::BLACKHOLE).unwrap_or_default();
+    let (first, layout_first) = (output(), layout());
+    let loud = |v: u32| {
+        let _ = std::process::Command::new("osascript").args(["-e", &format!("set volume output volume {v}")]).status();
+        wait(app, 0.6);
+    };
+    println!("before: output {first}, BlackHole's volume {:?}, permission {:?}", hole().map(hal::volume), permission::state());
+    wait(app, 1.0);
+    if permission::state() != Some(permission::Permission::Granted) {
+        println!("macOS asks for the permission");
+        // Live input that was on when the app was left has asked already; there is only one answer then, and not for us.
+        permission::ask(|_| {});
+        while permission::asking() {
+            wait(app, 0.2);
+        }
+        let answer = permission::state() == Some(permission::Permission::Granted);
+        println!("answered: {answer}");
+        if !answer {
+            return check(false, "not allowed; nothing was changed".into());
+        }
+    }
+    crate::logic::catch_saved();
+    press("uiTabBtn-spatial");
+    wait(app, 0.5);
+    press("spatialSystemBtn");
+    let status = || text("spatialStatusLine");
+    let ready = until(60.0, &|| output() == borrow::BLACKHOLE);
+    wait(app, 1.0);
+    let said = page(view, || id("toastContainer").get("textContent").text());
+    check(ready, format!("macOS plays to BlackHole 16ch: {:?} {said}", status()));
+    check(borrow::places(&layout()).is_some(), "with the 7.1.4 layout".into());
+    if !ready {
+        return;
+    }
+    // Speakers by slot, as they answer in time; and the loudest sample that goes out.
+    press("uiTabBtn-analyze");
+    ::page::listen(true);
+    let play = |file: &str| {
+        ::page::surround_peaks();
+        let mut player = std::process::Command::new("afplay").arg(file).spawn().ok()?;
+        let (mut order, mut peaks, mut out) = (Vec::new(), vec![0f32; 0], 0f32);
+        while player.try_wait().ok()?.is_none() {
+            wait(app, 0.03);
+            let now = ::page::surround_peaks();
+            peaks.resize(now.len(), 0.0);
+            peaks.iter_mut().zip(&now).for_each(|(p, n)| *p = p.max(*n));
+            let most = (0..now.len()).max_by(|a, b| now[*a].total_cmp(&now[*b]))?;
+            if now[most] > 0.003 && order.last() != Some(&most) {
+                order.push(most);
+            }
+            out = page(view, || {
+                let mut x = [0f32; 2048];
+                ::page::levels(false, &mut x);
+                x.iter().fold(out, |m, x| m.max(x.abs()))
+            });
+        }
+        Some((order, peaks, out))
+    };
+    let file = |name: &str, n: u32, tag: u32| {
+        let path = format!("{dir}/{name}.caf");
+        one_by_one(&path, n, tag << 16 | n, 0.05).map(|_| path).unwrap_or_default()
+    };
+    let old_volume = hole().map(hal::volume).unwrap_or(1.0);
+    let slider = std::process::Command::new("osascript").args(["-e", "output volume of (get volume settings)"]).output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
+    let Ok(slider) = slider.parse::<u32>() else { return check(false, format!("macOS does not tell BlackHole's volume: {slider}")) };
+    loud(100);
+    let mut full = (0f32, 0f32);
+    for (name, n, tag) in [("stereo", 2, 101), ("5.1", 6, 121), ("7.1", 8, 128), ("7.1.4", 12, 192)] {
+        let Some((order, peaks, out)) = play(&file(name, n, tag)) else { check(false, format!("{name}: afplay did not start")); continue };
+        let list = |v: &[f32]| v.iter().map(|x| format!("{x:.3}")).collect::<Vec<_>>().join(" ");
+        println!("     {name}: slots in time {order:?}; peaks {}; out {out:.4}; {}", list(&peaks), status());
+        check(order == (0..n as usize).collect::<Vec<_>>(), format!("{name}: each channel comes from its own speaker, in turn"));
+        full = (peaks.iter().fold(0.0, |m, x| m.max(*x)), out);
+    }
+    loud(50);
+    if let Some((_, peaks, out)) = play(&format!("{dir}/7.1.4.caf")) {
+        let peak = peaks.iter().fold(0f32, |m, x| m.max(*x));
+        let scalar = hole().map(hal::volume).unwrap_or(f32::NAN);
+        println!("     at half: BlackHole's volume {scalar:.3}, arriving {:.3} of before, going out {:.3} of before", peak / full.0, out / full.1);
+        check((out / full.1 / scalar - 1.0).abs() < 0.1, "macOS's volume counts once".into());
+    }
+    loud(slider);
+    println!("     BlackHole's volume was {old_volume:.4}, is {:?}", hole().map(hal::volume));
+    let noise = std::process::Command::new("afplay").arg(format!("{dir}/7.1.4.caf")).spawn();
+    let (cpu, begun) = (usage().0, Instant::now());
+    wait(app, 4.5);
+    println!("     while it plays, Graph page shown: {:.1}% CPU, {:.1} MB", 100.0 * (usage().0 - cpu) / begun.elapsed().as_secs_f64(), usage().1);
+    drop(noise);
+    press("uiTabBtn-spatial");
+    press("spatialFilesBtn");
+    // The output goes back first, then the layout.
+    let back = until(5.0, &|| output() == first && layout() == layout_first);
+    check(back, format!("switched to Files: output {}, the layout {}", output(), if layout() == layout_first { "as it was" } else { "NOT AS IT WAS" }));
+    wait(app, 1.0);
+    press("spatialSystemBtn");
+    let again = until(20.0, &|| output() == borrow::BLACKHOLE);
+    check(again, "and on again".into());
+    let noise = std::process::Command::new("afplay").arg(format!("{dir}/7.1.4.caf")).spawn();
+    wait(app, 1.5);
+    println!("KILL ME");
+    wait(app, 30.0);
+    drop(noise);
+}
+
 /// The window's pixels as the window server shows them: width, height, four bytes each.
 fn pixels(view: &PageView) -> Option<(usize, usize, Vec<u8>)> {
     let image = taken(view)?;

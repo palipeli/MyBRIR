@@ -5,7 +5,7 @@
 mod model;
 mod output;
 mod scene;
-mod system;
+pub(crate) mod system;
 
 pub use output::{apply, end, system as told};
 

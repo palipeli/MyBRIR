@@ -445,7 +445,7 @@ clipping of the graph's legend, sizes in narrow windows.
   - `AVPlayer.audioOutputDeviceUniqueID` plays to a device without changing the default output: good for tests.
   - Open: the stereo file measured 0.65-0.84 instead of 1.00 (a gap at its start would explain it, not looked into);
     which real apps send more than two channels.
-- **Live surround is built, but has not run with real sound yet** (2026-12-31). The switch Files / System on the Spatial page:
+- **Live surround ran with real sound** (2026-12-31, below). The switch Files / System on the Spatial page:
   - `mac-audio/src/borrow.rs`: macOS's output becomes BlackHole 16ch, with the 7.1.4 layout; we play to the one that was in
     use. What was is in `surround.borrowed` in the app's folder before anything is changed, and is put back on switching off,
     at the end, by the guard if we are killed, and else at the next start. Another output chosen in macOS meanwhile becomes the
@@ -456,9 +456,15 @@ clipping of the graph's legend, sizes in narrow windows.
     speaker's slot, never by position.
   - Never heard without the room. One at a time: a file, live input or the blind test end it. It does not start by itself.
   - Window check: `MYBRIR_PART=spatial`, with twelve simulated channels.
-  - **To find out in the first real run**: whether the tap gives the sound before BlackHole's volume. We apply that volume
-    ourselves (`hal::volume`), so if the tap has it already it would count twice; BlackHole was at full volume in the test.
-    Then: a crash (`kill -9`), headphones out and in, sleep, which apps send more than two channels.
+  - **First real run**, with the owner's yes: `mybrir --check-real DIR` in the app bundle (`open -n --env MYBRIR_KEEP=COPY --stdout LOG`),
+    `afplay` as the other app, a USB headphone adapter, a tone of a third of a second on each channel. The owner heard the beeps.
+    - Stereo, 5.1, 7.1 and 7.1.4 files through macOS's default output: each channel at its own speaker, at its full level.
+    - The tap gives the sound **before** BlackHole's volume, so ours counts once. BlackHole's curve is steep: half is -32 dB.
+    - Files gives the output back, then the layout. After `kill -9` the guard had put back both within 3 s; all audio settings of
+      the Mac were as before.
+    - 6.3% CPU and 125 MB while it plays (`quick`, Graph page).
+    - Open: headphones out and in, sleep, a long run, which real apps send more than two channels, other listeners' ears.
+  - An app that has live input on when it opens asks for the permission by itself: then a second `permission::ask` gets no answer.
 - **Needs the owner: a real JOC track, by ear.**
 
 ### The Graph page without a bar, 2026-12-31

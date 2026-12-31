@@ -22,9 +22,12 @@ fn main() {
     let root = doc.root_element().id;
     doc.mutate().set_attribute(root, name("data-picture"), "");
     let args: Vec<String> = std::env::args().collect();
+    // `--check-real DIR`: live surround with the Mac's own devices (`check::real_surround`), the settings from `MYBRIR_KEEP`.
+    let real = args.iter().position(|a| a == "--check-real").and_then(|i| args.get(i + 1)).cloned();
     let checked = args.iter().position(|a| a == "--check").and_then(|i| args.get(i + 1)).cloned();
     // Checks neither read nor change the user's settings.
     let keep = std::env::var_os("HOME").filter(|_| checked.is_none()).map(|h| std::path::Path::new(&h).join("Library/Application Support/MyBRIR"));
+    let keep = std::env::var_os("MYBRIR_KEEP").filter(|_| real.is_some()).map(Into::into).or(keep);
     // Checks hear and play nothing: another app is simulated.
     let simulated = checked.is_some().then(|| mac_core::simulated::Simulated::default());
     let (system, surround, silent) = (simulated.clone(), simulated.clone(), simulated.is_some());
@@ -58,6 +61,12 @@ fn main() {
         return;
     }
     let _observers = mac_app::system::observe(&window, &view);
+    if let Some(dir) = real {
+        window.orderBack(None);
+        mac_app::check::real_surround(&app, &view, &dir);
+        ::page::end();
+        return;
+    }
     window.makeKeyAndOrderFront(None);
     app.run();
 }
