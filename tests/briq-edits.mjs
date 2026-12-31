@@ -1,10 +1,11 @@
-// Two builds of the briq core, with the same edits while they play: bands moved and
+// The native briq core against the web app's, with the same edits while they play: bands moved and
 // switched on and off, gains, tilt, silence, a reset, at several block sizes.
-// Usage: node tests/briq-edits.mjs OLD.wasm [NEW.wasm]   (gate: <= -100 dB relative)
+// The web app's is taken from its folder next to this one (MYBRIR_WEB). Gate: at most -100 dB.
+import { core } from "./native-core.mjs";
 import fs from "node:fs";
 import path from "node:path";
 const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..");
-const [oldPath, newPath = path.join(root, "vendor/briq/briq-simd.wasm")] = process.argv.slice(2);
+const web = fs.readFileSync(path.join(process.env.MYBRIR_WEB ?? path.join(root, "../pubicBRIReq"), "vendor/briq/briq-simd.wasm"));
 const RATE = 48000, IR = 6000;
 
 const peq = (id, channel, f, g, q, types, on, masterGain = 0) => ({ id, type: "FifteenBandPEQ", channel,
@@ -31,8 +32,8 @@ const EDITS = [
 ];
 const quiet = (t) => t > 2.6 && t < 4.2;
 
-async function run(file, block, relaxed) {
-  const ex = (await WebAssembly.instantiate(fs.readFileSync(file), {})).instance.exports;
+async function run(native, block, relaxed) {
+  const ex = native ? core("briq") : (await WebAssembly.instantiate(web, {})).instance.exports;
   ex.set_relaxed_simd(relaxed);
   const compile = (chain) => {
     const json = new TextEncoder().encode(JSON.stringify({ version: 1, chain }));
@@ -87,7 +88,7 @@ async function run(file, block, relaxed) {
 
 let failed = 0;
 for (const block of [128, 256, 512, 2048, 61]) for (const relaxed of [0, 1]) {
-  const [a, b] = await Promise.all([run(oldPath, block, relaxed), run(newPath, block, relaxed)]);
+  const [a, b] = await Promise.all([run(false, block, relaxed), run(true, block, relaxed)]);
   let error = 0, power = 0, worst = 0, at = 0;
   for (let i = 0; i < a.length; i++) {
     const d = Math.abs(a[i] - b[i]);

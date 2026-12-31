@@ -2,7 +2,7 @@
 name = "core-gates"
 version = "0.1.0"
 edition = "2021"
-description = "The native cores behind their WASM exports, as a Node addon, so that the gates in tests/ run on them (tests/native-core.mjs). Not shipped"
+description = "The native cores as a Node addon, for the gates in tests/ (tests/native-core.mjs). Not shipped"
 
 [lib]
 crate-type = ["cdylib"]
@@ -11,3 +11,4 @@ bench = false
 [dependencies]
 briq = { path = "../briq", default-features = false }
 ash-core = { path = "../ash-core", default-features = false }
+app-core = { path = "../app-core", default-features = false }

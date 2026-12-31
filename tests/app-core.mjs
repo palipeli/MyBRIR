@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// app-core oracle: vendor/app-core exports vs JS transcriptions of the
+// app-core oracle: its functions vs JS transcriptions of the
 // original js/ logic (bias math, auto-suspend predicate, wedge
 // detector) + property/golden checks for hash128 and base64url
 // (vs Node Buffer base64url + JS b64urlEncode/Decode semantics).
@@ -7,11 +7,10 @@
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { core } from "./native-core.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
-const bytes = readFileSync(join(ROOT, "vendor/app-core/app-core.wasm"));
-const { instance } = await WebAssembly.instantiate(bytes, {});
-const ex = instance.exports;
+const ex = core("app");
 let failures = 0;
 function check(name, ok, detail = "") {
   if (!ok) failures++;

@@ -1,10 +1,11 @@
 // briq core golden validation.
 //
 // Runs every case captured by tests/effetune-probe.py (the reference engine's
-// impulse/noise renders) through the briq WASM core and reports the null
+// impulse/noise renders) through the native briq core and reports the null
 // residual. Gate: -80 dB rel RMS and 1e-6 max abs diff.
 //
-// Usage: node tests/briq.mjs [--scalar] [--max-residual-db -80] [--max-abs 1e-6]
+// Usage: node tests/briq.mjs [--max-residual-db -80] [--max-abs 1e-6]
+import { core } from "./native-core.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -19,7 +20,6 @@ const GOLDEN = path.join(ROOT, "tests", "effetune-golden.json");
 const IMPULSE_AT = 2048;
 
 const args = process.argv.slice(2);
-const scalar = args.includes("--scalar");
 const numArg = (name, def) => {
   const i = args.indexOf(name);
   return i >= 0 ? Number(args[i + 1]) : def;
@@ -52,10 +52,7 @@ function inputSignal(signal, ch, len) {
 
 async function main() {
   const golden = JSON.parse(fs.readFileSync(GOLDEN, "utf8"));
-  const wasmPath = path.join(ROOT, "vendor", "briq", "briq-simd.wasm"); // SIMD-only (--scalar accepted, ignored)
-  const bytes = fs.readFileSync(wasmPath);
-  const { instance } = await WebAssembly.instantiate(bytes, {});
-  const ex = instance.exports;
+  const ex = core("briq");
   if (ex.abi_version() !== 1) throw new Error("ABI mismatch");
   if (args.includes("--relaxed")) {
     if (typeof ex.set_relaxed_simd !== "function") throw new Error("--relaxed: core lacks set_relaxed_simd export");

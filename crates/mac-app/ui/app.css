@@ -60,6 +60,8 @@ html { background: transparent; }
 #audioPlayerSection[data-player-source="none"]>div:has(#playerMeters) { margin-left: auto; }
 /* The Graph page has no bar: the meters stand beside the graph, DSP and Limiter are before undo and redo
    (`controls::place_meters`). */
+/* The EQ is the only drawer below the graph, and always open where there is room. */
+@media (min-width: 1024px) { [data-drawer-tabs="analyze"][data-home="bottom"] { display: none; } }
 #audioPlayerSection:not(:has(#meterBox)) { display: none; }
 #graphRow { display: flex; flex: 1 1 0; min-height: 0; }
 #graphRow>#canvasWrapper { min-width: 0; }

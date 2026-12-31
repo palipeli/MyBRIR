@@ -5,26 +5,6 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>MyBRIR</title>
-  <meta name="description"
-    content="Free, open-source headphone audio workbench in one browser page, with a high-performance Rust/WebAssembly DSP engine. Calibrate headphones to speaker targets, synthesize binaural rooms from 199 acoustic spaces in about 60 ms, run any app&#39;s audio through EQ and BRIR live, record the input, and compare setups in loudness-matched blind tests." />
-  <meta property="og:type" content="website" />
-  <meta property="og:site_name" content="MyBRIR" />
-  <meta property="og:title" content="MyBRIR: high-performance Rust DSP for headphones" />
-  <meta property="og:url" content="https://dsp.kamikami.eu/" />
-  <meta property="og:description"
-    content="Free, open-source headphone audio workbench in one browser page, with a high-performance Rust/WebAssembly DSP engine. Calibrate headphones to speaker targets, synthesize binaural rooms from 199 acoustic spaces in about 60 ms, run any app&#39;s audio through EQ and BRIR live, record the input, and compare setups in loudness-matched blind tests." />
-  <meta property="og:image" content="https://dsp.kamikami.eu/media/social-card.png?v=20261226-31" />
-  <meta property="og:image:width" content="1200" />
-  <meta property="og:image:height" content="630" />
-  <meta property="og:image:alt"
-    content="MyBRIR logo and name above the left and right speaker responses drawn over their target. High-performance Rust DSP engine." />
-  <meta name="twitter:card" content="summary_large_image" />
-  <meta name="twitter:title" content="MyBRIR: high-performance Rust DSP for headphones" />
-  <meta name="twitter:description"
-    content="Free, open-source headphone audio workbench in one browser page, with a high-performance Rust/WebAssembly DSP engine. Calibrate headphones to speaker targets, synthesize binaural rooms from 199 acoustic spaces in about 60 ms, run any app&#39;s audio through EQ and BRIR live, record the input, and compare setups in loudness-matched blind tests." />
-  <meta name="twitter:image" content="https://dsp.kamikami.eu/media/social-card.png?v=20261226-31" />
-  <meta name="twitter:image:alt"
-    content="MyBRIR logo and name above the left and right speaker responses drawn over their target. High-performance Rust DSP engine." />
   
   
   
@@ -1431,15 +1411,7 @@
                     </div>
 
                     
-                    <div id="sumSurroundInfo" class="lg-subcard p-3 space-y-1.5 text-[11px] font-mono tabular-nums">
-                      <div class="flex items-center justify-between border-b border-white/10 pb-1.5">
-                        <span class="font-semibold text-amber-200">Virtual Surround</span>
-                        <span id="sumSurroundBadge"
-                          class="lg-pill px-2 py-0.5 text-[10px] bg-slate-500/25 text-slate-300">OFF</span>
-                      </div>
-                      <div id="sumSurroundBody" class="text-slate-300/85 leading-snug">Enable Virtual Surround to sum
-                        its BRIR set into the graph (diffuse-field aggregate, Ear Summation above).</div>
-                    </div>
+                    
 
 
                     
@@ -1672,11 +1644,7 @@
                 title="4ch BRIR paths">
                 <span class="w-3.5 h-0.5 bg-pink-300 rounded-full inline-block"></span><span>BRIR paths</span>
               </button>
-              <button data-curve="surroundDf"
-                class="legend-toggle lg-btn flex items-center gap-1.5 px-2 py-1 text-slate-200/80"
-                title="Diffuse-field average of all Virtual Surround BRIR paths">
-                <span class="w-3.5 h-0.5 bg-pink-400 rounded-full inline-block"></span><span>Surround</span>
-              </button>
+              
               <button data-curve="liveFft"
                 class="legend-toggle lg-btn flex items-center gap-1.5 px-2 py-1 bg-sky-400/15 border-sky-300/35 text-sky-100"
                 title="Playback FFT">
@@ -1765,10 +1733,7 @@
               <button id="liveInputToggleBtn" type="button"
                 class="lg-btn lg-btn-rose px-3.5 py-1.5 text-xs font-semibold"
                 title="Start/stop realtime input through the DSP chain">Start live input</button>
-              <button id="upmix71LiveToggleBtn" type="button"
-                class="lg-btn px-2.5 py-1.5 text-xs font-semibold text-slate-300"
-                title="Send the live input through Virtual Surround instead of your BRIR (settings in the Surround panel)">Virtual
-                Surround: OFF</button>
+              
               <button id="liveResetAudioBtn" type="button" class="lg-btn px-3.5 py-1.5 text-xs font-semibold"
                 title="Force audio-output recovery (rebind + resume, verified). Use when meters move but there is no sound after unplug/replug.">Reset
                 audio output</button>
@@ -1902,7 +1867,7 @@
               </select>
             </label>
             <label class="flex items-center gap-1.5 text-[11px] text-slate-300"
-              title="IR convolution partition latency for the WASM engine (lower = less monitoring latency, more CPU). Overrides the preset IR latency while set here.">
+              title="IR convolution partition latency of the engine (lower = less monitoring latency, more CPU). Overrides the preset IR latency while set here.">
               IR latency
               <select id="liveIrLatencySelect" class="lg-input px-2 py-1 text-[11px] font-mono">
                 <option value="preset" selected>Preset</option>
@@ -2036,320 +2001,13 @@
                 viewBox="0 0 24 24" aria-hidden="true">
                 <path d="M6 3v18M12 3v18M18 3v18M4 8h4M10 15h4M16 10h4" />
               </svg><span class="rail-label">EQ</span></button>
-            <button type="button" data-drawer="surround" data-dock-target="bottom" data-tabs="analyze"
-              aria-expanded="false" aria-controls="bottomDrawer" data-name="Surround"
-              data-desc="Virtual 7.1: upmix to a speaker ring on headphones"
-              aria-description="Virtual 7.1: upmix to a speaker ring on headphones"><svg class="rail-icon" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"
-                style="width:25px;height:25px" viewBox="0 -1 24 24" aria-hidden="true">
-                <g fill="currentColor" stroke="none">
-                  <path transform="rotate(0 12 12.5)" d="M10.3 .5h3.4v2l1.9 2.7H8.4l1.9-2.7z" />
-                  <path transform="rotate(-65 12 12.5)" d="M10.3 .5h3.4v2l1.9 2.7H8.4l1.9-2.7z" />
-                  <path transform="rotate(65 12 12.5)" d="M10.3 .5h3.4v2l1.9 2.7H8.4l1.9-2.7z" />
-                  <path transform="rotate(-130 12 12.5)" d="M10.3 .5h3.4v2l1.9 2.7H8.4l1.9-2.7z" />
-                  <path transform="rotate(130 12 12.5)" d="M10.3 .5h3.4v2l1.9 2.7H8.4l1.9-2.7z" />
-                  <circle cx="12" cy="11" r="2.1" />
-                  <path d="M8.2 17c0-2.3 1.7-3.3 3.8-3.3s3.8 1 3.8 3.3z" />
-                </g>
-              </svg><span class="rail-label">Surround</span></button>
+            
           </div>
         </div>
         <button type="button" class="lg-btn px-2.5 py-1 text-[11px] font-semibold" data-drawer-close>Close</button>
       </div>
       <div class="drawer-body">
-        <div data-drawer-panel="surround" hidden>
-          <div id="upmix71Panel">
-            <div class="flex flex-wrap items-center justify-between gap-2.5 pb-3 border-b border-white/10">
-              <div class="flex flex-wrap items-center gap-2.5">
-                <span
-                  class="lg-pill px-2 py-0.5 text-[10px] font-mono font-bold bg-amber-400/20 border-amber-300/45 text-amber-100">EXPERIMENTAL</span>
-              </div>
-              <button id="upmix71ResetBtn" type="button"
-                class="lg-btn px-2.5 py-1 text-[11px] font-medium text-slate-200"
-                title="Restore the reference E-APO layout defaults">Reset to Default</button>
-            </div>
-            <div class="upmix-cols grid grid-cols-1 xl:grid-cols-12 gap-4 items-stretch mt-3">
-              <div class="xl:col-span-9 space-y-4">
-                <div class="grid grid-cols-1 xl:grid-cols-12 gap-3 items-stretch">
-                  <div class="xl:col-span-4 lg-subcard p-3.5 h-full space-y-2.5">
-                    <div class="flex items-center gap-2 pb-2 border-b border-white/10">
-                      <span class="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0"></span>
-                      <span class="font-mono text-[10px] uppercase tracking-wider text-amber-300/80">Enable</span>
-                    </div>
-                    <p class="text-[11px] text-slate-300/85 leading-snug">
-                      Post-DSP stage following upstream ASH + EQ-APO routing (preamp → upmix/routing →
-                      per-speaker gain/delay → BRIR convolution → sum), then your EQ and effects. Files and
-                      tracks go through it; live input keeps your BRIR unless you switch it on in Live routing. Needs a
-                      loaded ASH listener. WASM worklet core, WebAudio fallback.
-                    </p>
-                    <button id="upmix71EnableBtn" type="button"
-                      class="lg-btn w-full px-3 py-2 text-xs font-semibold text-slate-200"
-                      title="Enable/disable the virtual surround post-stage">Virtual Surround: OFF</button>
-                    <div id="upmix71StatusLine" class="text-[10px] font-mono text-slate-300/80 leading-snug">HRTF: no
-                      listener loaded — pick one in the ASH studio.</div>
-                  </div>
-                  <div class="xl:col-span-4 lg-subcard p-3.5 h-full space-y-2">
-                    <div class="flex items-center gap-2 pb-2 border-b border-white/10">
-                      <span class="w-1.5 h-1.5 rounded-full bg-sky-400 shrink-0"></span>
-                      <span class="font-mono text-[10px] uppercase tracking-wider text-sky-300/80">Source</span>
-                    </div>
-                    <div class="flex items-center justify-between gap-2">
-                      <span class="text-[11px] font-medium text-slate-300/85">Convolution Source</span>
-                      <select id="upmix71SourceSelect" class="lg-input flex-1 min-w-0 px-2 py-1 text-[11px] font-mono"
-                        title="Room BRIR: full ASH synthesis per virtual speaker (room included). HRIR: anechoic preview from the HRTF grid.">
-                        <option value="brir">Room BRIR (ASH set)</option>
-                        <option value="hrir" selected>Anechoic HRIR</option>
-                      </select>
-                    </div>
-                    <div class="flex items-center justify-between gap-2">
-                      <span class="text-[11px] font-medium text-slate-300/85">Profile</span>
-                      <select id="upmix71ProfileSelect" class="lg-input flex-1 min-w-0 px-2 py-1 text-[11px] font-mono"
-                        title="Enhanced: center-pair symmetrization (zero center ITD/ILD) + 10ms dezipper. Exact: upstream ASH + EQ-APO semantics (snapshot Copy, C+SUB, instant gains).">
-                        <option value="enhanced" selected>Enhanced</option>
-                        <option value="exact">Exact (ASH + E-APO)</option>
-                      </select>
-                    </div>
-                    <div id="upmix71BrirMeta" class="text-[10px] font-mono text-slate-400">No room set generated yet.
-                    </div>
-                    <div id="upmix71GenProgressWrap" class="hidden space-y-1.5">
-                      <div class="flex items-center justify-between gap-2 text-[10px] font-mono">
-                        <span id="upmix71GenProgressLabel" class="text-sky-200 truncate">Generating…</span>
-                        <span id="upmix71GenProgressPct" class="text-emerald-200 tabular-nums shrink-0">0%</span>
-                      </div>
-                      <div class="h-2 rounded-full bg-white/10 overflow-hidden shadow-inner">
-                        <div id="upmix71GenProgressBar" class="h-full rounded-full"
-                          style="width:0%;background:linear-gradient(90deg,#38bdf8,#34d399,#a78bfa)"></div>
-                      </div>
-                    </div>
-                    <button id="upmix71GenerateBtn" type="button"
-                      class="lg-btn lg-btn-emerald w-full px-3 py-1.5 text-[11px] font-semibold flex items-center justify-center gap-1.5"
-                      title="Capture 7 speaker pairs from the ASH synthesiser with the room/listener/target settings above (takes a few minutes)">
-                      Generate surround BRIR
-                    </button>
-                    <p class="text-[10px] text-slate-400/85 leading-snug">Uses the ASH studio's room, listener and
-                      target settings; result is cached and restored next visit.</p>
-                    <div class="border-t border-white/10 pt-2 space-y-1.5">
-                      <div class="flex items-center gap-1.5">
-                        <label for="upmix71McFileInput"
-                          class="lg-btn px-2 py-1 text-[10px] font-mono flex-1 text-center cursor-pointer"
-                          title="Multichannel WAV for true 5.1/7.1 and downmix modes (main player is stereo-only)">MC
-                          file…</label>
-                        <input id="upmix71McFileInput" type="file" accept="audio/*,.wav" class="hidden" />
-                        <button id="upmix71McPlayBtn" type="button" class="lg-btn px-2 py-1 text-[10px] font-mono"
-                          title="Play multichannel file through the surround stage">Play</button>
-                        <button id="upmix71McStopBtn" type="button" class="lg-btn px-2 py-1 text-[10px] font-mono"
-                          title="Stop multichannel file">Stop</button>
-                      </div>
-                      <div id="upmix71McMeta" class="text-[10px] font-mono text-slate-400">No MC file loaded
-                        (true/downmix modes).</div>
-                    </div>
-                  </div>
-                  <div class="xl:col-span-4 lg-subcard p-3.5 h-full space-y-3">
-                    <div class="flex items-center gap-2 pb-2 border-b border-white/10">
-                      <span class="w-1.5 h-1.5 rounded-full bg-violet-400 shrink-0"></span>
-                      <span class="font-mono text-[10px] uppercase tracking-wider text-violet-300/80">Upmix</span>
-                    </div>
-                    <div class="grid grid-cols-2 gap-3">
-                      <div>
-                        <label for="upmix71LayoutSelect" class="block text-slate-300/85 mb-1 text-[11px]">Audio
-                          Channels</label>
-                        <select id="upmix71LayoutSelect" class="lg-input w-full px-2 py-1.5 text-xs font-mono"
-                          title="ASH/E-APO audio channel mode. True/downmix modes take a multichannel file (below); stereo modes use the main player.">
-                          <option value="upmix71" selected>2.0 → 7.1 Upmix</option>
-                          <option value="2.0">2.0 Stereo</option>
-                          <option value="upmix51">2.0 → 5.1 Upmix</option>
-                          <option value="true51">5.1 (6ch in)</option>
-                          <option value="true71">7.1 (8ch in)</option>
-                          <option value="downmix71">7.1 Downmix</option>
-                        </select>
-                      </div>
-                      <div>
-                        <label for="upmix71PreampInput" class="block text-slate-300/85 mb-1 text-[11px]">Preamp
-                          (dB)</label>
-                        <div class="flex items-center gap-2">
-                          <input id="upmix71PreampInput" type="number" value="0" min="-100" max="20" step="0.1"
-                            class="lg-input w-full px-2 py-1.5 text-right font-mono text-xs" />
-                          <label class="flex items-center gap-1.5 shrink-0 cursor-pointer"
-                            title="Prevent All Clipping: normalize the 2.0 summed peak to 0 dB">
-                            <input id="upmix71AutoPreampCheck" type="checkbox" checked
-                              class="w-3.5 h-3.5 rounded accent-amber-400" />
-                            <span class="text-[10px] text-slate-300">Auto</span>
-                          </label>
-                        </div>
-                      </div>
-                    </div>
-                    <div id="upmix71AutoModeRow" class="flex items-center justify-between gap-2 mt-2">
-                      <span class="text-[11px] font-medium text-slate-300/85">Auto band</span>
-                      <select id="upmix71AutoModeSelect" class="lg-input flex-1 min-w-0 px-2 py-1 text-[11px] font-mono"
-                        title="Upstream AUTO_GAIN_METHODS band for the 2.0 peak estimate">
-                        <option value="all" selected>Prevent All Clipping</option>
-                        <option value="low">Low-frequency band</option>
-                        <option value="mid">Mid-frequency band</option>
-                      </select>
-                    </div>
-                    <div class="flex items-center gap-2 mt-2.5">
-                      <select id="upmix71LayoutPresetSelect"
-                        class="lg-input flex-1 min-w-0 px-2 py-1 text-[11px] font-mono"
-                        title="Choose a speaker layout. The chosen preset stays selected until you manually change a speaker position/mute. Room-BRIR directions are baked at generation, so regenerate after changing layout.">
-                        <option value="" selected>Layout preset…</option>
-                        <option value="tslike">TS-like spacious (measured)</option>
-                        <option value="reference">Reference 7.1</option>
-                        <option value="itu51">ITU-style 5.1</option>
-                        <option value="wide">Wide fronts</option>
-                        <option value="narrow">Narrow fronts</option>
-                      </select>
-                      <button id="upmix71CalibrateBtn" type="button"
-                        class="lg-btn px-2 py-1 text-[11px] font-mono shrink-0"
-                        title="Measures when sound first reaches each ear from each virtual speaker, then adds tiny per-speaker delays so those first arrivals line up. It does not change volume or speaker positions.">Align
-                        speaker timing</button>
-                    </div>
-                    <div class="border-t border-white/10 pt-3 mt-3">
-                      <div class="grid grid-cols-2 gap-x-3 gap-y-2.5 text-[11px]">
-                        <div class="col-span-2">
-                          <label for="upmix71MethodSelect" class="block text-slate-300/85 mb-1">Upmixing Method</label>
-                          <select id="upmix71MethodSelect"
-                            class="lg-input w-full min-w-0 px-2 py-1 text-[11px] font-mono"
-                            title="B: upstream duplication + separation (difference sides/rears); A: plain duplication">
-                            <option value="B" selected>B: Duplication + Separation</option>
-                            <option value="A">A: Duplication</option>
-                          </select>
-                        </div>
-                        <div>
-                          <label for="upmix71SideDelayInput" class="block text-slate-300/85 mb-1">Side Delay
-                            (samples)</label>
-                          <div class="flex items-center gap-1.5">
-                            <input id="upmix71SideDelayInput" type="number" value="0" min="0" max="512" step="1"
-                              class="lg-input flex-1 min-w-0 px-2 py-1 text-right font-mono text-[11px]" />
-                            <span id="upmix71SideDelayMs" class="font-mono text-slate-400 w-14 shrink-0">0.00 ms</span>
-                          </div>
-                        </div>
-                        <div>
-                          <label for="upmix71RearDelayInput" class="block text-slate-300/85 mb-1">Rear Delay
-                            (samples)</label>
-                          <div class="flex items-center gap-1.5">
-                            <input id="upmix71RearDelayInput" type="number" value="10" min="0" max="512" step="1"
-                              class="lg-input flex-1 min-w-0 px-2 py-1 text-right font-mono text-[11px]" />
-                            <span id="upmix71RearDelayMs" class="font-mono text-slate-400 w-14 shrink-0">0.21 ms</span>
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-                <div class="lg-subcard p-3.5">
-                  <div class="flex items-center gap-2 pb-2 border-b border-white/10 mb-3">
-                    <span class="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0"></span>
-                    <span class="font-mono text-[10px] uppercase tracking-wider text-emerald-300/80">Speakers</span>
-                  </div>
-                  <div class="grid grid-cols-1 xl:grid-cols-2 gap-4 items-start">
-                    <div class="min-w-0 overflow-x-auto">
-                      <table class="w-full table-fixed text-[11px]">
-                        <colgroup>
-                          <col style="width:16%" />
-                          <col style="width:14%" />
-                          <col style="width:24%" />
-                          <col style="width:23%" />
-                          <col style="width:23%" />
-                        </colgroup>
-                        <thead>
-                          <tr class="text-left text-slate-400 border-b border-white/10">
-                            <th class="py-1 pr-2 font-medium">Channel</th>
-                            <th class="py-1 pr-2 font-medium">Mute</th>
-                            <th class="py-1 pr-2 font-medium">Gain (dB)</th>
-                            <th class="py-1 pr-2 font-medium">Elevation (°)</th>
-                            <th class="py-1 font-medium">Azimuth (°)</th>
-                          </tr>
-                        </thead>
-                        <tbody id="upmix71ChannelRowsL"></tbody>
-                      </table>
-                    </div>
-                    <div class="min-w-0">
-                      <div class="overflow-x-auto">
-                        <table class="w-full table-fixed text-[11px]">
-                          <colgroup>
-                            <col style="width:16%" />
-                            <col style="width:14%" />
-                            <col style="width:24%" />
-                            <col style="width:23%" />
-                            <col style="width:23%" />
-                          </colgroup>
-                          <thead>
-                            <tr class="text-left text-slate-400 border-b border-white/10">
-                              <th class="py-1 pr-2 font-medium">Channel</th>
-                              <th class="py-1 pr-2 font-medium">Mute</th>
-                              <th class="py-1 pr-2 font-medium">Gain (dB)</th>
-                              <th class="py-1 pr-2 font-medium">Elevation (°)</th>
-                              <th class="py-1 font-medium">Azimuth (°)</th>
-                            </tr>
-                          </thead>
-                          <tbody id="upmix71ChannelRowsR"></tbody>
-                        </table>
-                      </div>
-                      <div
-                        class="lg-subcard p-3 mt-3 flex items-center justify-between text-[11px] font-mono text-slate-300/85">
-                        <span>Peak Gain (dB)</span><span>2.0 <span id="upmix71Peak20"
-                            class="text-slate-100">0.0</span></span>
-                        <span>5.1 <span id="upmix71Peak51" class="text-slate-100">—</span></span>
-                        <span>7.1 <span id="upmix71Peak71" class="text-slate-100">—</span></span>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              </div>
-              <div class="xl:col-span-3 lg-subcard p-3.5 flex flex-col min-h-[260px]">
-                <div class="flex items-center gap-2 pb-2 border-b border-white/10">
-                  <span class="w-1.5 h-1.5 rounded-full bg-orange-400 shrink-0"></span>
-                  <span class="font-mono text-[10px] uppercase tracking-wider text-orange-300/80">Layout</span>
-                </div>
-                <div class="flex-1 flex items-center justify-center w-full">
-                  <div id="upmix71Diagram" class="w-full flex justify-center" aria-hidden="true"></div>
-                </div>
-                <div class="border-t border-white/10 pt-1">
-                  <div class="mt-2">
-                    <label for="upmix71FrontDirectInput" class="block text-slate-300/85 mb-1 text-[11px]">Fronts direct
-                      (dB)</label>
-                    <div class="flex items-center gap-1.5">
-                      <input id="upmix71FrontDirectInput" type="range" min="-12" max="0" step="0.5" value="0"
-                        class="lg-range flex-1 min-w-0"
-                        title="Attenuates only the measured direct arrival on FL/FR/C (window derived per path from the IR peak); tail and surrounds untouched. 0 = unchanged. More negative = fronts feel farther (lower direct/reverberant ratio)." />
-                      <span id="upmix71FrontDirectVal" class="font-mono text-slate-300 w-14 shrink-0 text-[11px]">0.0
-                        dB</span>
-                    </div>
-                  </div>
-                  <div class="mt-2">
-                    <label for="upmix71CenterDirectInput" class="block text-slate-300/85 mb-1 text-[11px]">Center
-                      pull-back</label>
-                    <div class="flex items-center gap-1.5">
-                      <input id="upmix71CenterDirectInput" type="range" min="0" max="18" step="0.5" value="0"
-                        class="lg-range flex-1 min-w-0"
-                        title="Enhanced only: makes only the real center speaker sound farther/spacious by reducing its direct sound (not its volume). Slide right to pull the center back; 0 dB is the native center. Left/right speakers are unchanged." />
-                      <span id="upmix71CenterDirectVal" class="font-mono text-slate-300 w-14 shrink-0 text-[11px]">0.0
-                        dB</span>
-                    </div>
-                    <div class="text-[10px] text-slate-400/80 leading-snug">Right = center farther. 0 = native. Enhanced
-                      only.</div>
-                  </div>
-                  <label class="flex items-center gap-1.5 mt-2 cursor-pointer"
-                    title="Enhanced profile: seeded allpass diffusion of each BRIR's late tail (measured early/late boundary per path). Direct/early cues and magnitudes preserved; decorrelates interaural/spatial reverb. No effect in Exact profile or on short HRIRs.">
-                    <input id="upmix71DecorrelateCheck" type="checkbox" checked
-                      class="w-3.5 h-3.5 rounded accent-amber-400" />
-                    <span class="text-[11px] text-slate-300/85">Decorrelate reverb tails (Enhanced)</span>
-                  </label>
-                  <label class="flex items-center gap-1.5 mt-2 cursor-pointer"
-                    title="Enhanced stereo modes only: mathematically pre-sums the seven virtual speakers into two L/R basis convolutions. Gains, mutes and delays are baked into rebuilt sums; true multichannel and Exact modes always use the expanded graph.">
-                    <input id="upmix71CollapseCheck" type="checkbox" checked
-                      class="w-3.5 h-3.5 rounded accent-amber-400" />
-                    <span class="text-[11px] text-slate-300/85">Collapsed stereo paths (Enhanced)</span>
-                  </label>
-                  <label class="flex items-center gap-1.5 mt-2 cursor-pointer"
-                    title="Uses the 512-sample-partition SIMD WASM core: fewer spectral operations on long BRIRs, with roughly 512 samples (10.7 ms at 48 kHz) of added block latency. Falls back to the standard core if the efficient variant cannot load.">
-                    <input id="upmix71EfficientCheck" type="checkbox" class="w-3.5 h-3.5 rounded accent-amber-400" />
-                    <span class="text-[11px] text-slate-300/85">Efficient core (+512 spl latency)</span>
-                  </label>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
+        
         <div data-drawer-panel="peq">
           <div id="peqWorkbenchSection" class="space-y-4">
             <div class="flex flex-wrap items-center gap-2">

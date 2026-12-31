@@ -4,7 +4,7 @@
 use app_core::assets::TargetKind;
 use js_sys::Float64Array;
 
-use super::{engine, graph, state::{grid, sample_rate, target, GRID_SIZE}, surround, undo};
+use super::{engine, graph, state::{grid, sample_rate, target, GRID_SIZE}, undo};
 use crate::{js::*, obj};
 
 /// Whether the stage and the section it is in are on.
@@ -37,7 +37,6 @@ pub fn curve_available(key: &str) -> bool {
         "netEqCurve" => has_apo() || s.bool("preset"),
         "preEqChain" => has_apo(),
         "brirPaths" => s.bool("brirLoaded"),
-        "surroundDf" => s.at("computed.surroundDf").truthy(),
         _ => true,
     }
 }
@@ -82,12 +81,6 @@ fn analyze() -> Option<Analysis> {
         }
     }
 
-    // Surround: 1 = on without its spectra, 2 = with them (magSqL, magSqR).
-    let surround = s.at("upmix71.enabled").truthy();
-    let aggregate = surround::aggregate();
-    let mode = surround as i32 + aggregate.is_some() as i32;
-    let mags = aggregate.as_ref().map_or(vec![], |a| [a.left.as_slice(), &a.right].concat());
-
     let (kind, slope, (tf, td)): (i32, f64, (Vec<f64>, Vec<f64>)) = match &target().kind {
         TargetKind::Flat => (0, 0.0, Default::default()),
         TargetKind::Tilt { db_per_oct } => (1, *db_per_oct, Default::default()),
@@ -127,17 +120,14 @@ fn analyze() -> Option<Analysis> {
         if want_paths { paths.as_mut_ptr() as usize } else { 0 },
         meta.as_mut_ptr() as usize,
         o[8], o[9],
-        mode, opt(&mags), aggregate.as_ref().map_or(0.0, |a| a.norm),
+        // The web app's upmix, which is not here.
+        0, 0, 0.0,
     );
     if rc != 1 {
         return None;
     }
 
     let path = |i: usize| js64(&paths[i * N..(i + 1) * N]);
-    let surround_df = aggregate.map_or(NULL, |a| {
-        let db: Vec<f64> = a.mean.iter().map(|m| 10.0 * (m * a.mean_norm).max(1e-30).log10()).collect();
-        obj! { "avg" => js64(&smooth(&db, octaves, power)) }
-    });
     let [rmse, match_pct, left, right, has_balance, balance, norm, _] = meta;
     let computed = obj! {
         "baseL" => js64(&out[0]), "baseR" => js64(&out[1]),
@@ -146,7 +136,6 @@ fn analyze() -> Option<Analysis> {
         "finalL" => js64(&out[4]), "finalR" => js64(&out[5]),
         "targetCurve" => js64(&out[6]),
         "brirPaths" => if want_paths { obj! { "LL" => path(0), "LR" => path(1), "RL" => path(2), "RR" => path(3) } } else { NULL },
-        "surroundDf" => surround_df,
         "targetRmseDb" => rmse,
         "targetMatchPct" => match_pct,
     };
@@ -157,17 +146,6 @@ fn analyze() -> Option<Analysis> {
         right: right as usize,
         balance: (has_balance != 0.0).then_some(balance),
     })
-}
-
-fn smooth(db: &[f64], octaves: f64, power: bool) -> Vec<f64> {
-    let step = (grid()[1] / grid()[0]).log2();
-    let sigma_bins = octaves / (2.0 * (2.0 * std::f64::consts::LN_2).sqrt()) / step;
-    if octaves <= 1e-5 || sigma_bins < 0.25 {
-        return db.to_vec();
-    }
-    let mut out = vec![0.0; db.len()];
-    ash_core::spectrum::octave_smoothing(db, step, octaves, power, &mut out);
-    out
 }
 
 fn mean_1k(db: &[f64]) -> f64 {
@@ -185,9 +163,6 @@ fn show(a: &Analysis, skip_audio: bool) {
 
     let mut badge = format!("Target RMSE: {} dB ", fix(a.rmse, 2));
     badge += &if empty { "(flat)".to_string() } else { format!("(±1.5dB: {}%)", fix(a.match_pct, 1)) };
-    if s.at("upmix71.enabled").truthy() {
-        badge += if surround::aggregate().is_some() { " · Virtual Surround DF" } else { " · Virtual Surround (HRIR)" };
-    }
     text_of("complianceBadge", &badge);
 
     for (side, name, count, net, on) in [

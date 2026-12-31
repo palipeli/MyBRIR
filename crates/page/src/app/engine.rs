@@ -54,14 +54,6 @@ fn playing() -> bool {
     live::sounding() || spatial_playing() || (file_playing() && quick::engine(|e| e.track_loaded()) == Some(true))
 }
 
-/// Ramp an AudioParam without a click. The live input's gains are in `sound::settings`; this is
-/// for the players, which have no nodes here yet.
-pub fn glide(node: &J, value: f64, seconds: f64) {
-    if let (Some(ctx), true) = (ctx(), node.some()) {
-        node.get("gain").call("setTargetAtTime", args![value, ctx.f64("currentTime"), seconds]);
-    }
-}
-
 pub fn db_gain(db: f64) -> f64 {
     10f64.powf(db / 20.0)
 }
@@ -238,9 +230,6 @@ pub fn schedule() {
 
 /// For sound that is binaural already (surround, spatial player): not here yet.
 pub async fn sync_binaural() {}
-
-/// As above: there is one chain.
-pub fn set_main_connected(_connected: bool) {}
 
 fn stop_tick() {
     if let (Some(timer), Some(w)) = (TICK.take(), web_sys::window()) {

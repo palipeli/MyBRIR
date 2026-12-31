@@ -15,11 +15,6 @@ pub struct Source {
     pub id: String,
 }
 
-/// The web app's surround and Spatial nodes are worklets.
-pub async fn add_worklet(_: &J) -> R<()> {
-    Err(error("not in the Mac app yet"))
-}
-
 /// Like an AudioBuffer: channels by `getChannelData`.
 pub fn buffer(channels: Vec<Vec<f32>>, rate: f64) -> J {
     let list: J = channels.iter().map(|c| J::from(Float32Array::from(c.as_slice()))).collect();

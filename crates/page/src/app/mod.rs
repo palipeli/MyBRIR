@@ -27,13 +27,11 @@ pub mod quick;
 pub mod simd;
 pub(crate) mod sound;
 mod state;
-pub mod surround;
 pub mod toast;
 pub(crate) mod undo;
 
 use crate::js::*;
 
-pub use briq::add_worklet;
 pub use state::grid;
 
 /// Before the islands: they read the state and call these functions.
@@ -61,7 +59,6 @@ pub fn init() {
     ash_data::init();
     ash_synth::init();
     mushra::init();
-    surround::init();
     undo::init();
 }
 

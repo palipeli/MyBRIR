@@ -458,37 +458,6 @@ pub fn direction_fix(choice: &str) -> J {
     }
 }
 
-/// Index of the measured direction nearest to the wanted one. As upstream, the fix
-/// is applied to the wanted angles and azimuths do not wrap.
-pub fn nearest_direction(positions: &[f64], azimuth: f64, elevation: f64, choice: &str) -> usize {
-    let (mut az, mut el) = (azimuth, elevation);
-    let turn = |a: f64| a.rem_euclid(360.0);
-    match choice {
-        "flip_azimuth" => az = turn(-az),
-        "front_back" => az = turn(az + 180.0),
-        "back_cw_start" => az = turn(-turn(az + 180.0)),
-        "left_start" => az = turn(az + 90.0),
-        "right_start" => az = turn(az - 90.0),
-        "invert_elevation" => el = -el,
-        _ => {
-            let fix = direction_fix(choice);
-            if fix.get("az").some() {
-                az = turn(az + fix.f64("az"));
-            }
-            el += fix.f64_or("el", 0.0);
-        }
-    }
-    el = el.clamp(-90.0, 90.0);
-    let far = |p: &[f64]| (p[0] - az).powi(2) + (p[1] - el).powi(2);
-    let mut best = (f64::INFINITY, 0);
-    for (i, p) in positions.chunks_exact(3).enumerate() {
-        if far(p) < best.0 {
-            best = (far(p), i);
-        }
-    }
-    best.1
-}
-
 // --- What a generation gives back and loads again (idle memory) ---
 
 /// The big part of a listener or room file goes; it is loaded again when needed.

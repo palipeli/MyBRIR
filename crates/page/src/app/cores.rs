@@ -9,7 +9,7 @@
 use js_sys::{Float32Array, Uint8Array};
 use wasm_bindgen::JsValue;
 
-use super::{ash_data, ash_synth, brir, heap::Heap, surround};
+use super::{ash_data, ash_synth, brir, heap::Heap};
 use crate::{args, js::*, obj};
 
 thread_local! {
@@ -23,23 +23,6 @@ thread_local! {
 /// The `?v=` of all assets; index.html sets it.
 pub fn version() -> String {
     VERSION.with(String::clone)
-}
-
-/// Absolute URL of an asset, with the version.
-pub fn versioned(path: &str) -> String {
-    let base = doc().str("baseURI");
-    match web_sys::Url::new_with_base(&format!("{path}?v={}", version()), &base) {
-        Ok(url) => url.href(),
-        Err(_) => path.into(),
-    }
-}
-
-pub async fn fetch_bytes(path: &str) -> R {
-    let res = win().ask("fetch", args![versioned(path)]).await?;
-    if !res.bool("ok") {
-        return Err(error(&format!("{path}: {}", res.f64("status"))));
-    }
-    res.ask("arrayBuffer", &[]).await
 }
 
 fn holder() -> J {
@@ -63,7 +46,7 @@ fn unavailable(what: &str) -> JsValue {
 
 /// Drop the instance and its module; later if something uses them.
 pub fn settle_ash() {
-    if ash_synth::busy() || surround::building() {
+    if ash_synth::busy() {
         return renew_ash_soon();
     }
     holder().set("ex", NULL);

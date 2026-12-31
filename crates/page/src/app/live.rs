@@ -494,7 +494,6 @@ fn init_power() {
             crate::spatial::on_hidden();
             crate::graph_render::on_hidden();
             crate::meters::on_hidden();
-            super::surround::on_hidden();
         } else {
             crate::graph_render::on_visible();
         }

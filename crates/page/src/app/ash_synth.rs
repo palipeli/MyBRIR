@@ -10,7 +10,7 @@ use std::{cell::{Cell, RefCell}, rc::Rc};
 use gloo_timers::callback::Timeout;
 use js_sys::Float64Array;
 
-use super::{ash_data::{self as data, ash}, brir, cores, engine, export, files, persist, state::sample_rate, surround, toast, undo};
+use super::{ash_data::{self as data, ash}, brir, cores, engine, export, files, persist, state::sample_rate, toast, undo};
 use crate::{args, js::*, obj};
 
 const FS: f64 = 44100.0;
@@ -124,7 +124,7 @@ fn release_responses() {
 /// The impulse responses of a listener (40 MB for a dense one) are only read to build
 /// its grid: they go ten seconds after they came, however many edits follow.
 fn release_responses_later() {
-    if busy() || surround::building() {
+    if busy() {
         return after(1000, release_responses_later);
     }
     RESPONSES_DUE.set(false);
@@ -579,7 +579,6 @@ async fn generate_changed(revision: u32) {
             return; // no file chosen yet; its upload generates
         }
     }
-    surround::grid_built().await; // it uses the same workers
     if revision == REVISION.get() {
         generate_shown(Request { auto: Some(revision), ..Default::default() }).await;
     }
@@ -711,8 +710,6 @@ pub async fn capture_pairs(dirs: J, gains: J, rate: f64, everywhere: bool, progr
     if rates.get("options").iter().any(|o| o.str("value").parse() == Ok(rate)) {
         rates.set("value", num_text(rate));
     }
-    // Both use the worker pool.
-    surround::grid_built().await;
     let n = dirs.len();
     let capture = generate(Request { background: true, capture: Some((dirs, gains)), progress, ..Default::default() }).await?;
     if capture.get("pairs").len() < n {
@@ -762,7 +759,6 @@ async fn own_listener(file: J) -> R<String> {
     let sofa = data::parse_sofa(&file, &name).await?;
     data::use_own_listener(&sofa, &name);
     persist::keep_upload("userSofa", &file);
-    surround::listener_changed();
     uploaded();
     Ok(format!("Loaded local listener SOFA: {name}"))
 }

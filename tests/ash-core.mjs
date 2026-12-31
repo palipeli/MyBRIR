@@ -1,15 +1,14 @@
 #!/usr/bin/env node
-// ash-core WASM unit gates: kernel equivalence vs the JS reference kernels
+// ash-core unit gates: kernel equivalence vs the JS reference kernels
 // copied here as oracles. Run: node tests/ash-core.mjs
 // Gate: rel. RMS <= -80 dB (target -90) unless a case is exact by design.
+import { core } from "./native-core.mjs";
 import { readFileSync } from "fs";
 import { fileURLToPath } from "url";
 import path from "path";
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
-const wasmPath = path.join(root, "vendor/ash-core", "ash-core-simd.wasm"); // SIMD-only build
-const bytes = readFileSync(wasmPath);
-const { instance } = await WebAssembly.instantiate(bytes, {});
+const instance = { exports: core("ash") };
 const ex = instance.exports;
 if (ex.abi_version() !== 2) { console.error("ABI mismatch (want 2)"); process.exit(1); }
 
@@ -424,11 +423,11 @@ for (const n of [256, 4096, 65536, 262144]) {
   check(`fft_forward n=${n} re`, gotRe, rRe, n >= 262144 ? -80 : -90);
   check(`fft_forward n=${n} im`, gotIm, rIm, n >= 262144 ? -80 : -90);
   if (n === 65536) {
-    bench("wasm fft 65536", 30, () => { const A = allocWrite(Float32Array, x); const I = allocWrite(Float32Array, new Float32Array(n)); ex.fft_forward(A.ptr, I.ptr, n, 0); free(A); free(I); });
+    bench("native fft 65536", 30, () => { const A = allocWrite(Float32Array, x); const I = allocWrite(Float32Array, new Float32Array(n)); ex.fft_forward(A.ptr, I.ptr, n, 0); free(A); free(I); });
     bench("js fft 65536", 30, () => { const R = Float64Array.from(x); const I = new Float64Array(n); computeRadix2FFT(R, I); });
   }
   if (n === 262144) {
-    bench("wasm fft 262144", 10, () => { const A = allocWrite(Float32Array, x); const I = allocWrite(Float32Array, new Float32Array(n)); ex.fft_forward(A.ptr, I.ptr, n, 0); free(A); free(I); });
+    bench("native fft 262144", 10, () => { const A = allocWrite(Float32Array, x); const I = allocWrite(Float32Array, new Float32Array(n)); ex.fft_forward(A.ptr, I.ptr, n, 0); free(A); free(I); });
     bench("js fft 262144", 10, () => { const R = Float64Array.from(x); const I = new Float64Array(n); computeRadix2FFT(R, I); });
   }
 }
@@ -451,7 +450,7 @@ for (const n of [512, 65536]) {
   const back = O.read().slice(); free(HR); free(HI); free(O);
   check(`irfft_half roundtrip n=${n}`, back, x, -90);
   if (n === 65536) {
-    bench("wasm rfft 65536", 30, () => { const A2 = allocWrite(Float32Array, x); const R2 = allocOut(Float32Array, n / 2 + 1); const I2 = allocOut(Float32Array, n / 2 + 1); ex.rfft_forward(A2.ptr, n, R2.ptr, I2.ptr); free(A2); free(R2); free(I2); });
+    bench("native rfft 65536", 30, () => { const A2 = allocWrite(Float32Array, x); const R2 = allocOut(Float32Array, n / 2 + 1); const I2 = allocOut(Float32Array, n / 2 + 1); ex.rfft_forward(A2.ptr, n, R2.ptr, I2.ptr); free(A2); free(R2); free(I2); });
     bench("js rfft(mag) 65536", 30, () => { rfftMagRef(Float64Array.from(x), n); });
   }
 }
@@ -510,7 +509,7 @@ const sosFlat = new Float64Array(sosSections.flatMap(s => [s.b0, s.b1, s.b2, s.a
   ex.gaussian_smooth_full(A.ptr, data.length, K.ptr, kernel.length, O.ptr);
   const got = O.read().slice(); free(A); free(K); free(O);
   check("gaussian_smooth_full sigma=37.5", got, gaussianSmoothRef(Float64Array.from(data), sigma), -90);
-  bench("wasm gaussian n=32769 sigma~145 (kernel 1163)", 3, () => {
+  bench("native gaussian n=32769 sigma~145 (kernel 1163)", 3, () => {
     const d2 = new Float32Array(32769); const { kernel: k2 } = gaussianKernelExtRef(Float64Array.from(d2), 145);
     const A2 = allocWrite(Float32Array, d2); const K2 = allocWrite(Float32Array, Float32Array.from(k2)); const O2 = allocOut(Float32Array, d2.length);
     ex.gaussian_smooth_full(A2.ptr, d2.length, K2.ptr, k2.length, O2.ptr); free(A2); free(K2); free(O2);
@@ -551,7 +550,7 @@ const sosFlat = new Float64Array(sosSections.flatMap(s => [s.b0, s.b1, s.b2, s.a
     const got = O.read().slice(); free(A); free(O);
     check(`build_min_phase_filter ${mode}`, got, buildMinPhaseRef(mag, dfNf, truncLen, mode), -80);
   }
-  bench("wasm build_min_phase 65536", 10, () => {
+  bench("native build_min_phase 65536", 10, () => {
     const A = allocWrite(Float64Array, mag); const O = allocOut(Float32Array, 1024);
     ex.build_min_phase_filter(A.ptr, nB, dfNf, 1024, 0, O.ptr, 1024); free(A); free(O);
   });
@@ -584,7 +583,7 @@ const sosFlat = new Float64Array(sosSections.flatMap(s => [s.b0, s.b1, s.b2, s.a
     const ref = normalizeBandOracle(chans, fsA, nfftN, 600, 1400, segN);
     const okSum = Math.abs(vals[0] - ref.sumDb) <= Math.max(1e-6, Math.abs(ref.sumDb) * 1e-4);
     const okCnt = vals[1] === ref.count;
-    console.log(`${okSum && okCnt ? "PASS" : "FAIL"} normalize_band_db_sum: wasm [${vals[0]}, ${vals[1]}] ref [${ref.sumDb}, ${ref.count}]`);
+    console.log(`${okSum && okCnt ? "PASS" : "FAIL"} normalize_band_db_sum: native [${vals[0]}, ${vals[1]}] ref [${ref.sumDb}, ${ref.count}]`);
     if (!(okSum && okCnt)) failures++;
   }
   // build_parametric_eq: smooth synthetic target must fit to low cost
@@ -607,7 +606,7 @@ const sosFlat = new Float64Array(sosSections.flatMap(s => [s.b0, s.b1, s.b2, s.a
     const ok = finite && got.length === 8192 && isFinite(cost) && cost < 100 && rms > 0;
     console.log(`${ok ? "PASS" : "FAIL"} build_parametric_eq: cost=${cost.toFixed(3)} (${dt.toFixed(1)} ms) impulseRms=${rms.toExponential(2)}`);
     if (!ok) failures++;
-    bench("wasm parametric_eq", 3, () => {
+    bench("native parametric_eq", 3, () => {
       const A2 = allocWrite(Float64Array, inv); const O2 = allocOut(Float32Array, 8192);
       ex.build_parametric_eq(A2.ptr, nB, 10, 19500, O2.ptr, 8192); free(A2); free(O2);
     });
@@ -654,7 +653,7 @@ const sosFlat = new Float64Array(sosSections.flatMap(s => [s.b0, s.b1, s.b2, s.a
       const got = O.read().slice(); free(A); free(O);
       check(`octave_smoothing oct=${oct} ${dom}`, got, octaveSmoothingRef(arr, oct, dom, stepOct), -100);
     }
-    bench("wasm octave_smoothing 1oct", 200, () => {
+    bench("native octave_smoothing 1oct", 200, () => {
       const A = allocWrite(Float64Array, arr); const O = allocOut(Float64Array, 1024);
       ex.octave_smoothing(A.ptr, 1024, stepOct, 1, 0, O.ptr); free(A); free(O);
     });
@@ -687,7 +686,7 @@ const sosFlat = new Float64Array(sosSections.flatMap(s => [s.b0, s.b1, s.b2, s.a
   check("eq_design", new Float32Array(ex.memory.buffer, ex.eq_ptr(), len).slice(), ref, -80);
   if (len !== ref.length) { console.log(`FAIL eq_design length ${len}`); failures++; }
   const design = () => ex.eq_design(A.ptr, P.ptr, 0, 0, T.ptr, 600, 0);
-  bench("wasm eq_design (warm curve)", 20, design);
+  bench("native eq_design (warm curve)", 20, design);
   const designBits = () => {
     const size = design();
     return new Uint32Array(ex.memory.buffer, ex.eq_ptr(), size).slice();
@@ -744,7 +743,7 @@ const sosFlat = new Float64Array(sosSections.flatMap(s => [s.b0, s.b1, s.b2, s.a
   else check("resample_poly 48k->44.1k", got, ref, -85);
 }
 
-// The fused pair against JS scaling followed by two independent WASM
+// The fused pair against JS scaling followed by two independent native
 // resamples, including boundaries, signed zeros and all phases.
 for (const rate of [44100, 48000, 96000]) {
   const { up, down, halfLen, taps } = resampleDesignRef(44100, rate);
@@ -808,7 +807,7 @@ for (const rate of [44100, 48000, 96000]) {
     free(A); free(B); free(C);
     const ref = lufsRef(L, R, fs);
     const ok = Math.abs(got - ref) < 0.05;
-    console.log(`${ok ? "PASS" : "FAIL"} lufs fs=${fs} len=${n}: wasm ${got.toFixed(4)} ref ${ref.toFixed(4)} diff ${Math.abs(got - ref).toFixed(5)} LU`);
+    console.log(`${ok ? "PASS" : "FAIL"} lufs fs=${fs} len=${n}: native ${got.toFixed(4)} ref ${ref.toFixed(4)} diff ${Math.abs(got - ref).toFixed(5)} LU`);
     if (!ok) failures++;
   }
 }

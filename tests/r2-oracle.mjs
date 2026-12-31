@@ -1,11 +1,12 @@
 // R2 oracle gate: Rust ports in ash-core/app-core must reproduce the JS
 // originals. Part 1 (B5): ash-core `analyze_chain` vs the real JS
 // `recalculateAll` (vm-loaded calculation-engine.js with glue backed by
-// the same ash-core wasm kernels the browser uses).
+// the app's own ash-core kernels).
 // Further parts (app-core parsers/mushra/exporters/undo/main-corrections)
 // are appended below as those ports land.
 //
 // Usage: node tests/r2-oracle.mjs
+import { core } from "./native-core.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import vm from "node:vm";
@@ -25,8 +26,7 @@ const maxAbsDiff = (a, b) => {
 };
 
 // --- ash-core instance + thin FFI glue (signatures per js/ash-worker-pool.js)
-const ashBytes = fs.readFileSync(path.join(ROOT, "vendor", "ash-core", "ash-core-simd.wasm"));
-const { instance: ashInst } = await WebAssembly.instantiate(ashBytes, {});
+const ashInst = { exports: core("ash") };
 const ex = ashInst.exports;
 ex.init();
 const mem64 = () => new Float64Array(ex.memory.buffer);
@@ -42,7 +42,7 @@ function callF64(fn, arrs, n, scalarArgs = []) {
   return { ptrs, run: () => { fn(...scalarArgs, ...ptrs); }, outs };
 }
 
-function evalPchipBatchWasm(points, queries) {
+function evalPchipBatchNative(points, queries) {
   if (!points?.length || !queries?.length) return null;
   const n = points.length;
   const pf = ex.alloc_bytes(n * 8), pd = ex.alloc_bytes(n * 8);
@@ -58,7 +58,7 @@ function evalPchipBatchWasm(points, queries) {
     ex.free_bytes(qP, queries.length * 8); ex.free_bytes(oP, queries.length * 8);
   }
 }
-function applyOctaveSmoothingWasm(dbArr, octaves, domain = "power") {
+function applyOctaveSmoothingNative(dbArr, octaves, domain = "power") {
   if (!octaves || octaves <= 1e-5) return null;
   const stepOct = Math.log2(freqGridRef[1] / freqGridRef[0]);
   const sigma = (octaves / (2 * Math.sqrt(2 * Math.LN2))) / stepOct;
@@ -70,7 +70,7 @@ function applyOctaveSmoothingWasm(dbArr, octaves, domain = "power") {
     return Float64Array.from(new Float64Array(ex.memory.buffer, oP, n));
   } finally { freeArr(iP, n); ex.free_bytes(oP, n * 8); }
 }
-function designBiquadWasm(typeCode, f0, gainDb, q, fs) {
+function designBiquadNative(typeCode, f0, gainDb, q, fs) {
   const oP = ex.alloc_bytes(40);
   try {
     if (!ex.design_biquad(typeCode, Number(f0) || 0, Number(gainDb) || 0, Number(q) || 0, fs, oP)) return null;
@@ -78,7 +78,7 @@ function designBiquadWasm(typeCode, f0, gainDb, q, fs) {
     return { b0: o[0], b1: o[1], b2: o[2], a1: o[3], a2: o[4] };
   } finally { ex.free_bytes(oP, 40); }
 }
-function firstOrderShelfWasm(fc, gainDb, fs) {
+function firstOrderShelfNative(fc, gainDb, fs) {
   const oP = ex.alloc_bytes(24);
   try {
     if (!ex.first_order_shelf(Number(fc) || 0, Number(gainDb) || 0, fs, oP)) return null;
@@ -86,8 +86,8 @@ function firstOrderShelfWasm(fc, gainDb, fs) {
     return { b0: o[0], b1: o[1], a1: o[2] };
   } finally { ex.free_bytes(oP, 24); }
 }
-function evalFirstOrderDbWasm(b0, b1, a1, f, fs) { return ex.eval_first_order_db(b0, b1, a1, f, fs); }
-function evalBiquadGridDbWasm(c, cosW, sinW, cos2W, sin2W, out, accumulate) {
+function evalFirstOrderDbNative(b0, b1, a1, f, fs) { return ex.eval_first_order_db(b0, b1, a1, f, fs); }
+function evalBiquadGridDbNative(c, cosW, sinW, cos2W, sin2W, out, accumulate) {
   const n = out.length;
   const cP = allocF64([c.b0, c.b1, c.b2, c.a1, c.a2]);
   const a = allocF64(cosW), b = allocF64(sinW), cc = allocF64(cos2W), d = allocF64(sin2W);
@@ -99,7 +99,7 @@ function evalBiquadGridDbWasm(c, cosW, sinW, cos2W, sin2W, out, accumulate) {
     return true;
   } finally { freeArr(cP, 5); freeArr(a, n); freeArr(b, n); freeArr(cc, n); freeArr(d, n); ex.free_bytes(oP, n * 8); }
 }
-function evalTiltGridDbWasm(coeffFlat, trimDb, freqs, fs, out) {
+function evalTiltGridDbNative(coeffFlat, trimDb, freqs, fs, out) {
   const n = out.length;
   const cP = allocF64(coeffFlat), fP = allocF64(freqs), oP = ex.alloc_bytes(n * 8);
   try {
@@ -108,7 +108,7 @@ function evalTiltGridDbWasm(coeffFlat, trimDb, freqs, fs, out) {
     return true;
   } finally { freeArr(cP, coeffFlat.length); freeArr(fP, n); ex.free_bytes(oP, n * 8); }
 }
-function evalCrossfeedGridDbWasm(xGainSq, b0, a1, freqs, fs, out) {
+function evalCrossfeedGridDbNative(xGainSq, b0, a1, freqs, fs, out) {
   const n = out.length;
   const fP = allocF64(freqs), oP = ex.alloc_bytes(n * 8);
   try {
@@ -124,16 +124,16 @@ const RBJ_TYPE_CODE_MAP = {
 function computeBiquadCoeffs(type, f0, gainDb, q, fs) {
   const t = (type || "pk").toLowerCase();
   if (RBJ_TYPE_CODE_MAP[t] !== undefined) {
-    const wc = designBiquadWasm(RBJ_TYPE_CODE_MAP[t], f0, gainDb, q, fs);
+    const wc = designBiquadNative(RBJ_TYPE_CODE_MAP[t], f0, gainDb, q, fs);
     if (wc) return wc;
   }
   throw new Error("ash-core unavailable (biquad design)");
 }
-function computeFirstOrderShelfCoeffs(fc, gainDb, fs) { return firstOrderShelfWasm(fc, gainDb, fs); }
-function evalFirstOrderIirMagDb(c, f, fs) { return evalFirstOrderDbWasm(c.b0, c.b1, c.a1, f, fs); }
+function computeFirstOrderShelfCoeffs(fc, gainDb, fs) { return firstOrderShelfNative(fc, gainDb, fs); }
+function evalFirstOrderIirMagDb(c, f, fs) { return evalFirstOrderDbNative(c.b0, c.b1, c.a1, f, fs); }
 function createLogPchipInterpolator(rawPoints) {
   if (!rawPoints || !rawPoints.length) return () => 0.0;
-  return (freq) => evalPchipBatchWasm(rawPoints, [freq])[0];
+  return (freq) => evalPchipBatchNative(rawPoints, [freq])[0];
 }
 function evalTiltEqGridDb(f0, sl, fs) {
   const out = new Float64Array(GRID_SIZE_REF);
@@ -147,7 +147,7 @@ function evalTiltEqGridDb(f0, sl, fs) {
   const trimDb = Math.max(-36, Math.min(36, sl * Math.log2(1000.0 / pivot) - cascade1kDb));
   const coeffFlat = new Float64Array(shelves.length * 3);
   shelves.forEach((s, i) => { coeffFlat[i * 3] = s.b0; coeffFlat[i * 3 + 1] = s.b1; coeffFlat[i * 3 + 2] = s.a1; });
-  if (evalTiltGridDbWasm(coeffFlat, trimDb, freqGridRef, fs, out)) return out;
+  if (evalTiltGridDbNative(coeffFlat, trimDb, freqGridRef, fs, out)) return out;
   throw new Error("ash-core unavailable (tilt grid evaluation)");
 }
 function evalCrossfeedGridDb(lv, dl, lf, fs) {
@@ -157,7 +157,7 @@ function evalCrossfeedGridDb(lv, dl, lf, fs) {
   const K = Math.tan((Math.PI * fc) / fs);
   const b0 = K / (1.0 + K);
   const a1 = (K - 1.0) / (1.0 + K);
-  if (evalCrossfeedGridDbWasm(xGain * xGain, b0, a1, freqGridRef, fs, out)) return out;
+  if (evalCrossfeedGridDbNative(xGain * xGain, b0, a1, freqGridRef, fs, out)) return out;
   throw new Error("ash-core unavailable (crossfeed grid evaluation)");
 }
 let GRID_SIZE_REF = 1024;
@@ -180,8 +180,8 @@ function makeJsContext() {
     performance: { now: () => Date.now() },
     showToast() {}, renderCanvas() {}, scheduleAudioDspUpdate() {},
     syncSlotCardVisuals() {}, renderPeqWorkbench() {}, renderUtilityPipelineList() {},
-    evalPchipBatchWasm, applyOctaveSmoothingWasm, evalBiquadGridDbWasm,
-    evalTiltGridDbWasm, evalCrossfeedGridDbWasm, computeBiquadCoeffs,
+    evalPchipBatchNative, applyOctaveSmoothingNative, evalBiquadGridDbNative,
+    evalTiltGridDbNative, evalCrossfeedGridDbNative, computeBiquadCoeffs,
     computeFirstOrderShelfCoeffs, evalFirstOrderIirMagDb, createLogPchipInterpolator,
     evalTiltEqGridDb, evalCrossfeedGridDb,
   };
@@ -281,7 +281,7 @@ function runRustChain(ctx, { needPreapo, wantPaths }) {
         const nSqA = surrAgg.avgNormSq ?? surrAgg.normSq;
         const arr = new Float64Array(n);
         for (let i = 0; i < n; i++) arr[i] = 10.0 * Math.log10(Math.max(1e-30, surrAgg.avgMagSq[i] * nSqA));
-        return { avg: applyOctaveSmoothingWasm(arr, st.smoothOctaves, st.smoothDomain) || arr };
+        return { avg: applyOctaveSmoothingNative(arr, st.smoothOctaves, st.smoothDomain) || arr };
       } catch (_) { return null; }
     })(),
   } : { rc };
@@ -491,8 +491,7 @@ const peqStage = (bands, extra = {}) => {
 // planning) are transcribed 1:1 from the JS source and marked as such.
 // ===========================================================================
 {
-  const appBytes = fs.readFileSync(path.join(ROOT, "vendor", "app-core", "app-core.wasm"));
-  const { instance: appInst } = await WebAssembly.instantiate(appBytes, {});
+  const appInst = { exports: core("app") };
   const xa = appInst.exports;
   const aAlloc = (bytes) => {
     const p = xa.alloc_bytes(Math.max(8, bytes.length));
@@ -1149,8 +1148,7 @@ const peqStage = (bands, extra = {}) => {
 // constraints, auto-start gate).
 // ===========================================================================
 {
-  const appBytes3 = fs.readFileSync(path.join(ROOT, "vendor", "app-core", "app-core.wasm"));
-  const { instance: appInst3 } = await WebAssembly.instantiate(appBytes3, {});
+  const appInst3 = { exports: core("app") };
   const xa3 = appInst3.exports;
   const aAlloc3 = (bytes) => {
     const p = xa3.alloc_bytes(Math.max(8, bytes.length));
@@ -1514,8 +1512,7 @@ const peqStage = (bands, extra = {}) => {
 // js/graph-rendering.js formulas (pad {28,20,36,54}, plot clamp 50).
 // ===========================================================================
 {
-  const appBytes4 = fs.readFileSync(path.join(ROOT, "vendor", "app-core", "app-core.wasm"));
-  const { instance: appInst4 } = await WebAssembly.instantiate(appBytes4, {});
+  const appInst4 = { exports: core("app") };
   const xa4 = appInst4.exports;
   const pad = { top: 28, right: 20, bottom: 36, left: 54 };
   const jsFreqAt = (i, n) => 20.0 * Math.pow(1000.0, i / (n - 1));
@@ -1574,8 +1571,7 @@ const peqStage = (bands, extra = {}) => {
 // graph-rendering.js xOfF/yOfDb definitions).
 // ===========================================================================
 {
-  const appBytes5 = fs.readFileSync(path.join(ROOT, "vendor", "app-core", "app-core.wasm"));
-  const { instance: appInst5 } = await WebAssembly.instantiate(appBytes5, {});
+  const appInst5 = { exports: core("app") };
   const xa5 = appInst5.exports;
   const pad = { top: 28, right: 20, bottom: 36, left: 54 };
   const jsZoomIn = (yMin, yMax) => {
@@ -1611,7 +1607,7 @@ const peqStage = (bands, extra = {}) => {
   const closeArr = (a, b, tol = 1e-9) => a.every((x, i) => Math.abs(x - b[i]) <= tol * Math.max(1, Math.abs(b[i])));
 
   let ok = true;
-  // WASM-side scratch buffers (alloc via app-core exports).
+  // Scratch buffers of the core (alloc via app-core exports).
   const scratch2 = xa5.alloc_bytes(16);
   const scratch4 = xa5.alloc_bytes(32);
   const readF64 = (ptr, n) => [...new Float64Array(xa5.memory.buffer, ptr, n)];

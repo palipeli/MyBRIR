@@ -7,7 +7,8 @@ reference for look, features and sound. **Never change it from here** (owner dec
 ## Rules
 
 - **Do not assume: research, measure, validate.** Check upstream behaviour and numbers before a change.
-- Rust only: no webview, no WASM, no JS in the app (the `.mjs` files are test tools).
+- Rust only: no webview, no WASM, no JS in the app (the `.mjs` files are test tools). **No WASM file in the repository**
+  (owner, 2026-12-31).
 - **Commit each finished step** (owner, 2026-12-31), only when its checks pass, and push it to
   `github.com/palipeli/MyBRIR` (public; account `palipeli`, never another one). No failure is hidden: errors are shown, there are no silent fallbacks.
 - The audio thread neither allocates, frees, locks nor waits (tested in `mac-core/tests/sound.rs`).
@@ -32,16 +33,15 @@ reference for look, features and sound. **Never change it from here** (owner dec
 | `crates/mac-app` | The window (`window.rs`), its link to the logic (`logic.rs`), drawing (`screen.rs`, `frame.rs`, `tiles.rs`), the page (`ui/`, made by `tools/ui.py`; own styles in `ui/app.css`), test programs `page-run`, `mybrir --check` |
 | `crates/ash-gen` | Room generation (the web app's `ash-host`): all data in, one call, threads with a `Session` each |
 | `crates/page`, `webish`, `stand-ins` | The web app's page logic, and what it needs in place of a browser: "Phase 3, the page logic" below |
-| `crates/core-gates`, `tests/native-core.mjs` | The native cores in place of the WASM ones in the web app's Node gates |
-| `vendor/` | The web app's WASM cores, only to compare with |
+| `crates/core-gates`, `tests/native-core.mjs` | The native cores (`briq`, `ash`, `app`) as a Node addon for the web app's gates |
 
 ## Checks
 
 ```sh
 cargo test --workspace --exclude core-gates
 cargo build --release -p core-gates
-for t in briq ash-core r2-oracle briq-compiler; do node --import ./tests/native-core.mjs tests/$t.mjs; done
-NATIVE_EVERY=2 node --import ./tests/native-core.mjs tests/briq-edits.mjs vendor/briq/briq-simd.wasm
+for t in briq ash-core app-core r2-oracle briq-compiler; do node tests/$t.mjs; done
+node tests/briq-edits.mjs   # against the web app's core, from its folder
 cargo build --release -p mac-core --example joc_dump && node tests/joc-native.mjs   # the JOC decoder
 cargo build --profile quick -p mac-app && tests/ash-golden.sh   # rooms against golden/, through the page
 python3.15 tests/ash-sofa.py   # listeners from SOFA files, against the web app
@@ -165,8 +165,8 @@ WASM exports, and `tests/native-core.mjs` puts it in place of the WASM:
 
 ```sh
 cargo build --release -p core-gates 
-node --import ./tests/native-core.mjs tests/briq.mjs     # also ash-core, r2-oracle, briq-compiler
-NATIVE_EVERY=2 node --import ./tests/native-core.mjs tests/briq-edits.mjs vendor/briq/briq-simd.wasm
+node tests/briq.mjs          # also ash-core, app-core, r2-oracle, briq-compiler
+node tests/briq-edits.mjs    # against the web app's core
 ```
 
 | Native against the references | Result |
@@ -527,6 +527,15 @@ sound, graph and meters shown. The window server is reported beside it.
 - The blind test's track of `test_suite/` is in the app from the release after 0.1.0a on (owner, 2026-12-31, who has the rights to
   share it); the image grows from 12 to 36 MB. `MYBRIR_PART=song` plays it from a copy of the app without the project.
 - The icon is the logo for now. Not notarised: macOS asks for "Open Anyway" in its settings.
+
+### No WebAssembly, 2026-12-31
+
+- **Owner**: gone from the repository are `vendor/` and what was left of the web app's upmix ("Virtual Surround": panel, buttons, curve,
+  `app/surround.rs`), which could only have run as WASM. `tools/ui.py`: `upmix`. A saved open panel of it becomes the EQ.
+- The gates run on the native cores only, now also app-core; same results as before, figure by figure. Two tests compare with the web app's
+  own WASM and read it from the web app's folder: `briq-edits.mjs` and `joc-native.mjs`.
+- The shared cores keep their `cfg(target_arch = "wasm32")` parts and names such as `openjoc-wasm`, so that changes of the web app can still be
+  taken over. None of it is compiled for the Mac. `web-sys`, `js-sys` and `wasm-bindgen` here are our own stand-ins.
 
 ### Next steps, written 2026-12-31 for a new session
 

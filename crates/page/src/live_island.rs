@@ -380,16 +380,6 @@ fn refresh_details(window: &Window) {
             "error".to_string()
         }
     };
-    let upmix = call_bridge(window, "getStateValue", &[JsValue::from_str("upmix71")]).unwrap_or(JsValue::NULL);
-    if !upmix.is_null() && js_truthy(&obj_get(&upmix, "enabled")) {
-        let ub = call_window(window, "upmix71StageBackend", &[])
-            .and_then(|v| v.as_string())
-            .filter(|s| !s.is_empty());
-        match &ub {
-            Some(u) => engine_text.push_str(&format!(" · Virtual Surround exp ({u})")),
-            None => engine_text.push_str(" · Virtual Surround exp"),
-        }
-    }
     set_detail(window, "liveDetailEngine", &engine_text);
     let block = obj_get(&ctx, "renderQuantumSize").as_f64().filter(|_| sounding);
     set_detail(window, "liveDetailGraph", &block.map_or("—".into(), |b| {
@@ -601,20 +591,9 @@ pub fn sync_timer() {
 }
 
 fn tick(window: &Window) {
-    thread_local! {
-        static EVEN_TICK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    }
     let hidden = crate::app::quick::hidden();
     if !hidden {
         crate::app::undo::poll_tick();
-        let even = EVEN_TICK.with(|c| {
-            let next = !c.get();
-            c.set(next);
-            next
-        });
-        if even {
-            crate::app::surround::tick_2s();
-        }
     }
     let active = crate::app::quick::live(|l| l.active()).unwrap_or(false);
     let playing_file = crate::app::quick::file_playing();

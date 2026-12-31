@@ -3,7 +3,7 @@
 //! and saved sessions and tests read it.
 
 use app_core::assets::{TargetKind, TargetsFile};
-use serde_json::{json, Value};
+use serde_json::json;
 
 use crate::js::*;
 
@@ -72,40 +72,6 @@ pub fn sample_rate() -> f64 {
     if fs > 0.0 { fs } else { 48000.0 }
 }
 
-/// Defaults of briq-surround (`native/briq-surround`); azimuths are signed,
-/// negative = left. Mirrors the reference E-APO layout.
-pub fn surround_defaults() -> Value {
-    let channel = |azimuth: i32, muted: bool| json!({ "gainDb": 0.0, "muted": muted, "azimuthDeg": azimuth, "elevationDeg": 0 });
-    json!({
-        "enabled": false,
-        "files": true,  // takes the files and tracks
-        "live": false,  // takes the live input too; otherwise that keeps its BRIR
-        "source": "hrir", // "hrir" (anechoic preview) | "brir" (synthesized room set)
-        "brirSetMeta": null, // { key, fs, taps, spaceId, listenerName, generatedAt }
-        // "2.0" | "upmix71" | "upmix51" | "true51" | "true71" | "downmix71"
-        "mode": "upmix71",
-        "layout": "7.1", // derived from the mode
-        "profile": "enhanced", // "enhanced" (center-symmetrize + dezipper) | "exact" (upstream E-APO)
-        "centerSymmetrize": true,
-        "method": "B", // "B" duplication+separation | "A" duplication only
-        "sideDelaySamples": 0,
-        "rearDelaySamples": 10,
-        "autoPreamp": true,
-        "autoPreampMode": "all", // "all" (10-19k) | "low" (10-120 Hz) | "mid" (800-1200 Hz)
-        "preampDb": -5.8,
-        "frontDirectDb": 0, // attenuation of the measured direct arrival on FL/FR/C (dB, <=0)
-        "centerDirectDb": 0, // extra attenuation of the real center's direct arrival (dB, <=0; Enhanced only)
-        "decorrelateTail": true, // Enhanced: allpass diffusion of the late tail
-        "efficientCore": false, // the 512-partition WASM variant (+512 samples latency, fewer MACs)
-        "collapsePaths": true, // stereo modes: 8 speakers as 2 basis convolutions (Enhanced)
-        "calibDelays": [0, 0, 0, 0, 0, 0, 0, 0], // per-speaker onset trims (samples)
-        "channels": {
-            "FL": channel(-30, false), "FR": channel(30, false), "C": channel(0, false), "LFE": channel(0, true),
-            "SL": channel(-90, false), "SR": channel(90, false), "RL": channel(-135, false), "RR": channel(135, false),
-        },
-    })
-}
-
 fn initial() -> J {
     let s = from_value(&json!({
         "sampleRate": 48000,
@@ -132,7 +98,6 @@ fn initial() -> J {
         "brirSumMode": "power",
         "channelOrder": "LL_LR_RL_RR",
         "spatial": null, // spatial/model.rs; null: defaults
-        "upmix71": surround_defaults(),
         "smoothDomain": "power",
         "activeWorkbenchTab": "effetune",
         "graphToolMode": "eq",
@@ -140,7 +105,7 @@ fn initial() -> J {
         "visibleCurves": {
             "leftFinal": true, "rightFinal": true, "netEqCurve": false, "preEqChain": false,
             "baseIem": true, "speakerTarget": true, "targetBounds": true, "brirPaths": false,
-            "surroundDf": true, "liveFft": true,
+            "liveFft": true,
         },
         "computed": null,
         "hoverIdx": -1,

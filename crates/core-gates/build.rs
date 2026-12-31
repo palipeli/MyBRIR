@@ -3,9 +3,9 @@
 
 use std::fmt::Write;
 
-fn table(krate: &str, module: &str, source: &str) -> String {
-    let suffix = if module.is_empty() { "" } else { "_more" };
-    let mut out = format!("pub fn {krate}{suffix}(name: &str) -> Option<Call> {{\n    Some(match name {{\n");
+/// The arms of a core's table, and the names in it.
+fn arms(krate: &str, module: &str, source: &str, names: &mut Vec<String>) -> String {
+    let mut out = String::new();
     for part in source.split("\npub ").skip(1) {
         let part = part.strip_prefix("unsafe ").unwrap_or(part);
         let Some(part) = part.strip_prefix("extern \"C\" fn ") else { continue };
@@ -32,20 +32,28 @@ fn table(krate: &str, module: &str, source: &str) -> String {
             "i32" | "u32" | "f32" | "f64" => format!("{call} as f64"),
             _ => format!("offset({call} as usize)"),
         };
+        names.push(name.to_string());
         writeln!(out, "        {name:?} => |a| unsafe {{ {body} }},").unwrap();
     }
-    out + "        _ => return None,\n    })\n}\n"
+    out
 }
 
 fn main() {
     let mut all = String::new();
-    for (krate, module, path) in [
-        ("briq", "", "../briq/src/lib.rs"),
-        ("ash_core", "", "../ash-core/src/lib.rs"),
-        ("ash_core", "analyze_chain::", "../ash-core/src/analyze_chain.rs"),
+    for (krate, files) in [
+        ("briq", &["lib"][..]),
+        ("ash_core", &["lib", "analyze_chain"]),
+        ("app_core", &["lib", "assets", "corrections", "csv", "exporters", "graph", "live", "mushra", "parsers", "undo", "wedge"]),
     ] {
-        println!("cargo:rerun-if-changed={path}");
-        all += &table(krate, module, &std::fs::read_to_string(path).unwrap());
+        let mut names = Vec::new();
+        write!(all, "pub fn {krate}(name: &str) -> Option<Call> {{\n    Some(match name {{\n").unwrap();
+        for file in files {
+            let path = format!("../{}/src/{file}.rs", krate.replace('_', "-"));
+            println!("cargo:rerun-if-changed={path}");
+            let module = if *file == "lib" { String::new() } else { format!("{file}::") };
+            all += &arms(krate, &module, &std::fs::read_to_string(path).unwrap(), &mut names);
+        }
+        writeln!(all, "        _ => return None,\n    }})\n}}\npub const {}: &str = {:?};", krate.to_uppercase(), names.join(" ")).unwrap();
     }
     std::fs::write(format!("{}/tables.rs", std::env::var("OUT_DIR").unwrap()), all).unwrap();
     // Node brings the napi functions.

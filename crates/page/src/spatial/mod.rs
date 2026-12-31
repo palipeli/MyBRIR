@@ -936,7 +936,6 @@ impl Spatial {
         let Some((key, _)) = self.current() else { return Err("No track selected.".into()) };
         self.call("ensureAudioContextInitialized", &[]);
         call_method(&self.bridge("getAudioEl", &[]), "pause", &[]);
-        self.call("stopUpmix71McTransport", &[]);
         let set = self.speaker_set().await?;
         if session != self.session.get() {
             return Ok(());

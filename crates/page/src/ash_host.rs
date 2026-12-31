@@ -309,16 +309,6 @@ fn result(j: &J, out: Output) -> J {
     }
 }
 
-/// A listener's grid `[25][72][2][256]`, for the surround.
-pub async fn grid_flat(sofa: J, opts: J) -> R<Float32Array> {
-    let turn = TURN.with(Rc::clone);
-    let _one = turn.lock().await;
-    let opts = grid_opts(&opts);
-    let (listener, reference) = listener(&sofa, &opts).await?;
-    let grid = on_thread(move |g| g.grid(&listener, &opts, reference.as_ref())).await?;
-    Ok(Float32Array::from(&grid.map_err(|e| error(&e))?[..]))
-}
-
 /// Integrated loudness of one or two channels.
 pub async fn lufs(channels: J, rate: f64) -> R<f64> {
     let first = floats(&channels.idx(0));

@@ -465,10 +465,6 @@ pub fn after(ms: u32, f: impl FnOnce() + 'static) {
     });
 }
 
-pub fn every(ms: u32, f: impl FnMut() + 'static) {
-    gloo_timers::callback::Interval::new(ms, f).forget();
-}
-
 /// The two objects nearly everything shares.
 pub fn state() -> J {
     thread_local!(static STATE: J = win().get("state"));

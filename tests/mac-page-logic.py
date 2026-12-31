@@ -24,7 +24,10 @@ ARRANGE = """css => { const s = document.createElement('style'); s.textContent =
   const $ = id => document.getElementById(id), box = $('playerMeters').closest('.not-blind'), dsp = $('audioDspToggleBtn').closest('.not-blind');
   box.id = 'meterBox'; dsp.id = 'dspBox';
   const row = document.createElement('div'), by = document.createElement('div'); row.id = 'graphRow'; by.id = 'graphMeters';
-  $('canvasWrapper').before(row); row.append($('canvasWrapper'), by); by.append(box); $('undoBtn').before(dsp); dispatchEvent(new Event('resize')); }"""
+  $('canvasWrapper').before(row); row.append($('canvasWrapper'), by); by.append(box); $('undoBtn').before(dsp);
+  // Nor is there the upmix.
+  for (const e of [$('sumSurroundInfo'), $('upmix71LiveToggleBtn'), ...document.querySelectorAll('[data-curve=surroundDf], [data-drawer=surround], [data-drawer-panel=surround]')]) e.remove();
+  dispatchEvent(new Event('resize')); }"""
 
 
 def web():

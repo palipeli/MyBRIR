@@ -1,19 +1,19 @@
 #!/usr/bin/env node
-// briq program compiler gate: vendor/briq `compile_program` (the JS
+// briq program compiler gate: briq's `compile_program` (the JS
 // compiler it replaced was deleted in the Rust port) — golden chains and
 // synthetic edges compile deterministically (byte-identical across two
 // compiles), params are finite and inside op ranges, unsupported docs
 // return null. DSP-output equivalence vs the same golden file is gated by
 // tests/briq.mjs.
 // Run: node tests/briq-compiler.mjs
+import { core } from "./native-core.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const golden = JSON.parse(fs.readFileSync(path.join(ROOT, "tests", "effetune-golden.json"), "utf8"));
-const bytes = fs.readFileSync(path.join(ROOT, "vendor", "briq", "briq-simd.wasm"));
-const { instance } = await WebAssembly.instantiate(bytes, {});
+const instance = { exports: core("briq") };
 const ex = instance.exports;
 if (typeof ex.compile_program !== "function") { console.log("FAIL compile_program missing"); process.exit(1); }
 

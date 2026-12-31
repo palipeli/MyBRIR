@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use wasm_bindgen::JsCast;
 use web_sys::{CanvasGradient, CanvasRenderingContext2d, HtmlCanvasElement};
 
-use super::{engine::{self, audio_el, db_gain, mm_ss}, files, mushra, player};
+use super::{engine::{self, audio_el, mm_ss}, files, mushra, player};
 use crate::{args, js::*, layout::tab_is, obj};
 
 const SCRUB_W: f64 = 256.0;
@@ -81,12 +81,6 @@ fn place_meters(graph: bool) {
         bar.call("appendChild", args![&dsp]);
     }
     crate::meters::moved();
-}
-
-/// Shared player volume state `(db, muted)` for both analyzer tracks and Spatial audio.
-pub fn player_volume() -> (f64, bool) {
-    let e = engine();
-    (e.f64("outputGainDb"), e.bool("muted"))
 }
 
 /// Update the shared player volume (e.g. from Spatial shortcuts or state sync).
@@ -489,10 +483,8 @@ fn sync_volume_inner(notify_spatial: bool) {
     text_of("audioOutputVolLabel", &if muted { "MUTE".into() } else { format!("{} dB", signed(db, 1)) });
     id("iconVolOn").class("hidden", muted);
     id("iconVolMute").class("hidden", !muted);
-    let linear = if muted { 0.0 } else { db_gain(db) };
-    // Applies to players only (analyzer tracks + Spatial + surround MC file), never live input.
+    // Applies to players only (analyzer tracks + Spatial), never live input.
     engine::schedule();
-    super::surround::sync_player_volume(linear);
     if notify_spatial {
         crate::spatial::sync_player_volume(db, muted);
     }

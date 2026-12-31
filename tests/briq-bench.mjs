@@ -2,16 +2,13 @@
 // reference BRIR, per render-quantum size, and per op (chain with one op removed).
 // On a Mac, "taskpolicy -b node ..." runs it on the efficiency cores, where a
 // background tab's audio runs.
-// Usage: node tests/briq-bench.mjs [--root DIR] [--ops]
-// Cycles per frame, blocks of 512, whole chain and parts, WASM or native:
-//   NATIVE_EVERY=0 node --import ./tests/native-core.mjs tests/briq-bench.mjs --cycles   (WASM)
-//   node --import ./tests/native-core.mjs tests/briq-bench.mjs --cycles                  (NEON)
+// Usage: node tests/briq-bench.mjs [--ops]
+// Cycles per frame, blocks of 512, whole chain and parts: node tests/briq-bench.mjs --cycles
+import { core, cycles } from "./native-core.mjs";
 import fs from "node:fs";
 import path from "node:path";
 const here = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..");
 const arg = (n) => { const i = process.argv.indexOf(n); return i > 0 ? process.argv[i + 1] : null; };
-const root = arg("--root") || here;
-const wasm = fs.readFileSync(path.join(root, "vendor/briq/briq-simd.wasm"));
 // The reference preset as the page compiles it.
 const all = JSON.parse(fs.readFileSync(path.join(here, "tests/reference/briq-chain.json"), "utf8"));
 const wavName = fs.readdirSync(path.join(here, "test_suite")).find((f) => f.startsWith("BRIR"));
@@ -27,7 +24,7 @@ for (let f = 0; f < frames; f++) for (let c = 0; c < 4; c++) {
   ir[c * frames + f] = bytes === 4 ? wav.readFloatLE(p) : wav.readIntLE(p, bytes) / 2 ** (bytes * 8 - 1);
 }
 async function engine(chain, hostBlock = 0) {
-  const ex = (await WebAssembly.instantiate(wasm, {})).instance.exports;
+  const ex = core("briq");
   ex.set_relaxed_simd?.(1);
   const json = new TextEncoder().encode(JSON.stringify({ version: 1, chain }));
   const doc = ex.alloc_bytes(json.length); new Uint8Array(ex.memory.buffer).set(json, doc);
@@ -65,7 +62,7 @@ if (process.argv.includes("--cycles")) {
   for (const [name, chain, gain] of parts) {
     const ex = await engine(chain, 512), runs = [];
     go(ex, 48000 * 4, gain);
-    for (let r = 0; r < 7; r++) { const c = processCycles(0), i = processCycles(1); go(ex, 48000 * 4, gain); runs.push([(processCycles(0) - c) / 192000, (processCycles(1) - i) / 192000]); }
+    for (let r = 0; r < 7; r++) { const c = cycles(0), i = cycles(1); go(ex, 48000 * 4, gain); runs.push([(cycles(0) - c) / 192000, (cycles(1) - i) / 192000]); }
     const [c, i] = runs.sort((a, b) => a[0] - b[0])[3];
     console.log(`${name}: ${c.toFixed(0)} cycles, ${i.toFixed(0)} instructions a frame (cycles ${runs[0][0].toFixed(0)}-${runs[6][0].toFixed(0)})`);
   }

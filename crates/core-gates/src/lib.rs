@@ -17,9 +17,9 @@ mod tables {
     use super::*;
     include!(concat!(env!("OUT_DIR"), "/tables.rs"));
 }
-use tables::{ash_core, ash_core_more, briq};
+use tables::{app_core, ash_core, briq, APP_CORE, ASH_CORE, BRIQ};
 
-// ---------------- memory: one arena, so that addresses fit WASM's 32 bits ----------------
+// ---------------- memory: one arena, so that addresses fit 32 bits ----------------
 
 const ARENA: usize = 2 << 30;
 static BASE: AtomicUsize = AtomicUsize::new(0);
@@ -130,6 +130,7 @@ extern "C" {
     fn napi_create_function(env: Env, name: *const c_char, len: usize, cb: Callback, data: *mut c_void, out: *mut Value) -> c_int;
     fn napi_get_cb_info(env: Env, info: *mut c_void, argc: *mut usize, argv: *mut Value, this: *mut Value, data: *mut *mut c_void) -> c_int;
     fn napi_get_value_double(env: Env, v: Value, out: *mut f64) -> c_int;
+    fn napi_create_string_utf8(env: Env, s: *const c_char, len: usize, out: *mut Value) -> c_int;
     fn napi_create_double(env: Env, v: f64, out: *mut Value) -> c_int;
     fn napi_get_value_string_utf8(env: Env, v: Value, buf: *mut c_char, size: usize, len: *mut usize) -> c_int;
     fn napi_create_external_arraybuffer(env: Env, data: *mut c_void, len: usize, fin: *const c_void, hint: *mut c_void, out: *mut Value) -> c_int;
@@ -142,7 +143,7 @@ unsafe extern "C" fn call(env: Env, info: *mut c_void) -> Value {
     unsafe { napi_get_cb_info(env, info, &mut argc, argv.as_mut_ptr(), null_mut(), &mut data) };
     let mut args = [0.0f64; ARGS];
     for (a, v) in args.iter_mut().zip(argv).take(argc) {
-        // Anything but a number is 0, as in WASM.
+        // Anything but a number is 0.
         if unsafe { napi_get_value_double(env, v, a) } != 0 {
             *a = 0.0;
         }
@@ -163,12 +164,30 @@ unsafe extern "C" fn bind(env: Env, info: *mut c_void) -> Value {
     let name = std::str::from_utf8(&buf[..len]).unwrap_or("");
     let found = match name.split_once('.') {
         Some(("briq", f)) => briq(f),
-        Some(("ash", f)) => ash_core(f).or_else(|| ash_core_more(f)),
+        Some(("ash", f)) => ash_core(f),
+        Some(("app", f)) => app_core(f),
         _ => None,
     };
     if let Some(f) = found {
         unsafe { napi_create_function(env, null(), 0, call, f as *mut c_void, &mut out) };
     }
+    out
+}
+
+/// `names("core")`: its functions, with spaces between them.
+unsafe extern "C" fn names(env: Env, info: *mut c_void) -> Value {
+    let (mut argc, mut v, mut buf, mut len, mut out) = (1, null_mut(), [0u8; 16], 0, null_mut());
+    unsafe {
+        napi_get_cb_info(env, info, &mut argc, &mut v, null_mut(), null_mut());
+        napi_get_value_string_utf8(env, v, buf.as_mut_ptr().cast(), buf.len(), &mut len);
+    }
+    let all = match &buf[..len] {
+        b"briq" => BRIQ,
+        b"ash" => ASH_CORE,
+        b"app" => APP_CORE,
+        _ => "",
+    };
+    unsafe { napi_create_string_utf8(env, all.as_ptr().cast(), all.len(), &mut out) };
     out
 }
 
@@ -193,7 +212,7 @@ pub unsafe extern "C" fn napi_register_module_v1(env: Env, exports: Value) -> Va
     drop(vec![0u8; 16]);
     let mut v = null_mut();
     unsafe {
-        for (name, f) in [(c"bind", bind as Callback), (c"cycles", cycles as Callback)] {
+        for (name, f) in [(c"bind", bind as Callback), (c"names", names as Callback), (c"cycles", cycles as Callback)] {
             napi_create_function(env, name.as_ptr(), usize::MAX, f, null_mut(), &mut v);
             napi_set_named_property(env, exports, name.as_ptr(), v);
         }

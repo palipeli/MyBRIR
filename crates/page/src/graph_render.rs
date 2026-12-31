@@ -41,7 +41,6 @@ struct Palette {
     brir_rr: &'static str,
     brir_lr: &'static str,
     brir_rl: &'static str,
-    surr_avg: &'static str,
     base: &'static str,
     pre_apo: &'static str,
     net_l: &'static str,
@@ -99,7 +98,6 @@ fn palette(is_light: bool) -> Palette {
             brir_rr: "rgba(225, 29, 72, 0.75)",
             brir_lr: "rgba(147, 51, 234, 0.6)",
             brir_rl: "rgba(79, 70, 229, 0.6)",
-            surr_avg: "rgba(190, 24, 93, 0.95)",
             base: "rgba(100, 116, 139, 0.9)",
             pre_apo: "rgba(217, 119, 6, 0.95)",
             net_l: "rgba(147, 51, 234, 0.95)",
@@ -136,7 +134,6 @@ fn palette(is_light: bool) -> Palette {
             brir_rr: "rgba(251, 113, 133, 0.65)",
             brir_lr: "rgba(192, 132, 252, 0.45)",
             brir_rl: "rgba(129, 140, 248, 0.45)",
-            surr_avg: "rgba(244, 114, 182, 0.95)",
             base: "rgba(148, 163, 184, 0.75)",
             pre_apo: "rgba(251, 191, 36, 0.85)",
             net_l: "rgba(192, 132, 252, 0.85)",
@@ -787,13 +784,6 @@ pub fn render(window: &Window) {
                 draw_polyline(c2, &geom, &to_vec_f64(&obj_get(&brir_paths, "RR")), p.brir_rr, 1.2, &[3.0, 3.0]);
                 draw_polyline(c2, &geom, &to_vec_f64(&obj_get(&brir_paths, "LR")), p.brir_lr, 1.0, &[]);
                 draw_polyline(c2, &geom, &to_vec_f64(&obj_get(&brir_paths, "RL")), p.brir_rl, 1.0, &[2.0, 2.0]);
-            }
-        }
-        // 3b. Surround DF average.
-        if vc_get("surroundDf") {
-            let surr_df = obj_get(&comp, "surroundDf");
-            if !surr_df.is_null() && !surr_df.is_undefined() {
-                draw_polyline(c2, &geom, &to_vec_f64(&obj_get(&surr_df, "avg")), p.surr_avg, 2.4, &[]);
             }
         }
         // 4. Base IEM (right only, as JS).

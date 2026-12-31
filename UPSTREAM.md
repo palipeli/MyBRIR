@@ -1,7 +1,7 @@
 # Where the shared cores come from
 
 `crates/{briq,ash-core,app-core,briq-surround,spatial,recorder,openjoc}`, `golden/`, `test_suite/`,
-`fonts/`, `vendor/` and most of `tests/` were copied from the web app
+`fonts/` and most of `tests/` were copied from the web app
 (`github.com/palipeli/pubicBRIReq`) at commit `a898024` (2.7.3, 2026-12-30).
 
 Changed here since then: vector code through `crates/simd` (NEON), instances (`briq::Engine`,

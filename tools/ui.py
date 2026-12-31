@@ -80,6 +80,18 @@ def meters(html):
     return html[:at] + '<div id="graphRow">' + html[at:end] + '<div id="graphMeters"></div></div>' + html[end:]
 
 
+def upmix(html):
+    """The web app's stereo upmix ("Virtual Surround") is not here (owner, 2026-12-31); it needs WebAssembly. Real surround is
+    on the Spatial page. What describes the page to search engines goes as well."""
+    html = without(html, '<div id="sumSurroundInfo"', "div")
+    html = without(html, '<button id="upmix71LiveToggleBtn"', "button")
+    html = without(html, '<button data-curve="surroundDf"', "button")
+    html = without(html, '<button type="button" data-drawer="surround"', "button")
+    html = without(html, '<div data-drawer-panel="surround"', "div")
+    html = html.replace("for the WASM engine", "of the engine")
+    return re.sub(r'  <meta (?:name="(?:description|twitter:[^"]*)"|property="og:[^"]*")[^>]*>\n', "", html)
+
+
 def version(html):
     """Our own, not the web app's."""
     ours = open(f"{ROOT}/VERSION").read().strip()
@@ -92,7 +104,7 @@ def main():
     css += "\n".join(re.findall(r"<style[^>]*>(.*?)</style>", page, re.S))
     html = re.sub(r"<script\b.*?</script>|<style\b.*?</style>|<link\b[^>]*>|<!--.*?-->|<noscript\b.*?</noscript>", "", page, flags=re.S)
     os.makedirs(f"{OUT}/media", exist_ok=True); os.makedirs(f"{OUT}/fonts", exist_ok=True)
-    open(f"{OUT}/index.html", "w").write(version(meters(sources(direct(players(icons(html)))))))
+    open(f"{OUT}/index.html", "w").write(version(upmix(meters(sources(direct(players(icons(html))))))))
     open(f"{OUT}/style.css", "w").write(styles(css))
     for name in ("bg-dark.webp", "bg-light.webp"):
         shutil.copy(f"{WEB}/media/{name}", f"{OUT}/media/")

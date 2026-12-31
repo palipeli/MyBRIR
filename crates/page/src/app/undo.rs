@@ -10,15 +10,15 @@ use js_sys::{Float32Array, JsString, WeakMap};
 use serde_json::json;
 use wasm_bindgen::{JsCast, JsValue};
 
-use super::{ash_synth, brir, calc, cores, files, graph, persist, state::target, surround, toast};
+use super::{ash_synth, brir, calc, cores, files, graph, persist, state::target, toast};
 use crate::{args, js::*, obj};
 
 const IEM_KEYS: [&str; 2] = ["iemPointsL", "iemPointsR"];
-const SETTINGS: [&str; 18] = [
+const SETTINGS: [&str; 17] = [
     "iemLoaded", "iemLabel", "speakerTargetId", "anchorMode", "offsetTrimDb",
     "preset", "presetFileName", "apoOverlay", "smoothOctaves", "smoothDomain",
     "brirTimeWindow", "brirNorm1k", "brirNormLinear", "brirSumMode", "channelOrder",
-    "upmix71", "spatial", "visibleCurves",
+    "spatial", "visibleCurves",
 ];
 const BRIR: [&str; 11] = [
     "brirLoaded", "brirFileName", "brirNumChannels", "brirLengthSamples", "brirFftSize", "brirPreparedFromPreset",
@@ -287,7 +287,6 @@ async fn apply(snap: Snapshot) {
     brir::analyze();
     files::refresh_all();
     calc::recalculate(false);
-    surround::restored();
     set_last(Snapshot::take());
     sync_buttons();
 }
