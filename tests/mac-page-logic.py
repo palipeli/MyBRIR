@@ -32,6 +32,8 @@ ARRANGE = """css => { const s = document.createElement('style'); s.textContent =
   document.querySelector('#bottomDrawer h2').textContent = 'Parametric EQ';
   document.querySelector('[data-drawer=peq][data-dock-target=bottom]').dataset.name = 'Parametric EQ';
   document.querySelector('[data-drawer=peq][data-dock-target=bottom] .rail-label').textContent = 'Parametric EQ';
+  // The PNG button is written like the CSV button.
+  $('exportPngBtn').classList.replace('font-medium', 'font-semibold');
   // The surround page's tab is our own; only its place counts.
   const sur = document.createElement('button'); sur.dataset.drawer = 'surround'; sur.dataset.dockTarget = 'bottom'; sur.innerHTML = '<svg class="rail-icon" viewBox="0 0 24 24"></svg><span class="rail-label">Surround</span>'; document.querySelector('[data-drawer=peq]').after(sur);
   // The settings' button above the logo.
