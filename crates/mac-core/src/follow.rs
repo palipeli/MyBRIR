@@ -150,6 +150,9 @@ pub struct Follow<S: System> {
     /// Not before: a device that changed needs a moment, a failure more.
     wait: f64,
     failures: u32,
+    /// The output of the last attempt to open, and from when a notice may hurry the next one again.
+    tried: Option<Output>,
+    hurry: f64,
     error: Option<String>,
     /// A change the mixer had no room for.
     pending: bool,
@@ -168,6 +171,8 @@ const STALLED: f64 = 2.0;
 /// Of silence until it is reported.
 const SILENT: f64 = 5.0;
 const SETTLE: f64 = 0.15;
+/// Between notices that may have a failed output tried again at once.
+const HURRY: f64 = 5.0;
 /// Core Audio's notice that a process plays can come before the process is seen to play, or not at
 /// all (2026-12-31: 66 s of a browser's sound were missed). So it is looked again for this long
 /// after a notice, and now and then without one.
@@ -179,9 +184,20 @@ impl<S: System> Follow<S> {
     /// `scope` sees all that is played.
     pub fn new(system: S, settings: Settings, scope: Arc<Scope>) -> Follow<S> {
         Follow {
-            system, settings, enabled: false, asleep: false, block: 512, forced: None, misfits: 0, open: None, memo: None, alert: 0.0, wait: 0.0, failures: 0, error: None,
+            system, settings, enabled: false, asleep: false, block: 512, forced: None, misfits: 0, open: None, memo: None, alert: 0.0, wait: 0.0, failures: 0, tried: None, hurry: 0.0, error: None,
             pending: false, calm: 0.0, chain_error: None, scope,
         }
+    }
+
+    /// Switched on and awake: else nothing is asked of the system. `wakes`: it is about to be told.
+    pub fn listens(&self, wakes: bool) -> bool {
+        self.enabled && (wakes || !self.asleep)
+    }
+
+    /// Closes before all is dropped: `system` with its guard would go first, and the guard must know of the
+    /// device for as long as a route may still be open, also if closing it never returns.
+    pub fn end(&mut self) {
+        self.close();
     }
 
     pub fn status(&mut self, now: f64) -> Status {
@@ -238,16 +254,20 @@ impl<S: System> Follow<S> {
                 (self.block, self.forced, self.misfits) = (n, None, 0);
                 self.close();
             }
+            // Off or asleep: asking could itself cause notices, and switching on looks anew.
+            Event::Devices if !self.listens(false) => {}
             Event::Devices => {
                 // Only a change of the device in use matters.
                 let now_out = self.system.output();
                 if self.open.as_ref().is_some_and(|o| now_out.as_ref().ok() != Some(&o.output)) {
                     self.close();
                     self.wait = now + SETTLE;
-                } else if self.open.is_none() {
+                } else if self.open.is_none() && (now_out.as_ref().ok() != self.tried.as_ref() || now >= self.hurry) {
+                    // Another output at once. The same one only now and then, or a flood of notices
+                    // would have a failing device opened over and over.
                     self.wait = self.wait.min(now + SETTLE);
+                    (self.failures, self.hurry) = (0, now + HURRY);
                 }
-                self.failures = 0;
             }
             Event::Restarted => {
                 self.close();
@@ -356,12 +376,16 @@ impl<S: System> Follow<S> {
     }
 
     fn start(&mut self, now: f64) {
-        let output = match self.system.output() {
+        let output = self.system.output();
+        self.tried = output.as_ref().ok().cloned();
+        let output = match output {
             Ok(output) => output,
             Err(e) => return self.fail(e, now),
         };
         let (settings, forced, mut memo, mut made) = (&self.settings, self.forced, self.memo.take(), None);
         let (mut chain_error, mut frames, scope) = (None, 0, &self.scope);
+        // Told before: the others are muted as soon as the tap is read, and opening may never return.
+        self.system.guard(Some(&output.uid));
         let route = self.system.open(&output, self.block, &mut |rate, block| {
             let step = forced.unwrap_or(block);
             let (mixer, desk) = mixer(settings, rate, step, memo.take()).or_else(|e| {
@@ -374,13 +398,16 @@ impl<S: System> Follow<S> {
         });
         match (route, made) {
             (Ok(route), Some(desk)) => {
-                self.system.guard(Some(&output.uid));
                 self.open = Some(Open { route, desk, output, calls: 0, block: frames, delay: [0.0; 2], alive: now, heard: now, quiet: None });
                 (self.error, self.pending, self.chain_error) = (None, false, chain_error);
                 self.calm = now + CALM;
                 self.failures = 0;
             }
-            (route, _) => self.fail(route.err().unwrap_or_else(|| "No engine was made.".into()), now),
+            (route, _) => {
+                let why = route.err().unwrap_or_else(|| "No engine was made.".into());
+                self.system.guard(None);
+                self.fail(why, now);
+            }
         }
     }
 }
