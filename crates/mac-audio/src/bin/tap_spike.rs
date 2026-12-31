@@ -1,6 +1,7 @@
 //! Phase 0 of the native app: proves the tap and measures it.
 //!
 //!   tap-spike list
+//!   tap-spike surround | layout [restore]      (`tap_spike/surround.rs`)
 //!   tap-spike guard route ...      (restarts the device if the route dies)
 //!   tap-spike route --out DEVICE (--global | --pid N | --stream DEVICE)
 //!       [--mute read|never] [--split | --split-free] [--chain FILE.json] [--ir FILE.wav] [--buffer N]
@@ -18,6 +19,10 @@ fn main() {
 
 #[cfg(not(target_os = "macos"))]
 fn main() {}
+
+#[cfg(target_os = "macos")]
+#[path = "tap_spike/surround.rs"]
+mod surround;
 
 #[cfg(target_os = "macos")]
 mod spike {
@@ -170,6 +175,12 @@ mod spike {
                 say(&format!("playing: object {id} pid {pid} {bundle}"));
             }
             return Ok(());
+        }
+        match args.first().map(String::as_str) {
+            Some("layout") => return super::surround::layout(args.get(1).is_some_and(|a| a == "restore")),
+            Some("surround") => return super::surround::run(),
+            Some("surround-play") => return super::surround::play(args.get(1).ok_or("what?")?),
+            _ => {}
         }
         if args.first().map(String::as_str) == Some("play") {
             // A click of 0.5 on the first channel every second, with a buffer of our choice.

@@ -432,12 +432,21 @@ clipping of the graph's legend, sizes in narrow windows.
   to save it. A full ring or another sample rate ends it with an error, never with a gap. Live input records only while live
   input runs (the web app opens the input by itself; here that would be the tap). Pauses of the player are left out.
   Tests: every sample in FLAC and WAV, MP3 decoded again; Opus and Vorbis only by their heads.
-- **Live surround: measure first** (the plan's phase 0, not done yet). BlackHole 16ch is installed since (seen 2026-12-31, 48 kHz,
-  16 channels). To find out, with the owner's yes: play a tone per channel to it, tap its stream (`route::Source::Stream`), set
-  its speaker layout to 7.1.4 and read back which label is on which channel; then which apps send more than two. What is there
-  already: the 12-speaker fold (`spatial::fold`), the room's speaker set (`speaker_set` in `page/src/spatial/mod.rs`), the route.
-  To build: a `System` whose output is the user's own device while BlackHole is macOS's; giving that back on switching off, at
-  the end, by the guard after a crash; BlackHole's volume applied by us; the switch System / Files.
+- **Live surround: measured 2026-12-31**, with the owner's yes (`tap-spike surround`, log in `target/run/surround.log`): another
+  process played a tone per channel to BlackHole 16ch, raw and from files through AVPlayer; the tap on its stream read them.
+  The tap gives all 16 channels, each on its own place at its own level. macOS's permission for the tap is enough.
+  - **Its speaker layout has to be set.** As installed (labels 1 to 16) macOS mixes 7.1 and 7.1.4 into other channels: the rear
+    pair goes into the sides and the back centre, the top rear pair into the sides. 5.1 arrives right.
+  - With `kAudioDevicePropertyPreferredChannelLayout` = labels 1 2 3 4 5 6 33 34 13 15 52 54, the rest unused, stereo, 5.1, 7.1
+    and 7.1.4 arrive channel by channel at 1.00, nothing elsewhere: L R C LFE, side pair, rear pair, top front, top rear.
+    That is a property of the device for all apps, so it has to be put back, as the default output has.
+  - `AVPlayer.audioOutputDeviceUniqueID` plays to a device without changing the default output: good for tests.
+  - Open: the stereo file measured 0.65-0.84 instead of 1.00 (a gap at its start would explain it, not looked into);
+    which real apps send more than two channels.
+  What is there already: the 12-speaker fold (`spatial::fold`), the room's speaker set (`speaker_set` in
+  `page/src/spatial/mod.rs`), the route (`Source::Stream`). To build: a `System` whose output is the user's own device while
+  BlackHole is macOS's; giving output and layout back on switching off, at the end, by the guard after a crash; BlackHole's
+  volume applied by us; the switch System / Files.
 - **Needs the owner: a real JOC track, by ear.**
 
 ### Next target for CPU and memory (owner, 2026-12-31)
