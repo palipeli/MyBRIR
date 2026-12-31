@@ -2,6 +2,7 @@
 //! `generate_integrated_brir` and `export_brir`, at 44.1 kHz; the export rate only
 //! resamples the result. All data come in with the job; nothing here loads or waits.
 
+mod average;
 mod crew;
 mod gpu;
 mod grid;
