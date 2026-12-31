@@ -107,6 +107,12 @@ pub trait Widget {
         false
     }
 
+    /// Whether input events are the widget's alone, through [`Self::handle_event`]. If not, the
+    /// element takes them like any other, click included.
+    fn takes_input(&self) -> bool {
+        true
+    }
+
     /// Handle input events (mouse, keyboard, etc)
     ///
     /// A drag over the widget is refused unless the widget sets the `dropEffect` of the

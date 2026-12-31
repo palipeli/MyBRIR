@@ -42,7 +42,11 @@ tile with the same waves; **no test with real sound**, simulated output only.
   - [ ] 2.1 The tab "EQ" under the graph is called "Parametric EQ", its drawer's title too
   - [ ] 2.2 The logo in the rail follows the theme, also when the theme changes while running
 - [ ] **3. Bugs**
-  - [ ] 3.1 While Spatial plays, its tab sometimes cannot be opened from another page. Reproduce first, then fix, then a check for it
+  - [x] 3.1 While Spatial plays, its tab sometimes cannot be opened from another page
+    - [x] Cause: the turning ring is a canvas over the whole icon, shown only while playing. A canvas here is a custom widget of `blitz-dom`,
+          which got the pointer's events alone: no click. Also, a press that moved more than 2 page px began a selection and gave no click.
+    - [x] Fixed in `blitz-dom`: `Widget::takes_input` (false for our canvases), and a mouse drag that selects still clicks what holds both ends
+    - [x] `MYBRIR_PART=tabs` (60 real mouse clicks, the last 15 in a narrow window): 48 failed before, 0 after
   - [ ] 3.2 `coreaudiod` and `mediaremoted` at 180% and more, app cannot be quit
     - [x] Cause (hang report 20:57, system log): `follow.rs` called `system.output()` on `Event::Devices` also when switched off; surround's `output()`
           borrowed the output again, `settle` gave it back, both sent `Devices` again. 7,352 changes of the default output in 3 minutes,
@@ -620,7 +624,7 @@ Each step is committed when its checks pass. **Steps 1 and 2 are done, 3 is the 
   against one drawn anew. The Mac may be used meanwhile, but not its full screens. What it found, all fixed:
   - Clicks that replace their own list ended the app: replaced elements are freed before the next frame (`dom::free_replaced`).
   - The page could be scrolled by 13 points in its window (`body` had only `overflow-x`), and `blitz-dom` scrolled a root with `overflow: hidden`.
-  - What was scrolled out of sight took clicks: `crates/blitz-dom` is a copy now, with `hit_inner` changed. What has a `z-index` was even drawn
+  - What was scrolled out of sight took clicks: `crates/blitz-dom` is a copy now, with `hit_inner`, `handle_pointerup` and custom widgets' input (`takes_input`) changed. What has a `z-index` was even drawn
     there: scroll areas are `isolation: isolate` (`app.css`).
   - `@container` and custom properties in `getComputedStyle` do not work here: widths of the window, and colours by way of unused borders.
   - No rule of a style sheet reaches into an SVG: the speaker map and the room preview were black, now they are canvases (`page/src/picture.rs`).

@@ -594,10 +594,24 @@ pub(crate) fn handle_pointerup(
     // locally for use within this function
     let drag_mode = doc.drag_mode.take();
 
-    // Don't dispatch click if we were doing a text selection drag or panning
-    // the document with a touch. Nor for a prevented touch or pen: that may be a
-    // prevented `touchend`, which does suppress the click.
-    let do_click = drag_mode == DragMode::None && (!default_prevented || event.is_mouse());
+    // Don't dispatch click if we were panning the document with a touch or dragging a
+    // scrollbar. Nor for a prevented touch or pen: that may be a prevented `touchend`,
+    // which does suppress the click. A mouse that moved a little while down still clicks,
+    // though that began a selection: as in browsers, on what holds both ends of the drag.
+    let clicked = match drag_mode {
+        DragMode::None => (!default_prevented || event.is_mouse()).then_some(target),
+        DragMode::PendingSelection { .. } | DragMode::Selecting | DragMode::SelectionCancelled
+            if event.is_mouse() =>
+        {
+            doc.mousedown_node_id
+                .filter(|&down| doc.get_node(down).is_some())
+                .and_then(|down| {
+                    let held = doc.node_chain(down);
+                    doc.node_chain(target).into_iter().find(|n| held.contains(n))
+                })
+        }
+        _ => None,
+    };
 
     // Repaint so a dragged scrollbar thumb drops its active styling, and
     // restart its fade-out delay now that the drag no longer holds it shown
@@ -614,7 +628,7 @@ pub(crate) fn handle_pointerup(
         doc.shell_provider.request_redraw();
     }
 
-    if do_click {
+    if let Some(target) = clicked {
         match event.button {
             MouseEventButton::Main => {
                 if event.is_finger() {

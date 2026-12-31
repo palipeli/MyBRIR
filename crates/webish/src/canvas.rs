@@ -113,6 +113,10 @@ pub fn live(slot: usize) -> Option<(Scene, (f64, f64))> {
 struct Shown(Rc<RefCell<Board>>);
 
 impl Widget for Shown {
+    /// A canvas is an element like any other: a click on it also goes to the button around it.
+    fn takes_input(&self) -> bool {
+        false
+    }
     fn paint(&mut self, _: &mut dyn RenderContext, _: &style::properties::ComputedValues, width: u32, height: u32, _: f64) -> Scene {
         let b = self.0.borrow();
         let mut out = Scene::new();

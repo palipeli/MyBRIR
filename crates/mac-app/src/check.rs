@@ -1102,6 +1102,9 @@ pub fn run(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated) {
     if std::env::var("MYBRIR_PART").as_deref() == Ok("spatial") {
         return spatial(app, view, dir, other, &part, &check);
     }
+    if std::env::var("MYBRIR_PART").as_deref() == Ok("tabs") {
+        return tabs(app, view, dir, &check);
+    }
     if std::env::var("MYBRIR_PART").as_deref() == Ok("drawn") {
         return drawn(app, view, dir, other, &check);
     }
@@ -1412,6 +1415,112 @@ fn room(app: &NSApplication, view: &PageView, level: &dyn Fn(&str) -> f32, check
     let off = want.iter().zip(&is).map(|(a, b)| (20.0 * (b / a).log10()).abs()).fold(0.0, f32::max);
     check(frames as usize == desk.plays().1 && frames > 0.0, format!("the room has {frames} frames, by the files {}", desk.plays().1));
     check(off < 0.01, format!("with the room: {is:?}, by the files {want:?}"));
+}
+
+/// While Spatial plays, its tab opens from the other pages, by the mouse as a hand moves it.
+fn tabs(app: &NSApplication, view: &PageView, dir: &str, check: &dyn Fn(bool, String)) {
+    use NSEventType as E;
+    let data = format!("{}/target/ash-data/8e36665b24880e4abd73f6dd924f1d839a2aab0e/data", project());
+    if !std::path::Path::new(&data).exists() {
+        return check(false, "Spatial needs the datasets: run tests/ash-golden.sh once".into());
+    }
+    let press = |name: &str| {
+        page(view, || id(name).call("click", &[])).ok();
+        view.run();
+    };
+    let playing = || page(view, || !id("spatialPauseIcon").get("className").text().contains("hidden"));
+    let until = |seconds: f64, f: &dyn Fn() -> bool| {
+        let end = Instant::now() + Duration::from_secs_f64(seconds);
+        while Instant::now() < end && !f() {
+            wait(app, 0.02);
+        }
+        f()
+    };
+    let song = format!("{dir}/tabs.ec3");
+    std::fs::write(&song, std::fs::read(format!("{}/tests/joc/joc.lifecycle.ec3", project())).unwrap().repeat(40)).unwrap();
+    page(view, || {
+        webish::net::set_network(move |url| local(&data, url));
+        ::page::listen(true);
+        id("ashSpaceSelect").set("value", "AS-043");
+    });
+    press("uiTabBtn-spatial");
+    wait(app, 0.5);
+    let (x, y) = place(view, "spatialSpeakerStage", 0.5, 0.5);
+    view.files_at(Some(CGPoint { x, y }), Some(vec![song.into()]));
+    until(5.0, &|| page(view, || id("spatialDurationLabel").get("textContent").text() != "0:00"));
+    press("spatialPlayPauseBtn");
+    check(until(20.0, &playing), "it plays".into());
+    wait(app, 1.0);
+    // The same numbers on every run.
+    let seed = std::cell::Cell::new(std::env::var("SEED").ok().and_then(|s| s.parse::<u64>().ok()).unwrap_or(1));
+    let chance = || {
+        let mut s = seed.get();
+        s ^= s << 13;
+        s ^= s >> 7;
+        s ^= s << 17;
+        seed.set(s);
+        (s % 10_000) as f64 / 10_000.0
+    };
+    let tab = || page(view, || id("app").call("getAttribute", &["data-tab".into()]).unwrap_or_default().text());
+    let seen = |name: &str| page(view, || {
+        let r = id(name).call("getBoundingClientRect", &[]).unwrap_or_default();
+        r.get("width").number() > 50.0 && r.get("height").number() > 50.0
+    });
+    let rounds: usize = std::env::var("ROUNDS").ok().and_then(|s| s.parse().ok()).unwrap_or(60);
+    let (mut failed, mut pictured) = (Vec::new(), 0);
+    // A click as a hand does it: down, perhaps a few points of movement, a moment, up.
+    let hand = |name: &str, share: (f64, f64), moves: (f64, f64), held: f64| {
+        let at = place(view, name, share.0, share.1);
+        real(view, E::MouseMoved, at);
+        real(view, E::LeftMouseDown, at);
+        wait(app, held / 2.0);
+        let to = (at.0 + moves.0, at.1 + moves.1);
+        if moves != (0.0, 0.0) {
+            real(view, E::LeftMouseDragged, to);
+        }
+        wait(app, held / 2.0);
+        real(view, E::LeftMouseUp, to);
+    };
+    for round in 0..rounds {
+        // The last quarter in a narrow window.
+        if round == rounds * 3 / 4 {
+            if let Some(w) = view.window() {
+                w.setContentSize(CGSize { width: 760.0, height: 900.0 });
+                wait(app, 1.0);
+            }
+        }
+        if !playing() {
+            press("spatialPlayPauseBtn");
+            until(5.0, &playing);
+        }
+        let from = ["analyze", "analyze", "live", "mushra"][(chance() * 4.0) as usize];
+        hand(&format!("uiTabBtn-{from}"), (0.5, 0.5), (0.0, 0.0), 0.02);
+        wait(app, 0.05 + 0.4 * chance());
+        let left = tab() == from;
+        let share = (0.1 + 0.8 * chance(), 0.1 + 0.8 * chance());
+        let moves = if chance() < 0.5 { (0.0, 0.0) } else { ((chance() * 7.0).floor() - 3.0, (chance() * 7.0).floor() - 3.0) };
+        let held = 0.12 * chance();
+        hand("uiTabBtn-spatial", share, moves, held);
+        wait(app, 0.15);
+        let ok = left && tab() == "spatial" && seen("spatialSection");
+        if !ok {
+            let (at, under) = (place(view, "uiTabBtn-spatial", share.0, share.1), "");
+            let doc = view.state().doc.borrow();
+            let hit = doc.hit(at.0 as f32, at.1 as f32).and_then(|h| doc.get_node(h.node_id)).map(|n| format!("{:?}", n.element_data().map(|e| e.name.local.to_string())));
+            drop(doc);
+            failed.push(format!("round {round} from {from}: at {:.0}%,{:.0}% of the button, moved {moves:?}, held {:.0} ms, on {hit:?}{under}; page {}", 100.0 * share.0, 100.0 * share.1, 1e3 * held, tab()));
+            press("uiTabBtn-spatial");
+        } else if pictured < 3 && round % 17 == 5 {
+            pictured += 1;
+            // What moves while it plays would never give two pictures alike.
+            press("spatialPlayPauseBtn");
+            as_new(app, view, dir, &format!("round {round}, Spatial shown"), false, check);
+        }
+    }
+    for f in &failed {
+        println!("     {f}");
+    }
+    check(failed.is_empty(), format!("Spatial opens from the other pages while it plays: {} of {rounds} rounds failed", failed.len()));
 }
 
 /// The window's own buttons in the page's top row, in both layouts and with every tab.
