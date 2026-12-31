@@ -432,7 +432,13 @@ clipping of the graph's legend, sizes in narrow windows.
   to save it. A full ring or another sample rate ends it with an error, never with a gap. Live input records only while live
   input runs (the web app opens the input by itself; here that would be the tap). Pauses of the player are left out.
   Tests: every sample in FLAC and WAV, MP3 decoded again; Opus and Vorbis only by their heads.
-- Not there: live surround (BlackHole 16ch). **Needs the owner: a real JOC track, by ear.**
+- **Live surround: measure first** (the plan's phase 0, not done yet). BlackHole 16ch is installed since (seen 2026-12-31, 48 kHz,
+  16 channels). To find out, with the owner's yes: play a tone per channel to it, tap its stream (`route::Source::Stream`), set
+  its speaker layout to 7.1.4 and read back which label is on which channel; then which apps send more than two. What is there
+  already: the 12-speaker fold (`spatial::fold`), the room's speaker set (`speaker_set` in `page/src/spatial/mod.rs`), the route.
+  To build: a `System` whose output is the user's own device while BlackHole is macOS's; giving that back on switching off, at
+  the end, by the guard after a crash; BlackHole's volume applied by us; the switch System / Files.
+- **Needs the owner: a real JOC track, by ear.**
 
 ### Next target for CPU and memory (owner, 2026-12-31)
 
@@ -443,7 +449,7 @@ clipping of the graph's legend, sizes in narrow windows.
 
 1. With the owner: the Metal window by eye, a track by ear, quitting and closing the window while something plays, the menus.
 2. Phase 4, what is left: with the owner, choose rooms and listeners in the app (first real downloads), export a room.
-3. Phase 5: BlackHole 16ch and the 12-speaker fold, a simple Spatial player (JOC), the recorder.
+3. Phase 5, what is left: live surround (see "Phase 5, Spatial").
 4. Phase 6: the blind test gone through, first-run guide, release script.
 5. Later (owner, 2026-12-31): a new app icon, realistic and detailed like Apple's own macOS icons (material, light, depth;
    the rounded square of macOS, all sizes from 16 to 1,024 pixels). Show the owner drafts before it goes into `app.sh`.
