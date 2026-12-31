@@ -417,6 +417,8 @@ clipping of the graph's legend, sizes in narrow windows.
 2. Phase 4, what is left: with the owner, choose rooms and listeners in the app (first real downloads), export a room.
 3. Phase 5: BlackHole 16ch and the 12-speaker fold, a simple Spatial player (JOC), the recorder.
 4. Phase 6: the blind test gone through, first-run guide, release script.
+5. Later (owner, 2026-12-31): a new app icon, realistic and detailed like Apple's own macOS icons (material, light, depth;
+   the rounded square of macOS, all sizes from 16 to 1,024 pixels). Show the owner drafts before it goes into `app.sh`.
 
 - Needs the owner: sound tests (ask first; a rebuilt app has to be allowed again), headphones out and in,
   Bluetooth, sleep, an hour of playing, BlackHole 16ch, an E-AC-3 JOC track.
