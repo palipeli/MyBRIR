@@ -578,8 +578,9 @@ Growth by opening everything once: 10 MB of heap (layout 5.9, letters 1.4, cover
 | Guard | 2.6 | 1 | 1 |
 | **Sum** | **75-98** | **33** | **21** |
 
-**To be decided by the owner first**: a picture in full colour is 20.7 MB. With it 35 MB with the window open cannot be reached (about 43); covered or
-closed it can. Step 7 has the ways to a smaller picture and what each looks like. Until that is decided do steps 1 to 6, which need no decision.
+**Decided (owner, 2027-01-01): below 35 MB also with the window open**, not only covered or closed. A picture in full colour is 20.7 MB, and with it about
+43 MB is the least with the window open: so step 7 is part of the target. The owner has not chosen a way to the smaller picture yet and sees
+samples of each before one is built in; 7.1 and 7.3 lose nothing and come first.
 
 Rules for all steps: no gate relaxed; the audio thread still neither allocates nor frees; opening a page again may take one frame longer, not more
 (`MYBRIR_PART=sweep`, slow frames); CPU not above 0.2.1a (2.5% open, 0.9% covered, `MYBRIR_PART=live`, `release`).
@@ -639,7 +640,7 @@ Rules for all steps: no gate relaxed; the audio thread still neither allocates n
   - [ ] 6.2 Services and scopes for tracks and Spatial only while they have something to play; three `Scope`s are 0.6 MB.
   - [ ] 6.3 The guard is the whole app started again: 2.6 MB, nearly all of it libraries' data. A program of its own that links only Core Audio, in the bundle, signed with it.
         Its job must stay the same: `kill -9` test with the owner's yes.
-- [ ] **7. The window's picture** (20.7 MB, goal 10.5; the owner decides, with pictures of each to look at)
+- [ ] **7. The window's picture** (20.7 MB, goal 10.5; needed for the target. 7.1 and 7.3 first; for 7.2 the owner looks at samples and decides)
   - [ ] 7.1 First measure in cells of 64 pixels how much of the picture is fully transparent or one colour (the background picture is a layer of its own). Such cells need no
         surface: a tile only as large as what is in it, the rest a layer's colour. No loss at all. Earlier note: hardly any of it is one colour.
   - [ ] 7.2 16 bits a pixel with dithering: half the memory. Colours are then up to 4 of 255 off, against "within 1 of 255" today. For parts that are only text and lines
