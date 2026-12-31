@@ -72,4 +72,13 @@ pub fn begin() {
     files::refresh_all();
     live::begin();
     spawn(undo::restore());
+    left_by_surround();
+}
+
+/// Live surround (up to 0.2.0a) made BlackHole the Mac's output, and noted it in a file while it had not put that back. Nothing
+/// here can do that any more, so it is said, once.
+fn left_by_surround() {
+    if std::fs::remove_file(webish::files::folder().join("surround.borrowed")).is_ok() {
+        toast::show("An earlier version of MyBRIR ended without putting the sound output back. Check it in System Settings, Sound.", "warn", None);
+    }
 }

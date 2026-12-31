@@ -161,6 +161,16 @@ fn surround(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated, 
     check(count("[data-ch]") == 0, "the strips are not made while nobody sees them".into());
     press("#uiTabBtn-spatial");
     wait(app, 0.5);
+    press("#uiTabBtn-analyze");
+    press("[data-drawer=surround][data-tabs=analyze]");
+    wait(app, 4.0);
+    view.state().spent.take();
+    wait(app, 2.0);
+    let frames = view.state().spent.take().0;
+    check(frames == 0 && count("[data-ch]") == 12, format!("the strips open and nothing playing, nothing is drawn: {frames} frames"));
+    press("[data-drawer=peq][data-tabs=analyze]");
+    press("#uiTabBtn-spatial");
+    wait(app, 0.5);
     check(count("[data-drawer=surround][data-tabs=spatial], #spatialLevelRows, #spatialLevelCanvas, #spatialSourceSeg") == 0, "Spatial's page has no second set of meters and no switch of sources".into());
     let song = format!("{dir}/surround.ec3");
     std::fs::write(&song, one.repeat(150)).unwrap();

@@ -191,7 +191,7 @@ html, body { overflow: hidden; }
 .sur-title { display: flex; align-items: center; gap: 8px; }
 .sur-card>.set-row { min-height: 26px; flex-shrink: 0; }
 /* The meters are one picture below the strips, as high as the part that a strip leaves for them. */
-.sur-board { position: relative; min-width: 0; min-height: 200px; overflow-x: auto; isolation: isolate; }
+.sur-board { position: relative; min-width: 0; min-height: 200px; overflow-x: scroll; isolation: isolate; }
 /* A strip is never narrower than its speaker's direction: many of them are scrolled sideways. */
 .sur-lanes { position: relative; height: 100%; min-width: calc(var(--n, 12) * 49px); }
 #surroundMeters { position: absolute; left: 0; right: 0; top: 36px; bottom: 90px; width: 100%; height: calc(100% - 126px); }

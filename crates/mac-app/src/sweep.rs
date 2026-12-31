@@ -80,7 +80,7 @@ fn controls(view: &PageView, root: &str) -> Vec<Control> {
         if !ways(node).is_some_and(|w| w.2) {
             continue;
         }
-        let (mut seen, mut moves, mut on, mut cut) = (all.intersect(kurbo::Rect::new(0.0, 0.0, w, h)), false, true, None);
+        let (mut seen, mut moves, mut slides, mut on, mut cut) = (all.intersect(kurbo::Rect::new(0.0, 0.0, w, h)), false, false, true, None);
         for (n, r, p) in &around {
             let Some((x, y, there)) = ways(*n) else { continue };
             on &= there;
@@ -88,7 +88,9 @@ fn controls(view: &PageView, root: &str) -> Vec<Control> {
                 continue;
             }
             moves |= matches!(y.as_str(), "Auto" | "Scroll");
-            if matches!(x.as_str(), "Hidden" | "Clip" | "Auto") && (all.x0 < r.x0 - 1.5 || all.x1 > r.x1 + 1.5) && seen.intersect(*r).area() > 0.0 {
+            // "Auto" across is mostly what `overflow-y` brings along; meant to slide is only "Scroll", as the strips of 24 speakers.
+            slides |= x == "Scroll";
+            if !slides && matches!(x.as_str(), "Hidden" | "Clip" | "Auto") && (all.x0 < r.x0 - 1.5 || all.x1 > r.x1 + 1.5) && seen.intersect(*r).area() > 0.0 {
                 cut.get_or_insert_with(|| (p.clone(), *r));
             }
             seen = seen.intersect(*r);
@@ -96,7 +98,7 @@ fn controls(view: &PageView, root: &str) -> Vec<Control> {
         if !on {
             continue;
         }
-        let mut fault = if all.x0 < -1.0 || all.x1 > w + 1.0 {
+        let mut fault = if !slides && (all.x0 < -1.0 || all.x1 > w + 1.0) {
             Some(format!("outside of the window: {:.0} to {:.0} of {w:.0}", all.x0, all.x1))
         } else if !moves && (all.y0 < -1.0 || all.y1 > h + 1.0) {
             Some(format!("outside of the window: {:.0} to {:.0} of {h:.0} down", all.y0, all.y1))

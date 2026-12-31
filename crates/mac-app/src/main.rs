@@ -29,10 +29,6 @@ fn main() {
     let checked = args.iter().position(|a| a == "--check").and_then(|i| args.get(i + 1)).cloned();
     // Checks neither read nor change the user's settings.
     let keep = std::env::var_os("HOME").filter(|_| checked.is_none()).map(|h| std::path::Path::new(&h).join("Library/Application Support/MyBRIR"));
-    // What the removed live surround may have left in the app's folder.
-    if let Some(k) = &keep {
-        let _ = std::fs::remove_file(k.join("surround.borrowed"));
-    }
     // Checks hear and play nothing: another app is simulated.
     let simulated = checked.is_some().then(|| mac_core::simulated::Simulated::default());
     let (system, silent) = (simulated.clone(), simulated.is_some());
