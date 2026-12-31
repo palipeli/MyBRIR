@@ -66,12 +66,12 @@ impl EventHandler for Pass<'_> {
 pub struct State {
     pub doc: RefCell<BaseDocument>,
     logic: RefCell<Box<dyn Logic>>,
-    frame: RefCell<Frame>,
+    pub frame: RefCell<Frame>,
     res: RefCell<Resources>,
     tiles: RefCell<Tiles>,
     lives: RefCell<Lives>,
     painter: RefCell<Painter>,
-    size: Cell<Size>,
+    pub size: Cell<Size>,
     buttons: Cell<MouseEventButtons>,
     begun: Instant,
     /// The theme whose picture is shown.

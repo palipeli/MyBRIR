@@ -13,7 +13,7 @@ use objc2_io_surface::IOSurfaceRef;
 use objc2_quartz_core::*;
 use peniko::{color::Srgb, Color, GradientKind};
 
-use crate::{frame::{Frame, Live, Which}, screen::Resources, metal::Painter, tiles::surface};
+use crate::{frame::{Frame, Live, Which}, screen::Resources, metal::{Painter, Pool}, tiles::surface};
 
 /// A command as a layer.
 enum Piece {
@@ -37,7 +37,8 @@ struct Shown {
     /// Two pictures in turn, for what is no shape: text. And what it shows.
     picture: Option<Retained<CALayer>>,
     drawn: Vec<RenderCommand>,
-    surfaces: Vec<CFRetained<IOSurfaceRef>>,
+    shown: Option<CFRetained<IOSurfaceRef>>,
+    spare: Pool,
     top: Vec<Top>,
 }
 
@@ -95,7 +96,7 @@ impl Shown {
         holder.setMasksToBounds(true);
         holder.setZPosition(1.0);
         parent.addSublayer(&holder);
-        Shown { live, holder, pieces: Vec::new(), picture: None, drawn: Vec::new(), surfaces: Vec::new(), top: Vec::new() }
+        Shown { live, holder, pieces: Vec::new(), picture: None, drawn: Vec::new(), shown: None, spare: Pool::default(), top: Vec::new() }
     }
 
     fn remove(self) {
@@ -188,7 +189,8 @@ impl Shown {
         if shapes == scene.commands.len() {
             if let Some(p) = self.picture.take() {
                 p.removeFromSuperlayer();
-                self.surfaces.clear();
+                self.shown = None;
+                self.spare = Pool::default();
                 self.drawn.clear();
             }
             return;
@@ -206,14 +208,12 @@ impl Shown {
             l
         });
         let size = (hole.width() as u32, hole.height() as u32);
-        self.surfaces.retain(|s| (s.width(), s.height()) == (size.0 as usize, size.1 as usize));
-        let free = self.surfaces.iter().position(|s| !s.is_in_use());
-        let Some(to) = free.map(|i| self.surfaces.swap_remove(i)).or_else(|| surface(size.0, size.1)) else { return };
+        let Some(to) = self.spare.take(size.0, size.1) else { return };
+        let old = self.shown.replace(to.clone()).map(|o| (o, self.spare.clone()));
         let (frame, area) = (Frame::record(|s| *s = placed), Rect::new(0.0, 0.0, hole.width(), hole.height()));
-        painter.add(&to, area, vec![(area, Which::All)], layer, Some(cg(area, scale)));
+        painter.add(&to, area, vec![(area, Which::All)], layer, Some(cg(area, scale)), old);
         painter.flush(&frame, res, false);
-        self.surfaces.push(to);
-        self.surfaces.truncate(3);
+        self.spare.keep(2);
     }
 }
 
@@ -230,6 +230,7 @@ impl Lives {
         for gone in self.all.extract_if(.., |s| !same_scale || !frame.lives.iter().any(|l| l.slot == s.live.slot)) {
             gone.remove();
         }
+        let mut places = Vec::new();
         for l in &frame.lives {
             let i = self.all.iter().position(|s| s.live.slot == l.slot);
             let new = i.is_none();
@@ -238,13 +239,17 @@ impl Lives {
                 self.all.len() - 1
             });
             let s = &mut self.all[i];
-            let moved = new || (s.live.all, s.live.hole) != (l.all, l.hole);
-            s.live = *l;
-            if moved {
+            let was = std::mem::replace(&mut s.live, *l);
+            // Only elsewhere, as when it is scrolled: it goes there together with the page around it.
+            let same = was.hole.size() == l.hole.size() && was.all.size() == l.all.size() && ((was.all.origin() - was.hole.origin()) - (l.all.origin() - l.hole.origin())).hypot() < 1e-3;
+            if new || !same {
                 s.holder.setFrame(cg(l.hole, scale));
                 s.show(scale, res, painter);
+            } else if was.hole != l.hole {
+                places.push((s.holder.clone(), cg(l.hole, scale)));
             }
         }
+        places.iter().for_each(|(l, to)| painter.place(l, *to));
         CATransaction::commit();
     }
 
@@ -271,7 +276,7 @@ impl Lives {
                 });
                 let t = &mut s.top[i];
                 t.surface = to;
-                painter.add(&t.surface, area, vec![(area, l.on_top())], &t.layer, Some(cg(area, scale)));
+                painter.add(&t.surface, area, vec![(area, l.on_top())], &t.layer, Some(cg(area, scale)), None);
             }
         }
     }

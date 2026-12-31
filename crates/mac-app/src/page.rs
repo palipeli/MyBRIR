@@ -20,12 +20,47 @@ impl NetProvider for Folder {
                 None => handler.error(url.clone(), "base64 is not used here".into()),
             };
         }
+        if url.starts_with("blob:") {
+            // A file that the page has in memory: covers.
+            let file = webish::dom::window().call(" blobs", &[url.clone().into()]).ok();
+            let made = file.as_ref().and_then(|f| f.host_ref::<webish::files::File>()).ok_or("no such file").and_then(|f| smaller(f.bytes()).ok_or("no picture that macOS can read"));
+            return match made {
+                Ok(b) => handler.bytes(url, b.into()),
+                Err(e) => handler.error(url, e.into()),
+            };
+        }
         let path = self.0.join(request.url.path().trim_start_matches('/'));
         match std::fs::read(&path) {
             Ok(b) => handler.bytes(url, b.into()),
             Err(e) => handler.error(url, format!("{}: {e}", path.display())),
         }
     }
+}
+
+/// Covers can have thousands of pixels a side, and all of them would be kept: no more than are shown, as a PNG.
+fn smaller(bytes: &[u8]) -> Option<Vec<u8>> {
+    use objc2::AnyThread;
+    use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep};
+    use objc2_core_foundation::{CGPoint, CGRect, CGSize};
+    use objc2_core_graphics::*;
+    const MOST: f64 = 512.0;
+    objc2::rc::autoreleasepool(|_| {
+        let image = NSBitmapImageRep::imageRepWithData(&objc2_foundation::NSData::with_bytes(bytes))?.CGImage()?;
+        let (w, h) = (CGImage::width(Some(&image)) as f64, CGImage::height(Some(&image)) as f64);
+        let k = (MOST / w.max(h)).min(1.0);
+        let (w, h) = ((w * k).round().max(1.0), (h * k).round().max(1.0));
+        // SAFETY: the context has memory of its own; the name is a constant of the framework.
+        let small = unsafe {
+            let space = CGColorSpace::with_name(Some(kCGColorSpaceSRGB));
+            let c = CGBitmapContextCreate(std::ptr::null_mut(), w as usize, h as usize, 8, 0, space.as_deref(), CGImageAlphaInfo::PremultipliedLast.0)?;
+            CGContext::set_interpolation_quality(Some(&c), CGInterpolationQuality::High);
+            CGContext::draw_image(Some(&c), CGRect { origin: CGPoint { x: 0.0, y: 0.0 }, size: CGSize { width: w, height: h } }, Some(&image));
+            CGBitmapContextCreateImage(Some(&c))?
+        };
+        let rep = NSBitmapImageRep::initWithCGImage(NSBitmapImageRep::alloc(), &small);
+        // SAFETY: no properties are given.
+        Some(unsafe { rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &objc2_foundation::NSDictionary::new()) }?.to_vec())
+    })
 }
 
 fn unescaped(s: &str) -> Vec<u8> {

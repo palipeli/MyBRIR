@@ -59,6 +59,11 @@ codegen-units = 1
 panic = "abort"
 strip = "debuginfo"
 
+# The folder is to stay below 50 GB (owner, 2026-12-31): full debug information alone was most of 25 GB.
+[profile.dev]
+debug = "line-tables-only"
+incremental = false
+
 # Tests keep their checks for overflow, but not the wait for slow transforms.
 [profile.dev.package]
 ash-core = { opt-level = 2 }

@@ -836,7 +836,9 @@ fn rect(id: NodeId) -> JsValue {
             }
             around = n.parent;
         }
-        d.get_client_bounding_rect(id).map(|r| [r.x, r.y, r.width, r.height])
+        // `blitz-dom` takes off the element's own scrolling, too, which moves only what is in it.
+        let own = d.get_node(id).map_or(blitz_dom::Point::ZERO, |n| *n.scroll_offset());
+        d.get_client_bounding_rect(id).map(|r| [r.x + own.x, r.y + own.y, r.width, r.height])
     }).flatten();
     let r = match tag(id).as_str() {
         // Only the cells of a table are laid out: a row is what they cover.
@@ -1414,6 +1416,19 @@ mod tests {
             assert!(id("in").call("closest", &[".a".into()]).unwrap() == b && b.call("contains", &[id("in")]).unwrap() == true);
             new.call("remove", &[]).unwrap();
             assert!(new.get("isConnected") == false && is_a(&new, "HTMLElement"));
+        });
+    }
+
+    #[test]
+    fn what_scrolls_stays_where_it_is() {
+        let page = r#"<html><body style="margin:0"><div id=a style="height:50px;overflow:auto"><p id=b style="margin:0;height:500px">x</p></div></body></html>"#;
+        let mut doc = HtmlDocument::from_html(page, DocumentConfig { html_parser_provider: Some(std::sync::Arc::new(blitz_html::HtmlProvider)), ..Default::default() }).into_inner();
+        doc.resolve_frame(Default::default());
+        enter(&mut doc, || {
+            let top = |s: &str| id(s).call("getBoundingClientRect", &[]).unwrap().get("top").number();
+            assert_eq!((top("a"), top("b")), (0.0, 0.0));
+            id("a").set("scrollTop", 120);
+            assert_eq!((top("a"), top("b")), (0.0, -120.0));
         });
     }
 

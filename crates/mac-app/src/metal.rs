@@ -5,7 +5,7 @@
 //! All beyond the tiles themselves lives in the GPU's tile memory: layers, coverage and clips cost none
 //! of ours. Needs Apple silicon, as the app does.
 
-use std::{cell::Cell, collections::HashMap, ffi::c_void, ptr::NonNull, sync::{Arc, Mutex}};
+use std::{cell::{Cell, RefCell}, collections::{HashMap, VecDeque}, ffi::c_void, ptr::NonNull, rc::Rc, sync::{Arc, Mutex}, time::Instant};
 
 use anyrender::{recording::RenderCommand, BoxShadowKind, Paint};
 use kurbo::{Affine, BezPath, PathEl, Point, Rect, Shape, Stroke};
@@ -841,12 +841,56 @@ struct Job {
     layer: Retained<CALayer>,
     /// The layer gets this place with it.
     place: Option<CGRect>,
+    /// What it takes the place of, and where that goes then.
+    old: Option<(CFRetained<IOSurfaceRef>, Pool)>,
 }
 
-/// Goes to Metal's thread and back; used on the main one only.
-struct Carried(Vec<Job>, Vec<Retained<CALayer>>);
-// SAFETY: as said; surfaces and layers may be held by any thread.
-unsafe impl Send for Carried {}
+/// What becomes visible at once: pictures, layers that go, and layers that move.
+struct Batch {
+    number: u64,
+    done: bool,
+    jobs: Vec<Job>,
+    gone: Vec<Retained<CALayer>>,
+    moved: Vec<(Retained<CALayer>, CGRect)>,
+}
+
+thread_local! {
+    /// Batches that are not on the screen yet, in their order. None is shown before those ahead of it.
+    static BATCHES: RefCell<VecDeque<Batch>> = const { RefCell::new(VecDeque::new()) };
+    /// How often a picture was to be filled again before it was shown: never, if all is right.
+    pub static CLASHES: Cell<u32> = const { Cell::new(0) };
+}
+
+/// The batches up to this one have their pictures (the GPU does them in their order); what can be shown is.
+fn done(number: u64) {
+    BATCHES.with_borrow_mut(|b| b.iter_mut().filter(|b| b.number <= number).for_each(|b| b.done = true));
+    while let Some(b) = BATCHES.with_borrow_mut(|b| b.pop_front_if(|b| b.done)) {
+        shown(b);
+    }
+}
+
+/// Pictures that were on the screen and can be filled again, for tiles of the same kind.
+#[derive(Clone, Default)]
+pub struct Pool(Rc<RefCell<Vec<(CFRetained<IOSurfaceRef>, Instant)>>>);
+
+impl Pool {
+    /// One of this size, old or new. That another picture took its place is not enough: the window server may show it for
+    /// some frames more, and says so (`is_in_use`) only once it has begun.
+    pub fn take(&self, w: u32, h: u32) -> Option<CFRetained<IOSurfaceRef>> {
+        let mut list = self.0.borrow_mut();
+        let fits = |(s, since): &(CFRetained<IOSurfaceRef>, Instant)| (s.width(), s.height()) == (w as usize, h as usize) && since.elapsed().as_millis() >= 40 && !s.is_in_use();
+        match list.iter().position(fits) {
+            Some(i) => Some(list.swap_remove(i).0),
+            None => crate::tiles::surface(w, h),
+        }
+    }
+
+    pub fn keep(&self, most: usize) {
+        let mut list = self.0.borrow_mut();
+        let more = list.len().saturating_sub(most);
+        list.drain(..more);
+    }
+}
 
 /// Draws by the GPU, or by Core Graphics where that is not possible or not wanted (`MYBRIR_CPU=1`).
 pub struct Painter {
@@ -854,6 +898,8 @@ pub struct Painter {
     jobs: Vec<Job>,
     /// Layers that go when those are shown.
     gone: Vec<Retained<CALayer>>,
+    moved: Vec<(Retained<CALayer>, CGRect)>,
+    number: u64,
     /// Set by Metal's thread if something went wrong there.
     failed: Arc<Mutex<Option<String>>>,
 }
@@ -862,29 +908,40 @@ impl Default for Painter {
     fn default() -> Painter {
         let wanted = std::env::var_os("MYBRIR_CPU").is_none();
         let gpu = wanted.then(|| Metal::new().map_err(|e| eprintln!("{e}; the window is drawn without the GPU")).ok()).flatten();
-        Painter { gpu, jobs: Vec::new(), gone: Vec::new(), failed: Arc::default() }
+        Painter { gpu, jobs: Vec::new(), gone: Vec::new(), moved: Vec::new(), number: 0, failed: Arc::default() }
     }
 }
 
 /// All at once, so that nobody sees a part of a frame.
-fn shown(Carried(jobs, gone): Carried) {
+fn shown(b: Batch) {
     CATransaction::begin();
     CATransaction::setDisableActions(true);
-    gone.iter().for_each(|l| l.removeFromSuperlayer());
-    for j in jobs {
+    b.gone.iter().for_each(|l| l.removeFromSuperlayer());
+    b.moved.iter().for_each(|(l, to)| l.setFrame(*to));
+    for j in b.jobs {
         if let Some(r) = j.place {
             j.layer.setFrame(r);
         }
         // SAFETY: a layer takes a surface as its contents.
         unsafe { j.layer.setContents(Some(&*(CFRetained::as_ptr(&j.surface).as_ptr() as *const AnyObject))) };
+        if let Some((old, pool)) = j.old {
+            pool.0.borrow_mut().push((old, Instant::now()));
+        }
     }
     CATransaction::commit();
 }
 
 impl Painter {
-    /// To be filled with the next `flush`.
-    pub fn add(&mut self, surface: &CFRetained<IOSurfaceRef>, area: Rect, parts: Vec<(Rect, Which)>, layer: &Retained<CALayer>, place: Option<CGRect>) {
-        self.jobs.push(Job { surface: surface.clone(), area, parts, layer: layer.clone(), place });
+    /// To be filled with the next `flush`. `old`: what the layer has now, and the pool it goes to then.
+    pub fn add(&mut self, surface: &CFRetained<IOSurfaceRef>, area: Rect, parts: Vec<(Rect, Which)>, layer: &Retained<CALayer>, place: Option<CGRect>, old: Option<(CFRetained<IOSurfaceRef>, Pool)>) {
+        let waits = BATCHES.with_borrow(|b| b.iter().flat_map(|b| &b.jobs).chain(&self.jobs).any(|j| j.surface == *surface));
+        CLASHES.set(CLASHES.get() + waits as u32);
+        self.jobs.push(Job { surface: surface.clone(), area, parts, layer: layer.clone(), place, old });
+    }
+
+    /// This layer moves with the next `flush`.
+    pub fn place(&mut self, layer: &Retained<CALayer>, to: CGRect) {
+        self.moved.push((layer.clone(), to));
     }
 
     /// This layer goes with the next `flush`.
@@ -900,10 +957,13 @@ impl Painter {
     }
 
     fn fill(&mut self, frame: &Frame, res: &Resources, wait: bool) {
-        let jobs = std::mem::take(&mut self.jobs);
-        let gone = std::mem::take(&mut self.gone);
-        if jobs.is_empty() {
-            return shown(Carried(jobs, gone));
+        let (jobs, gone, moved) = (std::mem::take(&mut self.jobs), std::mem::take(&mut self.gone), std::mem::take(&mut self.moved));
+        self.number += 1;
+        let number = self.number;
+        let list: Vec<_> = jobs.iter().map(|j| (j.surface.clone(), j.area, j.parts.clone())).collect();
+        BATCHES.with_borrow_mut(|b| b.push_back(Batch { number, done: false, jobs, gone, moved }));
+        if list.is_empty() {
+            return ready(number);
         }
         res.tidy();
         let failed = self.failed.lock().unwrap_or_else(|e| e.into_inner()).take();
@@ -912,34 +972,30 @@ impl Painter {
             self.gpu = None;
         }
         // A few numbers are not worth waking the GPU for.
-        let small = jobs.iter().map(|j| j.area.area()).sum::<f64>() < 40_000.0;
+        let small = list.iter().map(|j| j.1.area()).sum::<f64>() < 40_000.0;
         if let Some(gpu) = self.gpu.as_mut().filter(|_| !small) {
-            let areas: Vec<Rect> = jobs.iter().map(|j| j.area).collect();
-            let ready = gpu.prepare(frame, res, &areas);
-            let list: Vec<_> = jobs.iter().map(|j| (&*j.surface, j.area, j.parts.clone())).collect();
-            match gpu.commands(frame, &ready, &list) {
+            let areas: Vec<Rect> = list.iter().map(|j| j.1).collect();
+            let prepared = gpu.prepare(frame, res, &areas);
+            let to: Vec<_> = list.iter().map(|j| (&*j.0, j.1, j.2.clone())).collect();
+            match gpu.commands(frame, &prepared, &to) {
                 Ok(commands) if wait => match finished(&commands) {
-                    Ok(()) => return shown(Carried(jobs, gone)),
+                    Ok(()) => return done(number),
                     Err(e) => {
                         eprintln!("{e}; the window is drawn without the GPU from now on");
                         self.gpu = None;
                     }
                 },
                 Ok(commands) => {
-                    let (jobs, failed) = (Cell::new(Some(Carried(jobs, gone))), self.failed.clone());
-                    let done = RcBlock::new(move |c: NonNull<ProtocolObject<dyn MTLCommandBuffer>>| {
+                    let failed = self.failed.clone();
+                    let finished = RcBlock::new(move |c: NonNull<ProtocolObject<dyn MTLCommandBuffer>>| {
                         // SAFETY: Metal gives the commands that are done.
                         if let Some(e) = unsafe { c.as_ref() }.error() {
                             *failed.lock().unwrap_or_else(|e| e.into_inner()) = Some(format!("Metal: {}", e.localizedDescription()));
                         }
-                        if let Some(jobs) = jobs.take() {
-                            dispatch2::DispatchQueue::main().exec_async(move || {
-                                shown(jobs);
-                            });
-                        }
+                        dispatch2::DispatchQueue::main().exec_async(move || done(number));
                     });
                     // SAFETY: the block is copied, and called once.
-                    unsafe { commands.addCompletedHandler(RcBlock::as_ptr(&done)) };
+                    unsafe { commands.addCompletedHandler(RcBlock::as_ptr(&finished)) };
                     commands.commit();
                     return;
                 }
@@ -949,15 +1005,21 @@ impl Painter {
                 }
             }
         }
-        for j in &jobs {
-            crate::tiles::draw(&j.surface, j.area, |s| {
-                for (r, which) in &j.parts {
+        for (surface, area, parts) in &list {
+            crate::tiles::draw(surface, *area, |s| {
+                for (r, which) in parts {
                     s.within(*r, |s| frame.draw_timed(s, *r, *which, None));
                 }
             }, res);
         }
-        shown(Carried(jobs, gone));
+        ready(number);
     }
+}
+
+/// This batch has its pictures. It is shown now, or with the last of those ahead of it.
+fn ready(number: u64) {
+    BATCHES.with_borrow_mut(|b| b.iter_mut().filter(|b| b.number == number).for_each(|b| b.done = true));
+    done(0);
 }
 
 /// Has the commands done and waits for it.

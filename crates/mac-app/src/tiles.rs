@@ -1,5 +1,5 @@
 //! The page on the screen: tiles of memory shared with the GPU, which fills them. A changed tile is made anew in a
-//! spare one, which then takes its place, so nobody ever sees a half-drawn one.
+//! spare one, which then takes its place, so nobody ever sees a half-drawn one. When it is spare again: `metal::Pool`.
 
 use kurbo::Rect;
 use objc2::{rc::Retained, runtime::AnyObject};
@@ -8,7 +8,7 @@ use objc2_core_graphics::*;
 use objc2_io_surface::*;
 use objc2_quartz_core::{CALayer, CATransaction};
 
-use crate::{frame::Frame, metal::Painter, screen::{Resources, Screen}};
+use crate::{frame::Frame, metal::{Painter, Pool}, screen::{Resources, Screen}};
 
 /// Device pixels a side.
 const SIDE: u32 = 512;
@@ -23,8 +23,7 @@ struct Tile {
 pub struct Tiles {
     size: (u32, u32),
     tiles: Vec<Tile>,
-    /// Handed back by tiles; the window server may still show them for a moment.
-    spare: Vec<CFRetained<IOSurfaceRef>>,
+    spare: Pool,
 }
 
 pub fn surface(w: u32, h: u32) -> Option<CFRetained<IOSurfaceRef>> {
@@ -43,7 +42,8 @@ impl Tiles {
         for t in self.tiles.drain(..) {
             t.layer.removeFromSuperlayer();
         }
-        self.spare.clear();
+        // What is still on its way goes to the old one.
+        self.spare = Pool::default();
         self.size = size;
         for y in (0..size.1).step_by(SIDE as usize) {
             for x in (0..size.0).step_by(SIDE as usize) {
@@ -55,14 +55,6 @@ impl Tiles {
                 parent.addSublayer(&layer);
                 self.tiles.push(Tile { layer, surface: None, area });
             }
-        }
-    }
-
-    fn spare(&mut self, w: u32, h: u32) -> Option<CFRetained<IOSurfaceRef>> {
-        let fits = |s: &CFRetained<IOSurfaceRef>| (s.width(), s.height()) == (w as usize, h as usize) && !s.is_in_use();
-        match self.spare.iter().position(fits) {
-            Some(i) => Some(self.spare.swap_remove(i)),
-            None => surface(w, h),
         }
     }
 
@@ -80,23 +72,22 @@ impl Tiles {
             if self.tiles[i].surface.is_some() && !dirty.iter().any(|d| d.inflate(1.0, 1.0).overlaps(area)) {
                 continue;
             }
-            let Some(s) = self.spare(area.width() as u32, area.height() as u32) else { continue };
+            let Some(s) = self.spare.take(area.width() as u32, area.height() as u32) else { continue };
             // The whole tile: the GPU has no use for what was there before.
-            painter.add(&s, area, frame.parts(area), &self.tiles[i].layer, None);
-            used += 1;
-            let old = self.tiles[i].surface.replace(s);
+            let old = self.tiles[i].surface.replace(s.clone());
             empty |= old.is_none();
-            self.spare.extend(old);
+            painter.add(&s, area, frame.parts(area), &self.tiles[i].layer, None, old.map(|o| (o, self.spare.clone())));
+            used += 1;
         }
         CATransaction::commit();
         // As many as the next frames of the same movement need: some are still being filled or shown.
-        self.spare.truncate((2 * used).max(4));
+        self.spare.keep((3 * used).max(4));
         empty
     }
 
     /// Nothing moves any more: the memory for it goes.
     pub fn rest(&mut self) {
-        self.spare.truncate(2);
+        self.spare.keep(2);
     }
 }
 

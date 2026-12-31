@@ -25,7 +25,8 @@ table.eq-rows th:nth-child(7) { width: 12.081%; }
 td > select, td > input { vertical-align: top; }
 input[type=text].font-semibold:not(.w-full) { width: 176px; }
 /* Collapsed tables: the lines between rows belong to the rows, which have no box here. */
-table.border-collapse tr > * { border-bottom: 1px solid; border-color: inherit; }
+table.border-collapse thead tr > * { border-bottom: 1px solid; border-color: inherit; }
+table.border-collapse tbody tr:not(:first-child) > * { border-top: 1px solid; border-color: inherit; }
 /* A menu shows its chosen entry, which the app keeps in data-value. */
 select::before { content: "\200b" attr(data-value); overflow: hidden; text-overflow: ellipsis; }
 /* The background picture has a layer of its own behind the page (window.rs). */

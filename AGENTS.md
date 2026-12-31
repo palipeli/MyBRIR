@@ -12,6 +12,8 @@ reference for look, features and sound. **Never change it from here** (owner dec
   `github.com/palipeli/MyBRIR` (public; account `palipeli`, never another one). No failure is hidden: errors are shown, there are no silent fallbacks.
 - The audio thread neither allocates, frees, locks nor waits (tested in `mac-core/tests/sound.rs`).
 - No third-party trademarks for object audio: "Spatial", "E-AC-3 JOC".
+- **This folder stays below 50 GB** (owner, 2026-12-31): `du -sh .` after larger builds; `target/debug` is what grows. Nothing but
+  build output goes without asking.
 - `test_suite/`, `golden/` and `tests/reference/` are read-only. Never relax a numeric gate.
 - **Ask the owner before any test that plays or captures sound**, shows a permission question, or
   changes an audio device. See "after a rebuild" below for what went wrong once.
@@ -467,6 +469,22 @@ clipping of the graph's legend, sizes in narrow windows.
   graph has no row of buttons, the bar stays. `meters.rs` draws lying and standing meters by the shape of their tracks.
 - A canvas that was moved lost its picture (`blitz-dom` drops it): `webish/src/canvas.rs` puts it back, as a browser does.
 - `tests/mac-page-logic.py` arranges the web page the same way first (with our own styles), so every place is still compared.
+
+### Glitches while something moves, and a crash, 2026-12-31
+
+- **Dialogs open after the page's turn**, never within a click: `dom::ask`, a `Wish` like the file dialogs; `confirm` and `prompt`
+  give promises. Before, AppKit told the window about its lost focus while the page was in use, and the app ended ("System").
+  Checks that answer questions by themselves hid it: `check::answer` presses the buttons of the real dialog.
+- **A surface is not free because `is_in_use` says so**: it says that only once the window server has begun to show it. Tiles were
+  filled again while they waited for the GPU (some hundred times in a few seconds of dragging or scrolling). `metal::Pool` gives them out 40 ms after
+  another took their place on the screen, and `metal::BATCHES` shows everything in the order it was begun, also what was drawn
+  without the GPU. Live canvases that only move go with the picture around them.
+- **`getBoundingClientRect` of something scrolled** was off by its own scrolling (`blitz-dom` takes it off); corrected in
+  `webish::dom::rect`. EQ cards had no rows after scrolling because of it.
+- Covers: `blob:` addresses are read by `page.rs`, made smaller (512 pixels) by macOS.
+- `MYBRIR_PART=drawn`: scrolls and drags at full speed, then the window has to look like one drawn anew.
+  `MYBRIR_TRACK=FILE MYBRIR_PART=spatial` plays a real track on the simulated output. Done with one of the owner's E-AC-3 JOC tracks:
+  15 objects, six places, no dropout.
 
 ### Next target for CPU and memory (owner, 2026-12-31)
 

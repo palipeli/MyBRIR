@@ -55,27 +55,169 @@ pub fn local(data: &str, url: &str) -> webish::net::Parts {
     rx
 }
 
+fn taken(view: &PageView) -> Option<CFRetained<CGImage>> {
+    extern "C" {
+        fn CGWindowListCreateImage(bounds: CGRect, list: u32, window: u32, image: u32) -> *mut CGImage;
+    }
+    let window = view.window()?;
+    let null = CGRect { origin: CGPoint { x: f64::INFINITY, y: f64::INFINITY }, size: CGSize { width: 0.0, height: 0.0 } };
+    // SAFETY: the function gives us the image or null.
+    let image = unsafe { CGWindowListCreateImage(null, 1 << 3, window.windowNumber() as u32, 1 | 1 << 3) };
+    // SAFETY: as above.
+    std::ptr::NonNull::new(image).map(|i| unsafe { CFRetained::from_raw(i) })
+}
+
 /// Our own window as the window server shows it: no permission needed for that.
 /// `MYBRIR_NO_PICTURES`: none, for they add 20 MB each to what is measured.
 pub fn shot(view: &PageView, path: &str) {
     if std::env::var_os("MYBRIR_NO_PICTURES").is_some() {
         return;
     }
-    extern "C" {
-        fn CGWindowListCreateImage(bounds: CGRect, list: u32, window: u32, image: u32) -> *mut CGImage;
-    }
-    let Some(window) = view.window() else { return };
-    let null = CGRect { origin: CGPoint { x: f64::INFINITY, y: f64::INFINITY }, size: CGSize { width: 0.0, height: 0.0 } };
-    // SAFETY: the function gives us the image or null.
-    let image = unsafe { CGWindowListCreateImage(null, 1 << 3, window.windowNumber() as u32, 1 | 1 << 3) };
-    let Some(image) = std::ptr::NonNull::new(image) else { return println!("no picture of the window") };
-    // SAFETY: as above.
-    let image = unsafe { CFRetained::from_raw(image) };
+    let Some(image) = taken(view) else { return println!("no picture of the window") };
     let rep = NSBitmapImageRep::initWithCGImage(NSBitmapImageRep::alloc(), &image);
     // SAFETY: no properties are given.
     if let Some(png) = unsafe { rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new()) } {
         let _ = std::fs::write(path, png.to_vec());
     }
+}
+
+/// The window's pixels as the window server shows them: width, height, four bytes each.
+fn pixels(view: &PageView) -> Option<(usize, usize, Vec<u8>)> {
+    let image = taken(view)?;
+    let (w, h) = (CGImage::width(Some(&image)), CGImage::height(Some(&image)));
+    let mut out = vec![0u8; 4 * w * h];
+    // SAFETY: the memory is of the size given and outlives the context.
+    unsafe {
+        use objc2_core_graphics::*;
+        let space = CGColorSpace::with_name(Some(kCGColorSpaceSRGB));
+        let c = CGBitmapContextCreate(out.as_mut_ptr().cast(), w, h, 8, 4 * w, space.as_deref(), CGImageAlphaInfo::PremultipliedLast.0)?;
+        CGContext::draw_image(Some(&c), CGRect { origin: CGPoint { x: 0.0, y: 0.0 }, size: CGSize { width: w as f64, height: h as f64 } }, Some(&image));
+    }
+    Some((w, h, out))
+}
+
+/// Everything is moved as fast as a hand does it; then the window has to look as if it were drawn at once.
+fn drawn(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated, check: &dyn Fn(bool, String)) {
+    use NSEventType as E;
+    let press = |name: &str| {
+        page(view, || id(name).call("click", &[])).ok();
+        view.run();
+        wait(app, 0.4);
+    };
+    let mut count = 0;
+    let mut same = |what: &str, holes: bool| {
+        // Until the last frame is there and scroll bars, hints and transitions are at rest.
+        wait(app, 0.7);
+        // macOS may show the window smaller for a moment (all windows at once): then again.
+        let whole = || (0..20).find_map(|_| {
+            let s = view.state().size.get();
+            let p = pixels(view).filter(|p| p.0 == (s.width * s.scale).round() as usize);
+            if p.is_none() {
+                wait(app, 0.5);
+            }
+            p
+        });
+        let Some((w, h, a)) = whole() else { return check(false, "no picture of the window".into()) };
+        let lives: Vec<kurbo::Rect> = view.state().frame.borrow().lives.iter().map(|l| l.hole).collect();
+        view.state().frame.take();
+        view.soon();
+        wait(app, 0.4);
+        let Some((_, _, b)) = whole() else { return check(false, "no picture of the window".into()) };
+        let (mut off, mut around) = (0usize, None::<kurbo::Rect>);
+        for i in 0..a.len().min(b.len()) / 4 {
+            if (0..3).any(|k| a[4 * i + k].abs_diff(b[4 * i + k]) > 12) {
+                let p = kurbo::Rect::new((i % w) as f64, (i / w) as f64, (i % w + 1) as f64, (i / w + 1) as f64);
+                if holes || !lives.iter().any(|l| l.overlaps(p)) {
+                    off += 1;
+                    around = Some(around.map_or(p, |r| r.union(p)));
+                }
+            }
+        }
+        check(off == 0, format!("{what}: {off} of {} pixels differ from a whole new drawing {around:?}", w * h));
+        if off > 0 {
+            count += 1;
+            for (name, p) in [("was", &a), ("is", &b)] {
+                let _ = std::fs::write(format!("{dir}/wrong-{count}-{name}-{w}x{h}.rgba"), p);
+            }
+        }
+    };
+    let clashes = |what: &str| {
+        let twice = crate::metal::CLASHES.take();
+        check(twice == 0, format!("{what}: {twice} pictures filled again before they were shown"));
+    };
+    let scroll = |name: &str, rounds: usize| {
+        let (x, y) = place(view, name, 0.5, 0.0);
+        let top = y;
+        let bottom = page(view, || webish::dom::window().get("innerHeight").number());
+        let y = (y + 40.0).max(bottom * 0.75).min(bottom - 60.0);
+        real(view, E::MouseMoved, (x, y));
+        wait(app, 0.1);
+        let mut most = 0f64;
+        for i in 0..rounds {
+            // There, and part of the way back, at changing speeds.
+            let way = if i % 50 < 32 { -1.0 } else { 1.0 };
+            wheel(view, x, y, way * [9.0, 33.0, 71.0, 140.0][i / 5 % 4]);
+            wait(app, 0.008);
+            if i % 30 == 29 {
+                shot(view, &format!("{dir}/moving-scroll-{}.png", i / 30));
+            }
+            most = most.max((place(view, name, 0.5, 0.0).1 - top).abs());
+        }
+        check(most > 200.0, format!("scrolled by up to {most:.0}"));
+        // Cards that are seen have their rows.
+        wait(app, 0.3);
+        let bare = page(view, || {
+            let all = webish::dom::document().call("querySelectorAll", &["[data-rows]".into()]).unwrap_or_default();
+            (0..all.get("length").number() as usize).map(|i| {
+                let r = all.get(&i.to_string()).call("getBoundingClientRect", &[]).unwrap_or_default();
+                (r.get("top").number(), r.get("bottom").number())
+            }).filter(|(top, end)| *end > bottom * 0.6 && *top < bottom).collect::<Vec<_>>()
+        });
+        check(bare.is_empty(), format!("no card in sight is without its rows: {bare:?}"));
+    };
+    let drag = |rounds: usize| {
+        let (x, y) = place(view, "frCanvas", 0.35, 0.35);
+        real(view, E::MouseMoved, (x, y));
+        real(view, E::LeftMouseDown, (x, y));
+        for i in 0..rounds {
+            let t = i as f64 * 0.11;
+            real(view, E::LeftMouseDragged, (x + 230.0 * (t * 0.7).sin(), y + 110.0 * (t * 1.3).sin()));
+            wait(app, 0.008);
+            if i % 30 == 29 {
+                shot(view, &format!("{dir}/moving-drag-{}.png", i / 30));
+            }
+        }
+        real(view, E::LeftMouseUp, (x, y));
+        real(view, E::MouseMoved, (5.0, 700.0));
+    };
+    press("libFactoryBtn");
+    wait(app, 3.5);
+    crate::metal::CLASHES.take();
+    same("at rest", true);
+    for i in 1..=3 {
+        scroll("peqWorkbenchSection", 90 + 7 * i);
+        same(&format!("EQ scrolled, {i}"), true);
+    }
+    clashes("scrolling");
+    for i in 1..=3 {
+        drag(80);
+        same(&format!("a curve dragged, {i}"), true);
+    }
+    clashes("dragging");
+    other.plays.store(true, Relaxed);
+    other.lively.store(true, Relaxed);
+    press("liveInputToggleBtn");
+    wait(app, 3.5);
+    for i in 1..=2 {
+        scroll("peqWorkbenchSection", 95);
+        same(&format!("scrolled while it plays, {i}"), false);
+        drag(80);
+        same(&format!("dragged while it plays, {i}"), false);
+    }
+    clashes("both while it plays");
+    press("liveInputToggleBtn");
+    other.lively.store(false, Relaxed);
+    other.plays.store(false, Relaxed);
 }
 
 /// CPU seconds of the window server so far: what is shown in layers costs it, not us.
@@ -209,6 +351,9 @@ pub fn run(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated) {
     }
     if std::env::var("MYBRIR_PART").as_deref() == Ok("spatial") {
         return spatial(app, view, dir, other, &part, &check);
+    }
+    if std::env::var("MYBRIR_PART").as_deref() == Ok("drawn") {
+        return drawn(app, view, dir, other, &check);
     }
     if std::env::var("MYBRIR_PART").as_deref() == Ok("window") {
         return top_row(app, view, dir, &check);
@@ -689,6 +834,38 @@ fn spatial(app: &NSApplication, view: &PageView, dir: &str, player: &Simulated, 
     slide("ashSpaceSelect", "AS-043");
     press("uiTabBtn-spatial");
     wait(app, 0.5);
+    // A real track instead: at several places, without a dropout.
+    if let Some(track) = std::env::var_os("MYBRIR_TRACK") {
+        let (x, y) = place(view, "spatialSpeakerStage", 0.5, 0.5);
+        view.files_at(Some(CGPoint { x, y }), Some(vec![track.into()]));
+        let known = until(5.0, &|| clock("spatialDurationLabel") > 0.0);
+        let all = clock("spatialDurationLabel");
+        check(known, format!("the track: {}, {} {}", text("spatialBarTrackName"), text("spatialDurationLabel"), said()));
+        page(view, || {
+            let open = webish::dom::document().call("querySelector", &["[data-drawer=\"spatial-details\"]".into()]).unwrap_or_default();
+            open.call("click", &[])
+        }).ok();
+        press("spatialPlayPauseBtn");
+        check(until(20.0, &|| playing() && clock("spatialTimeLabel") >= 1.0), format!("it plays: {} {}", text("spatialStatusLine"), said()));
+        for i in 0..6 {
+            let to = (all * (0.02 + 0.17 * i as f64)).round();
+            slide("spatialSeekRange", &to.to_string());
+            let there = until(3.0, &|| (to..to + 2.5).contains(&clock("spatialTimeLabel")));
+            let heard = level(3.0);
+            check(there && playing() && heard > 1e-3, format!("at {}: peak {heard:.3}, {}, {}", text("spatialTimeLabel"), text("spatialObjectsBtn"), text("spatialStatusLine")));
+            shot(view, &format!("{dir}/track-{i}.png"));
+        }
+        let stats = text("spatialDecoderStats");
+        part("the track plays, its stage in view", 6.0);
+        press("uiTabBtn-analyze");
+        wait(app, 1.0);
+        press("uiTabBtn-spatial");
+        wait(app, 0.5);
+        check(playing(), "it goes on when another page was seen".into());
+        slide("spatialSeekRange", &(all - 4.0).to_string());
+        check(until(9.0, &|| !playing()), format!("it stops at its end: {}", text("spatialStatusLine")));
+        return check(!said().contains("Spatial:") && stats.ends_with("Dropouts0"), format!("no errors were shown {}; {stats}", said()));
+    }
     let (x, y) = place(view, "spatialSpeakerStage", 0.5, 0.5);
     view.files_at(Some(CGPoint { x, y }), Some(vec![song.into()]));
     let named = until(3.0, &|| text("spatialTimeLabel").starts_with("0") && clock("spatialDurationLabel") >= 20.0);
