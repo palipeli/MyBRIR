@@ -86,6 +86,8 @@ pub struct State {
     picture: Retained<objc2_quartz_core::CALayer>,
     /// Time spent on frames, for measurements.
     pub spent: Cell<(u32, f64)>,
+    /// The window is closed or the app hidden, and its picture gone: 21 MB. Nothing is drawn then.
+    away: Cell<bool>,
     /// The tooltip shown now.
     hint: RefCell<String>,
 }
@@ -620,6 +622,12 @@ impl PageView {
     /// Lays out what has changed and has it drawn.
     pub fn refresh(&self) {
         let s = self.ivars();
+        if s.away.get() {
+            if let Some(l) = s.link.borrow_mut().take() {
+                l.invalidate();
+            }
+            return;
+        }
         let begun = Instant::now();
         let (Ok(mut doc), Ok(mut logic)) = (s.doc.try_borrow_mut(), s.logic.try_borrow_mut()) else { return };
         logic.frame(&mut doc);
@@ -753,6 +761,17 @@ fn fitted(image: &objc2_core_graphics::CGImage) -> Option<CFRetained<objc2_core_
 
 thread_local!(static RESTS: RefCell<objc2::rc::Weak<PageView>> = RefCell::default());
 
+/// Not at once: closing it is still being shown.
+pub fn put_away_later(view: &PageView) {
+    RESTS.set(objc2::rc::Weak::from(view));
+    let Ok(at) = dispatch2::DispatchTime::try_from(std::time::Duration::from_secs(1)) else { return };
+    let _ = dispatch2::DispatchQueue::main().after(at, || {
+        if let Some(v) = RESTS.with_borrow(objc2::rc::Weak::load) {
+            v.put_away();
+        }
+    });
+}
+
 /// Half a second after the window's last new size.
 fn settle_later() {
     let Ok(at) = dispatch2::DispatchTime::try_from(std::time::Duration::from_millis(500)) else { return };
@@ -874,7 +893,7 @@ pub fn open(mtm: MainThreadMarker, doc: BaseDocument, logic: Box<dyn Logic>, tit
     let state = State {
         behind: behind.clone(), picture: picture.clone(), backdrops, shown: Cell::new(None),
         doc: RefCell::new(doc), logic: RefCell::new(logic), frame: RefCell::default(), res: RefCell::default(), tiles: RefCell::default(), lives: RefCell::default(), painter: RefCell::default(),
-        sized: Cell::new(Instant::now()), size: Cell::new(Size { width: 0.0, height: 0.0, scale: 2.0, dark: true }), buttons: Cell::new(MouseEventButtons::None), begun: Instant::now(), link: RefCell::default(), spent: Cell::default(), hint: RefCell::default(),
+        sized: Cell::new(Instant::now()), size: Cell::new(Size { width: 0.0, height: 0.0, scale: 2.0, dark: true }), buttons: Cell::new(MouseEventButtons::None), begun: Instant::now(), link: RefCell::default(), spent: Cell::default(), away: Cell::new(false), hint: RefCell::default(),
     };
     let view = PageView::alloc(mtm).set_ivars(Rc::new(state));
     // SAFETY: the superclass's initializer.
@@ -896,6 +915,25 @@ pub fn open(mtm: MainThreadMarker, doc: BaseDocument, logic: Box<dyn Logic>, tit
 }
 
 impl PageView {
+    /// Gives the picture's memory back while nobody can see the window, not even macOS among all windows.
+    pub fn put_away(&self) {
+        let s = self.ivars();
+        let nowhere = self.window().is_some_and(|w| !w.isVisible() && !w.isMiniaturized());
+        if nowhere && !s.away.replace(true) {
+            s.tiles.borrow_mut().clear();
+            s.frame.take();
+            s.painter.borrow_mut().rest();
+            give_back_in(1);
+        }
+    }
+
+    /// Draws all of it again. Before the window is shown, so that it never comes up empty.
+    pub fn bring_back(&self) {
+        if self.ivars().away.replace(false) {
+            self.refresh();
+        }
+    }
+
     pub fn state(&self) -> &Rc<State> {
         self.ivars()
     }

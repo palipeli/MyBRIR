@@ -269,6 +269,11 @@ pub fn sweep(app: &NSApplication, view: &PageView, dir: &str, check: &dyn Fn(boo
         page(view, || webish::net::set_network(move |url| crate::check::local(&data, url)));
     }
     let (mut faults, mut slow, mut seen, mut looks) = (Faults::default(), Vec::new(), 0, 0);
+    // Rooms, listeners and filters are read from files once.
+    let (first, longest) = timed(app, view, || click(view, "[data-drawer=room]"), 2.0);
+    println!("     the Room drawer for the first time, with its files: {first:.1} ms, then {longest:.1}");
+    click(view, "[data-drawer=files]");
+    wait(app, 0.4);
     // The speakers alone: `SIZE=9`.
     let only: Option<usize> = std::env::var("SIZE").ok().and_then(|s| s.parse().ok());
     for (i, (w, h)) in SIZES.into_iter().enumerate().filter(|(i, _)| only.is_none_or(|o| o == *i)) {
@@ -480,7 +485,14 @@ pub fn chance(app: &NSApplication, view: &PageView, dir: &str, other: &mac_core:
             }
             let bad = std::cell::Cell::new(None);
             // The Live page is full of numbers that run.
-            if page(view, || rect(&id("liveRoutingPanel"))).width() < 1.0 {
+            // Without pictures it shows what the app itself needs: each of them is 20 MB, several times.
+            let bare = std::env::var_os("MYBRIR_NO_PICTURES").is_some();
+            if bare && round % 50 == 49 {
+                let at_work = crate::check::usage().1;
+                wait(app, 5.0);
+                println!("     round {round}: {at_work:.1} MB at work, {:.1} MB after 5 s", crate::check::usage().1);
+            }
+            if !bare && page(view, || rect(&id("liveRoutingPanel"))).width() < 1.0 {
                 as_new(app, view, dir, &format!("seed{seed}-{round}"), false, &|ok, t| if !ok { bad.set(Some(t)) });
             }
             // A full screen of another app, or the desktops on their way.

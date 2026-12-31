@@ -62,6 +62,7 @@ fn item(mtm: MainThreadMarker, title: &str, action: Option<objc2::runtime::Sel>,
 impl Menus {
     fn show(&self) {
         let s = self.ivars();
+        s.view.bring_back();
         s.window.makeKeyAndOrderFront(None);
         NSApplication::sharedApplication(self.mtm()).activate();
     }

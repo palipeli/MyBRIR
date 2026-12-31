@@ -41,9 +41,12 @@ pub fn seen(view: &PageView, visible: bool, front: bool) {
     }
     view.run();
     // The effects are folded, and what the meters needed is not needed any more.
-    if !visible {
-        crate::window::give_back_in(6);
+    if visible {
+        view.bring_back();
+        return;
     }
+    crate::window::give_back_in(6);
+    crate::window::put_away_later(view);
 }
 
 /// The window's buttons stay in the page's top row.
@@ -87,6 +90,15 @@ pub fn observe(window: &Retained<NSWindow>, view: &Retained<PageView>) -> Observ
         for name in [NSWindowDidChangeOcclusionStateNotification, NSWindowDidBecomeKeyNotification, NSWindowDidResignKeyNotification] {
             let (window, view) = (window.clone(), view.clone());
             on(center(), name, Box::new(move || seen(&view, window.occlusionState().contains(NSWindowOcclusionState::Visible), window.isKeyWindow())));
+        }
+        // The notices of occlusion do not come for a window that was behind others already.
+        for name in [NSWindowWillCloseNotification, NSApplicationDidHideNotification] {
+            let view = view.clone();
+            on(center(), name, Box::new(move || crate::window::put_away_later(&view)));
+        }
+        {
+            let view = view.clone();
+            on(center(), NSApplicationWillUnhideNotification, Box::new(move || view.bring_back()));
         }
         // Without this the others stay muted until the guard has restarted the output.
         on(center(), NSApplicationWillTerminateNotification, Box::new(::page::end));

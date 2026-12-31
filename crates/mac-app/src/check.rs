@@ -754,6 +754,11 @@ pub fn real_surround(app: &NSApplication, view: &PageView, dir: &str) {
 
 /// The window's pixels as the window server shows them: width, height, four bytes each.
 fn pixels(view: &PageView) -> Option<(usize, usize, Vec<u8>)> {
+    // 20 MB each: gone when this returns.
+    objc2::rc::autoreleasepool(|_| pixels_of(view))
+}
+
+fn pixels_of(view: &PageView) -> Option<(usize, usize, Vec<u8>)> {
     let image = taken(view)?;
     let (w, h) = (CGImage::width(Some(&image)), CGImage::height(Some(&image)));
     let mut out = vec![0u8; 4 * w * h];
@@ -1058,6 +1063,8 @@ fn answer(view: &PageView, button: &'static str) -> std::rc::Rc<std::cell::RefCe
 
 /// `other`: the simulated other app.
 pub fn run(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated) {
+    // Behind other windows macOS would slow it down after a while, as it does not do with the window in use.
+    let _awake = objc2_foundation::NSProcessInfo::processInfo().beginActivityWithOptions_reason(objc2_foundation::NSActivityOptions::UserInitiated | objc2_foundation::NSActivityOptions::LatencyCritical, objc2_foundation::ns_string!("a check"));
     use NSEventType as E;
     let spent = || view.state().spent.take();
     let part = |name: &str, seconds: f64| {
@@ -1137,7 +1144,8 @@ pub fn run(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated) {
         return resize(app, view, dir, &check);
     }
     if std::env::var("MYBRIR_PART").as_deref() == Ok("window") {
-        return top_row(app, view, dir, &check);
+        top_row(app, view, dir, &check);
+        return closed(app, view, dir, &check);
     }
     top_row(app, view, dir, &check);
     // Only the part with the sound, for trying something out.
@@ -1473,6 +1481,34 @@ let end = page(view, || id("rail").call("getBoundingClientRect", &[]).unwrap_or_
     }
     objc2_app_kit::NSAppearanceCustomization::setAppearance(&*window, None);
     wait(app, 0.6);
+}
+
+/// The closed window gives its picture's memory back, and comes up with all of it.
+fn closed(app: &NSApplication, view: &PageView, dir: &str, check: &dyn Fn(bool, String)) {
+    let Some(window) = view.window() else { return };
+    wait(app, 4.0);
+    let before = usage().1;
+    window.close();
+    // Checks do not listen to macOS's notices.
+    crate::window::put_away_later(view);
+    wait(app, 4.0);
+    let shut = usage().1;
+    check(before - shut > 12.0, format!("closed: {shut:.1} MB after {before:.1}"));
+    // Something changes meanwhile.
+    page(view, || id("uiTabBtn-spatial").call("click", &[])).ok();
+    view.run();
+    wait(app, 0.5);
+    let begun = Instant::now();
+    view.bring_back();
+    let took = begun.elapsed().as_secs_f64() * 1e3;
+    window.orderBack(None);
+    wait(app, 0.12);
+    let first = pixels(view);
+    wait(app, 1.0);
+    let later = pixels(view);
+    let same = first.zip(later).map(|(a, b)| (a.0 == b.0, (0..a.2.len().min(b.2.len()) / 4).filter(|i| (0..3).any(|k| a.2[4 * i + k].abs_diff(b.2[4 * i + k]) > 12)).count()));
+    check(same.is_some_and(|s| s.0 && s.1 < 4000), format!("opened again after {took:.0} ms, whole from its first moment: {same:?} pixels change afterwards"));
+    as_new(app, view, dir, "opened again", true, check);
 }
 
 /// The player bar with the bundled track, on a simulated output.

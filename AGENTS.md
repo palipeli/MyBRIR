@@ -511,6 +511,7 @@ sound, graph and meters shown. The window server is reported beside it.
 | `MYBRIR_PART=live`, `release`, simulated sound, factory preset without a room, 1440 x 900 at 2x | CPU | Memory |
 |---|---|---|
 | Main process | 2.4% | 57-58 MB, of it 21 the window's picture, 29 the heap, no GPU |
+| The same, 0.2.0a: open / hidden | 2.0% / 0.9% | 49-53 MB, 0.8 of it the test's sound; closed 34 MB |
 | Guard (only with real sound) | not measured again | 1.4 MB, from phase 2 |
 
 - **In the background the effects are folded** (`Program::folded`, `Desk::rest`): all of them are linear, so 2 s after the last change the chain is played
@@ -592,6 +593,11 @@ Each step is committed when its checks pass. State:
     there: scroll areas are `isolation: isolate` (`app.css`).
   - `@container` and custom properties in `getComputedStyle` do not work here: widths of the window, and colours by way of unused borders.
   - No rule of a style sheet reaches into an SVG: the speaker map and the room preview were black, now they are canvases (`page/src/picture.rs`).
+  - Opening the room list took 65 ms: the preview's curves are computed with vectors (25 -> 4 ms), rows out of sight come in the next frames.
+  - Its own pictures are 20 MB each: with them the test process grows to 800 MB. `MYBRIR_NO_PICTURES=1` shows the app's own memory: 41-55 MB at rest over
+    400 rounds, up to 170 MB with tracks and recordings loaded, which go again.
+- A closed window (or a hidden app) gives its picture back (`put_away`): 34 MB instead of 55. It is drawn before it is shown again.
+- Tests keep macOS from slowing them down behind other windows (App Nap): without that, all times are 3 times as long after a while.
 
 ### Next steps, written 2026-12-31 for a new session
 

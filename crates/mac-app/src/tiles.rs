@@ -107,6 +107,13 @@ impl Tiles {
         empty
     }
 
+    /// Nobody sees the window: all pictures go.
+    pub fn clear(&mut self) {
+        self.tiles.drain(..).for_each(|t| t.layer.removeFromSuperlayer());
+        self.spare = Pool::default();
+        self.size = (0, 0);
+    }
+
     /// Nothing moves any more: the memory for it goes.
     pub fn rest(&mut self) {
         self.spare.keep(0);

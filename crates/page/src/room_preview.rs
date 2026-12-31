@@ -38,6 +38,26 @@ pub fn power(taps: &[f32], f: f64) -> f64 {
     re * re + im * im
 }
 
+/// `power` at many frequencies, eight at a time with the processor's vectors: the same steps, so the same numbers. One by one
+/// it took 44 ms, in the middle of a click.
+pub fn powers(taps: &[f32], freqs: &[f64]) -> Vec<f64> {
+    freqs.chunks(8).flat_map(|fs| {
+        let (mut re, mut im, mut c, mut s, mut cos, mut sin) = ([0.0f64; 8], [0.0f64; 8], [1.0f64; 8], [0.0f64; 8], [0.0f64; 8], [0.0f64; 8]);
+        for (i, f) in fs.iter().enumerate() {
+            (sin[i], cos[i]) = (-std::f64::consts::TAU * f / FS).sin_cos();
+        }
+        for &x in taps {
+            let x = x as f64;
+            for i in 0..8 {
+                re[i] += x * c[i];
+                im[i] += x * s[i];
+                (c[i], s[i]) = (c[i] * cos[i] - s[i] * sin[i], c[i] * sin[i] + s[i] * cos[i]);
+            }
+        }
+        (0..fs.len()).map(move |i| re[i] * re[i] + im[i] * im[i])
+    }).collect()
+}
+
 /// |H(f)|^2 of a biquad [b0, b1, b2, a1, a2].
 pub fn biquad_power(k: &[f64; 5], f: f64) -> f64 {
     let w = std::f64::consts::TAU * f / FS;
@@ -175,18 +195,15 @@ impl Preview {
                 }
                 let ears = js_sys::Array::from(&self.call("fetchAshLfBrir", &[key.into()]).await?);
                 let ears: Vec<Vec<f32>> = ears.iter().map(|c| js_sys::Float32Array::new(&c).to_vec()).collect();
+                let low: Vec<f64> = (0..POINTS).map(freq).filter(|f| *f <= 200.0).collect();
+                let each: Vec<Vec<f64>> = ears.iter().map(|c| powers(c, &low)).collect();
                 (0..POINTS)
-                    .map(|i| {
-                        if freq(i) > 200.0 {
-                            return 0.0;
-                        }
-                        db(ears.iter().map(|c| power(c, freq(i))).sum::<f64>() / ears.len().max(1) as f64)
-                    })
+                    .map(|i| if i < low.len() { db(each.iter().map(|e| e[i]).sum::<f64>() / ears.len().max(1) as f64) } else { 0.0 })
                     .collect()
             }
             _ => {
                 let taps = self.fir(kind, key).await?;
-                (0..POINTS).map(|i| db(power(&taps, freq(i)))).collect()
+                powers(&taps, &(0..POINTS).map(freq).collect::<Vec<_>>()).into_iter().map(db).collect()
             }
         };
         // Levels are arbitrary: the LF response sits at 0 dB in the bass it
@@ -302,6 +319,9 @@ mod tests {
         assert!((db(power(&[1.0, 1.0], 0.0)) - 6.0206).abs() < 1e-3);
         assert!(power(&[1.0, 1.0], FS / 2.0) < 1e-20);
         assert!((biquad_power(&[2.0, 0.0, 0.0, 0.0, 0.0], 500.0) - 4.0).abs() < 1e-12);
+        let taps: Vec<f32> = (0..777).map(|i| ((i * i) as f32 * 0.37).sin() / (1.0 + i as f32)).collect();
+        let freqs: Vec<f64> = (0..POINTS - 3).map(freq).collect();
+        assert_eq!(powers(&taps, &freqs), freqs.iter().map(|f| power(&taps, *f)).collect::<Vec<_>>());
         let flat = normalised(vec![3.0; POINTS], 800.0, 1250.0);
         assert!(flat.iter().all(|v| v.abs() < 1e-12));
     }

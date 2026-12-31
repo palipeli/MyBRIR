@@ -228,6 +228,8 @@ struct Room {
     sort: Cell<Sort>,
     dragged: Cell<Option<usize>>,
     opened: Cell<bool>,
+    /// Its rows have been laid out once.
+    laid: Cell<bool>,
 }
 
 fn value(select: &Element) -> String {
@@ -290,6 +292,30 @@ impl Room {
             .query_selector_all("[data-room]")
             .map(|list| dom::elements(&list))
             .unwrap_or_default()
+    }
+
+    /// Laying out 170 rows for the first time takes four frames. So those in sight come first, the others in the next frames.
+    fn show_by_parts(self: &Rc<Self>) {
+        let rows = self.rows();
+        let late: Vec<Element> = rows.into_iter().skip(30).collect();
+        late.iter().for_each(|r| {
+            let _ = r.class_list().add_1("late");
+        });
+        let parts = late.chunks(24).map(<[Element]>::to_vec).collect::<Vec<_>>();
+        let count = parts.len();
+        for (i, part) in parts.into_iter().enumerate() {
+            let me = self.clone();
+            gloo_timers::callback::Timeout::new(20 * (i as u32 + 1), move || {
+                part.iter().for_each(|r| {
+                    let _ = r.class_list().remove_1("late");
+                });
+                if i + 1 == count {
+                    // The chosen room may be one of these.
+                    me.shown_row.replace(None);
+                    me.sync_room();
+                }
+            }).forget();
+        }
     }
 
     fn make_list(&self) {
@@ -462,10 +488,13 @@ impl Room {
         self.set_text("pickAngle", &angle_label(l, r));
     }
 
-    fn show(&self, name: &str) {
+    fn show(self: &Rc<Self>, name: &str) {
         let from = self.view.replace(name.to_string());
         if name == "space" {
             self.make_list();
+            if !self.laid.replace(true) {
+                self.show_by_parts();
+            }
         }
         set_hidden(&self.back, name == "home");
         if let Ok(list) = self.panel.query_selector_all("[data-room-panel]") {
@@ -676,6 +705,7 @@ pub fn init(window: &Window) {
         sort: Cell::new(Sort::from_key(saved.as_deref().unwrap_or("none"))),
         dragged: Cell::new(None),
         opened: Cell::new(false),
+        laid: Cell::new(false),
     });
     wire(&room);
     room.build_list();
