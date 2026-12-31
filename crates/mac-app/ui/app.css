@@ -116,3 +116,40 @@ html { background: transparent; }
 .set-list { list-style: disc; padding-left: 18px; display: grid; gap: 4px; }
 #settingsLicenceText { max-height: 320px; overflow-y: auto; white-space: pre-wrap; font-size: 11px; padding: 12px; border-radius: 10px; background: var(--trough-bg); }
 #settingsLicenceText.hidden { display: none; }
+/* The Effects menu. */
+.fx-pop { width: 420px; padding: 12px; user-select: none; }
+#effetuneHost>.lg-panel { border: 0; padding: 0; background: none; box-shadow: none; }
+/* A section's effects hang on a line below it. */
+.fx-tree { display: flex; flex-direction: column; gap: 4px; flex-shrink: 0; margin-left: 13px; padding-left: 10px; border-left: 1px solid color-mix(in srgb, var(--accent-pink) 35%, transparent); }
+.fx-tree:empty { display: none; }
+.fx-copy { grid-column: 1 / -1; justify-self: end; padding: 3px 9px; font-size: 11px; }
+.fx-list { display: flex; flex-direction: column; gap: 4px; max-height: 52vh; overflow-y: auto; padding-right: 4px; }
+.fx { border: 1px solid var(--subcard-border); border-radius: 10px; background: var(--subcard-bg); font-size: 12px; flex-shrink: 0; }
+.fx-section { margin-top: 4px; background: transparent; border-color: transparent transparent var(--subcard-border); border-radius: 0; }
+.fx-section .fx-name { color: var(--accent-pink); }
+.fx-head { display: flex; align-items: center; gap: 5px; padding: 3px 5px; min-height: 30px; }
+.fx-grip { cursor: grab; color: var(--text-secondary); width: 14px; text-align: center; flex-shrink: 0; }
+.fx-open { width: 14px; color: var(--text-secondary); flex-shrink: 0; text-align: center; }
+.fx-name { overflow: hidden; text-overflow: ellipsis; font-weight: 600; color: var(--text-primary); white-space: nowrap; }
+.fx-side { font-size: 10px; }
+.fx-main { flex: 1; display: flex; justify-content: flex-end; min-width: 0; }
+.fx-note { color: var(--text-secondary); font-size: 11px; }
+.fx-empty { padding: 12px; text-align: center; }
+.fx-tools { display: flex; gap: 2px; flex-shrink: 0; }
+.fx-tools>button { min-width: 20px; height: 22px; border-radius: 6px; color: var(--text-secondary); }
+.fx-tools>button:hover { background: var(--pill-bg); color: var(--text-primary); }
+.fx-body { display: grid; gap: 4px; padding: 2px 10px 10px 40px; }
+.fx-body>:not(.fx-param) { grid-column: 1 / -1; }
+.fx-param { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--text-secondary); }
+.fx-param>span { flex: 1; white-space: nowrap; }
+.fx-main>.fx-param>span { display: none; }
+.fx-main>.fx-param>i { width: auto; }
+.fx-param>i { width: 38px; font-style: normal; }
+.fx-num { width: 60px; padding: 2px 6px; text-align: right; font-size: 11px; }
+.fx-pick { padding: 2px 6px; font-size: 11px; max-width: 150px; }
+.fx-held { opacity: 0.45; }
+.fx-before { box-shadow: 0 -3px 0 -1px var(--accent-pink); }
+.fx-after>.fx:last-child, .fx-after>.fx-tree:last-child>.fx:last-child { box-shadow: 0 3px 0 -1px var(--accent-pink); }
+.fx-add { display: flex; gap: 10px; align-items: baseline; margin-top: 10px; font-size: 11px; color: var(--text-secondary); }
+#effectAddList { display: flex; flex-wrap: wrap; gap: 4px; }
+#effectAddList>button { padding: 4px 9px; font-size: 11px; font-weight: 600; }

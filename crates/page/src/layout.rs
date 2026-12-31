@@ -412,6 +412,8 @@ struct Popover {
     pop: HtmlElement,
     open_timer: Cell<i32>,
     close_timer: Cell<i32>,
+    /// Clicked, not only under the pointer: it stays when that goes, and the next click closes it.
+    kept: Cell<bool>,
 }
 
 struct Popovers {
@@ -432,12 +434,16 @@ fn set_popover(pops: &Popovers, index: usize, open: bool) {
             }
         }
         let _ = p.pop.class_list().remove_1("hidden");
+        if POPOVERS[index].1 == "effetunePopover" {
+            crate::app::effects_seen();
+        }
         place(&pops.window, p);
         // Segmented thumbs inside popovers measure 0 while hidden.
         let w = pops.window.clone();
         let sync = Closure::once_into_js(move || call_global(&w, "syncAllSegmentedThumbs"));
         let _ = pops.window.request_animation_frame(sync.unchecked_ref());
     } else {
+        p.kept.set(false);
         let _ = p.pop.class_list().add_1("hidden");
     }
     let _ = p.button.set_attribute("aria-expanded", if open { "true" } else { "false" });
@@ -449,7 +455,8 @@ fn place(window: &Window, p: &Popover) {
     let (width, height) = (size(window.inner_width()), size(window.inner_height()));
     let button = p.button.get_bounding_client_rect();
     let style = p.pop.style();
-    let left = button.left().min(width - 388.0).max(8.0);
+    let own = p.pop.get_bounding_client_rect().width().max(380.0);
+    let left = button.left().min(width - own - 8.0).max(8.0);
     let _ = style.set_property("left", &format!("{left}px"));
     let _ = style.set_property("top", &format!("{}px", button.bottom() + 8.0));
     let pop = p.pop.get_bounding_client_rect();
@@ -491,7 +498,9 @@ fn wire_hover(pops: &Rc<Popovers>, index: usize) {
         dom::on_simple(target, "mouseleave", move || {
             let p = &ps.list[index];
             clear_timers(&ps.window, p);
-            p.close_timer.set(later(&ps.window, &cb, HOVER_CLOSE_MS));
+            if !p.kept.get() {
+                p.close_timer.set(later(&ps.window, &cb, HOVER_CLOSE_MS));
+            }
         });
     }
     let ps = pops.clone();
@@ -512,6 +521,7 @@ fn wire_popovers(window: &Window, doc: &Document) {
                 pop: dom::by_id(doc, pop)?.dyn_into::<HtmlElement>().ok()?,
                 open_timer: Cell::new(0),
                 close_timer: Cell::new(0),
+                kept: Cell::new(false),
             })
         })
         .collect();
@@ -527,9 +537,16 @@ fn wire_popovers(window: &Window, doc: &Document) {
         let ps = pops.clone();
         dom::on_event(&dom::js_value_of(&p.button), "click", move |ev| {
             let _ = dom::call_method(&ev, "stopPropagation", &[]);
-            let open = !is_open(&ps.list[index]);
+            // One that is open because the pointer is there is not closed by a click, but kept (owner, 2026-12-31).
+            let p = &ps.list[index];
+            clear_timers(&ps.window, p);
+            let open = !is_open(p) || !p.kept.get();
             set_popover(&ps, index, open);
+            p.kept.set(open);
         });
+        // Who works in it wants it to stay, also while something is dragged out of it.
+        let ps = pops.clone();
+        dom::on_simple(&p.pop.clone().into(), "pointerdown", move || ps.list[index].kept.set(true));
         dom::on_event(&p.pop.clone().into(), "click", |ev| {
             let _ = dom::call_method(&ev, "stopPropagation", &[]);
         });

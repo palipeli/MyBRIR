@@ -89,6 +89,161 @@ pub fn shot(view: &PageView, path: &str) {
     }
 }
 
+/// The Effects menu: add, change, move and remove, in the list, the preset and the sound.
+fn effects(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated, check: &dyn Fn(bool, String)) {
+    use NSEventType as E;
+    let find = |what: &str| webish::dom::document().call("querySelector", &[what.into()]).unwrap_or_default();
+    let press = |what: &str| {
+        page(view, || find(what).call("click", &[])).ok();
+        view.run();
+        wait(app, 0.25);
+    };
+    let set = |what: &str, value: JsValue| {
+        page(view, || {
+            let el = find(what);
+            el.set(if matches!(value, JsValue::Bool(_)) { "checked" } else { "value" }, value.clone());
+            el.call("dispatchEvent", &[webish::dom::event("change", true)])
+        }).ok();
+        view.run();
+        wait(app, 0.25);
+    };
+    let names = || page(view, || {
+        let p = webish::dom::window().get("state").get("preset").get("pipeline");
+        (0..webish::object::length(&p)).map(|i| p.get(&i.to_string()).get("name").text()).collect::<Vec<_>>()
+    });
+    let value = |i: usize, key: &str| page(view, || webish::dom::window().get("state").get("preset").get("pipeline").get(&i.to_string()).get("parameters").get(key));
+    let rows = || page(view, || webish::object::length(&webish::dom::document().call("querySelectorAll", &["#utilityPipelineList [data-row]".into()]).unwrap_or_default()));
+    let middle = |what: &str| page(view, || {
+        let r = find(what).call("getBoundingClientRect", &[]).unwrap_or_default();
+        (r.get("left").number() + r.get("width").number() / 2.0, r.get("top").number() + r.get("height").number() / 2.0)
+    });
+    // Not made while nobody sees it.
+    check(rows() == 0, format!("the list is not made while the menu is closed: {} rows", rows()));
+    // The three menus: opened by the pointer, a click keeps them, the pointer may go, the next click closes them.
+    let menu = |name: &str| page(view, || !id(name).get("className").text().split(' ').any(|c| c == "hidden"));
+    for name in ["displayPopover", "sumPopover", "effetunePopover"] {
+        let (x, y) = middle(&format!("#{name}Btn"));
+        real(view, E::MouseMoved, (x, y));
+        wait(app, 0.5);
+        let hovered = menu(name);
+        let click = || for kind in [E::LeftMouseDown, E::LeftMouseUp] {
+            real(view, kind, (x, y));
+        };
+        click();
+        wait(app, 0.3);
+        let clicked = menu(name);
+        real(view, E::MouseMoved, (900.0, 1000.0));
+        wait(app, 0.6);
+        let kept = menu(name);
+        real(view, E::MouseMoved, (x, y));
+        wait(app, 0.4);
+        click();
+        wait(app, 0.3);
+        let closed = !menu(name);
+        real(view, E::MouseMoved, (900.0, 1000.0));
+        wait(app, 0.5);
+        // Without a click it goes with the pointer.
+        real(view, E::MouseMoved, (x, y));
+        wait(app, 0.4);
+        real(view, E::MouseMoved, (900.0, 1000.0));
+        wait(app, 0.6);
+        check(hovered && clicked && kept && closed && !menu(name), format!("{name}: opens under the pointer {hovered}, a click keeps it {clicked} {kept}, the next closes it {closed}"));
+    }
+    let (x, y) = middle("#effetunePopoverBtn");
+    for kind in [E::MouseMoved, E::LeftMouseDown, E::LeftMouseUp] {
+        real(view, kind, (x, y));
+    }
+    wait(app, 0.6);
+    check(rows() == 15, format!("opened, it has the preset's {} stages", rows()));
+    shot(view, &format!("{dir}/effects.png"));
+    let before = names();
+    press("[data-add-stage=\"Volume\"]");
+    press("[data-add-stage=\"Time Alignment\"]");
+    let now = names();
+    check(now.len() == before.len() + 2 && now[12] == "Volume" && now[13] == "Time Alignment" && now[14] == "Section", format!("two are added, before the section that is off: {:?}", &now[11..]));
+    set("[data-act=\"param\"][data-i=\"12\"]", "-6".into());
+    check(value(12, "vl").number() == -6.0, "a value is changed".into());
+    set("[data-act=\"param\"][data-i=\"12\"]", "999".into());
+    check(value(12, "vl").number() == 24.0, "and stays within its limits".into());
+    set("[data-act=\"param\"][data-i=\"12\"]", "-6".into());
+    press("[data-act=\"open\"][data-i=\"12\"]");
+    set("[data-act=\"side\"][data-i=\"12\"]", "L".into());
+    let side = page(view, || webish::dom::window().get("state").get("preset").get("pipeline").get("12").get("channel").text());
+    check(side == "L", format!("for one side: {side}"));
+    shot(view, &format!("{dir}/effects-open.png"));
+    let curve = |k: &str| page(view, || {
+        let c = webish::dom::window().get("state").get("computed").get(k);
+        c.get(&(webish::object::length(&c) / 2).to_string()).number()
+    });
+    let (l, r) = (curve("finalL"), curve("finalR"));
+    set("[data-act=\"stage\"][data-i=\"12\"]", false.into());
+    let (l0, r0) = (curve("finalL"), curve("finalR"));
+    set("[data-act=\"stage\"][data-i=\"12\"]", true.into());
+    check((l - l0 + 6.0).abs() < 0.01 && (r - r0).abs() < 0.01, format!("the graph shows it on the left only: {:.2} and {:.2} dB", l - l0, r - r0));
+    // Up with its button, back by dragging it with the mouse.
+    press("[data-act=\"up\"][data-i=\"13\"]");
+    check(names()[12] == "Time Alignment" && names()[13] == "Volume", format!("moved up: {:?}", &names()[11..15]));
+    let open = page(view, || !find("[data-row=\"13\"] .fx-body").is_null());
+    check(open, "what was open stays open where it goes".into());
+    let (gx, gy) = middle("[data-grip=\"12\"]");
+    let to = page(view, || find("[data-row=\"13\"]").call("getBoundingClientRect", &[]).unwrap_or_default().get("bottom").number());
+    real(view, E::MouseMoved, (gx, gy));
+    real(view, E::LeftMouseDown, (gx, gy));
+    for i in 1..=8 {
+        real(view, E::LeftMouseDragged, (gx, gy + (to + 6.0 - gy) * i as f64 / 8.0));
+        wait(app, 0.02);
+    }
+    check(view.state().doc.borrow().get_text_selection_ranges().is_empty(), "dragging selects no text".into());
+    shot(view, &format!("{dir}/effects-drag.png"));
+    real(view, E::LeftMouseUp, (gx, to + 6.0));
+    wait(app, 0.4);
+    check(names()[12] == "Volume" && names()[13] == "Time Alignment", format!("dragged below it: {:?}", &names()[11..15]));
+    // In the sound: a sine through the preset without and with 6 dB less on the left.
+    page(view, || ::page::listen(true));
+    let level = |right: bool| page(view, || {
+        let mut x = [0f32; 1024];
+        ::page::levels(right, &mut x);
+        x.iter().fold(0f32, |m, x| m.max(x.abs()))
+    });
+    other.plays.store(true, Relaxed);
+    press("#liveInputToggleBtn");
+    wait(app, 3.0);
+    // That was a click beside the menu.
+    press("#effetunePopoverBtn");
+    set("[data-act=\"stage\"][data-i=\"12\"]", false.into());
+    wait(app, 0.6);
+    println!("     the chain: {} rows, stage 12 on: {}, DSP on: {}", rows(), page(view, || webish::dom::window().get("state").get("preset").get("pipeline").get("12").get("enabled").is_truthy()), page(view, || webish::dom::window().get("audioEngine").get("dspActive").is_truthy()));
+    let (l, r) = (level(false), level(true));
+    set("[data-act=\"stage\"][data-i=\"12\"]", true.into());
+    wait(app, 0.6);
+    let db = |a: f32, b: f32| 20.0 * (a / b).log10();
+    check((db(level(false), l) + 6.0).abs() < 0.1 && db(level(true), r).abs() < 0.1, format!("6 dB less, on the left only: {:.2} and {:.2} dB", db(level(false), l), db(level(true), r)));
+    for kind in ["MS Matrix", "Polarity Inversion", "Mute", "Crossfeed Filter"] {
+        press(&format!("[data-add-stage=\"{kind}\"]"));
+    }
+    wait(app, 0.6);
+    let said = page(view, || id("liveRoutingStatusText").get("textContent").text());
+    check(level(false) == 0.0 && level(true) == 0.0 && !said.contains("rror"), format!("the engine plays all of them, and Mute is silent: {said}"));
+    press("#liveInputToggleBtn");
+    other.plays.store(false, Relaxed);
+    page(view, || ::page::listen(false));
+    press("#effetunePopoverBtn");
+    let many = names().len();
+    press("[data-act=\"remove\"][data-i=\"12\"]");
+    check(names().len() == many - 1, "removed".into());
+    wait(app, 1.5);
+    press("#undoBtn");
+    wait(app, 0.5);
+    check(names().len() == many, format!("and undo brings it back: {}", names().len()));
+    press("#effetunePopoverBtn");
+    wait(app, 5.0);
+    view.state().spent.take();
+    let spent = usage().0;
+    wait(app, 3.0);
+    let (cpu, frames) = (100.0 * (usage().0 - spent) / 3.0, view.state().spent.take().0);
+    check(frames == 0, format!("open and at rest nothing is drawn: {frames} frames, {cpu:.1}% CPU, {:.1} MB", usage().1));
+}
+
 /// The settings page: each choice does what it says, in the page, behind it and in the sound.
 fn settings(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated, check: &dyn Fn(bool, String)) {
     use NSEventType as E;
@@ -722,6 +877,9 @@ pub fn run(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated) {
     }
     if std::env::var("MYBRIR_PART").as_deref() == Ok("drawn") {
         return drawn(app, view, dir, other, &check);
+    }
+    if std::env::var("MYBRIR_PART").as_deref() == Ok("effects") {
+        return effects(app, view, dir, other, &check);
     }
     if std::env::var("MYBRIR_PART").as_deref() == Ok("settings") {
         return settings(app, view, dir, other, &check);

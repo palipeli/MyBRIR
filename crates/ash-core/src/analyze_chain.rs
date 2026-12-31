@@ -654,13 +654,16 @@ pub extern "C" fn analyze_chain(
                 }
             }
             let p = stage.get("parameters").cloned().unwrap_or(Value::Null);
+            // For one side only, or for both.
+            let side = str_field(stage, "channel").unwrap_or("");
+            let (left, right) = ((side != "R") as u8 as f64, (side != "L") as u8 as f64);
             match name {
                 "Volume" => {
                     let vl = num_or(p.get("vl"), 0.0);
                     if vl.abs() > 1e-6 {
                         for i in 0..n {
-                            effe_l[i] += vl;
-                            effe_r[i] += vl;
+                            effe_l[i] += left * vl;
+                            effe_r[i] += right * vl;
                         }
                     }
                 }
@@ -672,8 +675,8 @@ pub extern "C" fn analyze_chain(
                     let mut tilt = vec![0.0; n];
                     tilt_grid_db(p.get("f0"), p.get("sl"), fs, freqs, &mut tilt);
                     for i in 0..n {
-                        effe_l[i] += tilt[i];
-                        effe_r[i] += tilt[i];
+                        effe_l[i] += left * tilt[i];
+                        effe_r[i] += right * tilt[i];
                     }
                 }
                 "Crossfeed Filter" => {

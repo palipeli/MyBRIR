@@ -294,14 +294,26 @@ fn parent(id: NodeId) -> Option<NodeId> {
 fn all(scope: Option<NodeId>, selector: &str) -> Vec<NodeId> {
     with(|d| {
         let scope = scope.unwrap_or(d.root_node().id);
-        d.query_selector_all_in(scope, selector).map(|l| l.to_vec()).unwrap_or_default()
+        // What was asked may be gone by now: `blitz-dom` would end the app.
+        d.get_node(scope)?;
+        Some(d.query_selector_all_in(scope, selector).map(|l| l.to_vec()).unwrap_or_default())
     })
+    .flatten()
     .unwrap_or_default()
+}
+
+fn closest(id: NodeId, selector: &str) -> Option<NodeId> {
+    with(|d| {
+        d.get_node(id)?;
+        d.closest(id, selector).ok().flatten()
+    })
+    .flatten()
 }
 
 fn first(scope: Option<NodeId>, selector: &str) -> Option<NodeId> {
     with(|d| {
         let scope = scope.unwrap_or(d.root_node().id);
+        d.get_node(scope)?;
         d.query_selector_in(scope, selector).ok().flatten()
     })
     .flatten()
@@ -674,6 +686,11 @@ pub fn wish(w: Wish) {
 }
 thread_local!(static WISHES: RefCell<Vec<Wish>> = const { RefCell::new(Vec::new()) });
 
+/// No text is selected, and moving the pointer selects none: something else is dragged.
+pub fn select_nothing() {
+    with(|d| d.clear_text_selection());
+}
+
 /// Asks once the page logic has finished its turn. A dialog that opens at once would run the window while the page is in use.
 pub fn ask(text: String, field: Option<String>) -> JsValue {
     let answer = crate::promise::new();
@@ -687,7 +704,7 @@ pub fn wishes() -> Vec<Wish> {
 
 /// A click on a field for files, a label of one or a link to a download. True: that was all.
 pub fn asks_window(id: NodeId) -> bool {
-    let find = |s: &str| with(|d| d.closest(id, s).ok().flatten()).flatten();
+    let find = |s: &str| closest(id, s);
     if let Some(href) = find("a[href]:not([download])").and_then(|l| attr(l, "href")).filter(|h| h.starts_with("https://")) {
         wish(Wish::Open(href));
         return true;
@@ -989,7 +1006,7 @@ impl Host for Element {
                 Ok(on.into())
             }),
             "matches" => method(move |_, a| Ok(with(|d| d.matches_selector(id, &arg(a, 0).text()).unwrap_or(false)).unwrap_or(false).into())),
-            "closest" => method(move |_, a| Ok(maybe(with(|d| d.closest(id, &arg(a, 0).text()).ok().flatten()).flatten()))),
+            "closest" => method(move |_, a| Ok(maybe(closest(id, &arg(a, 0).text())))),
             "contains" => method(move |_, a| Ok(node_of(&arg(a, 0)).is_some_and(|n| std::iter::successors(Some(n), |i| parent(*i)).any(|p| p == id)).into())),
             "appendChild" | "append" => method(move |_, a| {
                 append(id, &given(a));
@@ -1447,6 +1464,16 @@ mod tests {
             assert!(id("in").call("closest", &[".a".into()]).unwrap() == b && b.call("contains", &[id("in")]).unwrap() == true);
             new.call("remove", &[]).unwrap();
             assert!(new.get("isConnected") == false && is_a(&new, "HTMLElement"));
+        });
+    }
+
+    /// A list that is made anew by a click on itself: the event goes on with an element that is gone.
+    #[test]
+    fn what_is_gone_can_still_be_asked() {
+        on_page(|| {
+            let (b, inside) = (id("b"), node_of(&id("in")).unwrap());
+            b.set("innerHTML", "<i>new</i>");
+            assert!(!asks_window(inside) && closest(inside, "button").is_none() && first(Some(inside), "i").is_none() && all(Some(inside), "i").is_empty());
         });
     }
 

@@ -537,7 +537,7 @@ sound, graph and meters shown. The window server is reported beside it.
 - The shared cores keep their `cfg(target_arch = "wasm32")` parts and names such as `openjoc-wasm`, so that changes of the web app can still be
   taken over. None of it is compiled for the Mac. `web-sys`, `js-sys` and `wasm-bindgen` here are our own stand-ins.
 
-### Plan for 0.2.0 (owner, 2026-12-31), in this order
+### Plan for 0.2.0a (owner, 2026-12-31), in this order
 
 1. **A settings page** with
    1. Appearance: colours, another background picture for dark and for light mode, colours of the graph.
@@ -546,7 +546,7 @@ sound, graph and meters shown. The window server is reported beside it.
 2. **Inner features**
    1. The Effects menu: effects can be added, removed, changed and moved.
    2. The surround page: control of room and head for 7.1.4, with a meter, mute and solo and the rest for each channel.
-3. **Release as 0.2.0**, with the blind test's track.
+3. **Release as 0.2.0a**, a pre-release, with the blind test's track.
 
 Each step is committed when its checks pass. State:
 
@@ -557,6 +557,12 @@ Each step is committed when its checks pass. State:
   loudness as browsers do, so a lower threshold is louder unless that is switched off.
 - **The core's delay was broken** (also in the web app): fixed in `crates/briq` here.
 - `MYBRIR_PART=settings`.
+- **Effects menu** (`app/pipeline.rs`): `EFFECTS` lists all that the engine plays, with their parameters; the same names as in `mac_core::chain`.
+  Sections keep their tree (owner); moving a section takes its effects along. A new effect goes to the end of the last section that is on.
+  The names and keys of Mid/side, Delay, Polarity and Mute are meant to be EffeTune's; not checked against a preset of its yet.
+  The list is made only while the menu is open. Menus opened by the pointer stay when clicked, the next click closes them (owner).
+- An event goes on after its element is gone: `webish::dom` asks whether it is there (`closest`, `all`, `first`), else the app ends.
+- `MYBRIR_PART=effects`.
 
 ### Next steps, written 2026-12-31 for a new session
 

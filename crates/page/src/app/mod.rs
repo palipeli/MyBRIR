@@ -34,6 +34,7 @@ pub(crate) mod undo;
 use crate::js::*;
 
 pub use state::grid;
+pub use pipeline::seen as effects_seen;
 
 /// Before the islands: they read the state and call these functions.
 pub fn init() {

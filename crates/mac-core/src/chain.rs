@@ -208,7 +208,7 @@ pub fn chain(preset: &Value, has_brir: bool, apo: &Value, options: Options) -> O
             "Volume" => ("Volume", json!({ "volume": num(p("vl"), 0.0) })),
             "IR Reverb" => {
                 let Some(ir) = ir.as_ref().filter(|_| has_brir) else { continue };
-                let mode = if ["automatic", "mono", "independent", "trueStereo", "matrix"].contains(&ir.cm.as_str()) { ir.cm.as_str() } else { "automatic" };
+                let mode = if ["automatic", "mono", "independent", "trueStereo"].contains(&ir.cm.as_str()) { ir.cm.as_str() } else { "automatic" };
                 has_ir = true;
                 stages.push(reverb(id, channel, mode, latency(options.latency, Some(&ir.lt)), ir.dw, ir.de, ir.dl, ir.pd));
                 continue;
@@ -216,6 +216,10 @@ pub fn chain(preset: &Value, has_brir: bool, apo: &Value, options: Options) -> O
             "Tilt EQ" => ("TiltEQ", json!({ "pivotFrequency": num(p("f0"), 1000.0).max(1.0), "slope": num(p("sl"), 0.0) })),
             "Stereo Blend" => ("StereoBlend", json!({ "stereo": given(p("stereo"), 1.0) * 100.0 })),
             "Crossfeed Filter" => ("CrossfeedFilter", json!({ "level": given(p("lv"), -7.8), "delay": given(p("dl"), 0.3), "lowPassFrequency": given(p("lf"), 634.0) })),
+            "Time Alignment" => ("TimeAlignment", json!({ "delay": num(p("dl"), 0.0) })),
+            "Polarity Inversion" => ("PolarityInversion", json!({})),
+            "Mute" => ("Mute", json!({})),
+            "MS Matrix" => ("MSMatrix", json!({ "mode": num(p("md"), 0.0), "midGain": num(p("mg"), 0.0), "sideGain": num(p("sg"), 0.0), "swap": truthy(p("sw")) })),
             "Stereo Balance" => ("StereoBalance", json!({ "balance": num(p("bl"), 0.0) })),
             "15Band PEQ" | "PEQ" => {
                 let mut bands = Bands::default();

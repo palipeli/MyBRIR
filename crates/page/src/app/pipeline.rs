@@ -1,7 +1,7 @@
 //! The preset's stages as a list (all but the PEQ's own workbench), and edits of
 //! their parameters.
 
-use std::fmt::Write;
+use std::{cell::Cell, fmt::Write};
 
 use app_core::parsers;
 use js_sys::Set;
@@ -73,31 +73,387 @@ fn number(p: &J, key: &str, default: f64) -> f64 {
     if v == 0.0 || v.is_nan() { default } else { v }
 }
 
-const ROW: &str = "flex flex-wrap items-center justify-between gap-1.5 px-3 py-1.5 rounded-2xl bg-white/[0.045] border border-white/10 hover:border-white/25 transition text-xs";
+/// How a parameter is shown and changed.
+enum Kind {
+    /// Least, most, step, and what is shown for 1 of the stored value.
+    Number(f64, f64, f64, f64),
+    Check,
+    /// Stored value and name.
+    Pick(&'static [(&'static str, &'static str)]),
+}
+use Kind::{Check, Number, Pick};
+
+struct Param {
+    key: &'static str,
+    label: &'static str,
+    unit: &'static str,
+    kind: Kind,
+    /// Of what is not in the preset. A check: 0 or 1; a choice: which.
+    default: f64,
+}
+
+const fn p(key: &'static str, label: &'static str, unit: &'static str, kind: Kind, default: f64) -> Param {
+    Param { key, label, unit, kind, default }
+}
+
+struct Effect {
+    /// As presets have it.
+    name: &'static str,
+    title: &'static str,
+    what: &'static str,
+    /// It can be for one side only.
+    sided: bool,
+    /// The first is shown in the row, the rest when it is opened.
+    params: &'static [Param],
+}
+
+/// All that the engine plays, but for the section, which only groups. The rules are those of `mac_core::chain`.
+const EFFECTS: &[Effect] = &[
+    Effect { name: "15Band PEQ", title: "Parametric EQ", what: "Fifteen filters; edited below the graph", sided: true, params: &[] },
+    Effect { name: "IR Reverb", title: "IR Reverb", what: "The room: your BRIR", sided: false, params: &[
+        p("dw", "Wet", "dB", Number(-96.0, 12.0, 0.5, 1.0), -15.0),
+        p("de", "Dry signal on", "", Check, 1.0),
+        p("dl", "Dry", "dB", Number(-96.0, 12.0, 0.5, 1.0), 0.0),
+        p("pd", "Pre-delay", "ms", Number(0.0, 500.0, 0.1, 1.0), 0.0),
+        p("co", "Cut the start", "ms", Number(-20.0, 50.0, 0.1, 1.0), 0.0),
+        p("dt", "Decay", "%", Number(10.0, 400.0, 1.0, 1.0), 100.0),
+        p("tr", "Length", "%", Number(1.0, 100.0, 1.0, 1.0), 100.0),
+        p("dc", "Remove DC", "", Check, 0.0),
+        p("cm", "Channels", "", Pick(&[("auto", "Automatic"), ("mono", "Mono"), ("independent", "Left and right apart"), ("trueStereo", "True stereo")]), 0.0),
+    ] },
+    Effect { name: "Volume", title: "Volume", what: "Louder or quieter", sided: true, params: &[p("vl", "Level", "dB", Number(-60.0, 24.0, 0.1, 1.0), 0.0)] },
+    Effect { name: "Tilt EQ", title: "Tilt EQ", what: "Tips the whole response around one frequency", sided: true, params: &[
+        p("sl", "Slope", "dB/oct", Number(-12.0, 12.0, 0.1, 1.0), 0.0),
+        p("f0", "Pivot", "Hz", Number(20.0, 20000.0, 10.0, 1.0), 1000.0),
+    ] },
+    Effect { name: "Crossfeed Filter", title: "Crossfeed", what: "A little of each side to the other ear", sided: false, params: &[
+        p("lv", "Level", "dB", Number(-24.0, 0.0, 0.2, 1.0), -7.8),
+        p("lf", "Cutoff", "Hz", Number(100.0, 4000.0, 10.0, 1.0), 634.0),
+        p("dl", "Delay", "ms", Number(0.0, 1.0, 0.01, 1.0), 0.3),
+    ] },
+    Effect { name: "Stereo Blend", title: "Stereo width", what: "0 % is mono, 200 % is twice as wide", sided: false, params: &[p("stereo", "Width", "%", Number(0.0, 200.0, 1.0, 100.0), 1.0)] },
+    Effect { name: "Stereo Balance", title: "Balance", what: "Between left and right", sided: false, params: &[p("bl", "To the right", "%", Number(-100.0, 100.0, 1.0, 100.0), 0.0)] },
+    Effect { name: "MS Matrix", title: "Mid/side", what: "Turns left and right into mid and side, or back", sided: false, params: &[
+        p("md", "Way", "", Pick(&[("0", "To mid/side"), ("1", "Back to left/right")]), 0.0),
+        p("mg", "Mid", "dB", Number(-18.0, 18.0, 0.1, 1.0), 0.0),
+        p("sg", "Side", "dB", Number(-18.0, 18.0, 0.1, 1.0), 0.0),
+        p("sw", "Swap sides", "", Check, 0.0),
+    ] },
+    Effect { name: "Time Alignment", title: "Delay", what: "A side that comes later", sided: true, params: &[p("dl", "Delay", "ms", Number(0.0, 500.0, 0.01, 1.0), 0.0)] },
+    Effect { name: "Polarity Inversion", title: "Polarity", what: "Turns the wave over", sided: true, params: &[] },
+    Effect { name: "Mute", title: "Mute", what: "Silence, for one side or both", sided: true, params: &[] },
+];
+
+fn effect(name: &str) -> Option<&'static Effect> {
+    EFFECTS.iter().find(|e| e.name == name || (name == "PEQ" && e.name == "15Band PEQ"))
+}
+
+/// As many decimals as the step has.
+fn shown(v: f64, step: f64) -> String {
+    fix(v, if step >= 1.0 { 0 } else if step >= 0.1 { 1 } else { 2 })
+}
+
+fn param(i: usize, p: &Param, values: &J) -> String {
+    let v = values.dynamic(p.key);
+    let (key, label) = (p.key, p.label);
+    let field = match p.kind {
+        Number(min, max, step, scale) => {
+            let v = v.0.as_f64().unwrap_or(p.default) * scale;
+            format!(r#"<input type="number" min="{min}" max="{max}" step="{step}" value="{}" data-act="param" data-i="{i}" data-key="{key}" data-scale="{scale}" class="lg-input fx-num" title="{label}" /><i>{}</i>"#, shown(v, step), p.unit)
+        }
+        Check => {
+            let on = if v.0.is_undefined() || v.0.is_null() { p.default != 0.0 } else { v.truthy() };
+            format!(r#"<input type="checkbox" {} data-act="flag" data-i="{i}" data-key="{key}" class="w-3.5 h-3.5 rounded accent-purple-400 cursor-pointer" /><i></i>"#, CHECKED[on as usize])
+        }
+        Pick(list) => {
+            let now = list.iter().position(|(value, _)| *value == v.text()).unwrap_or(p.default as usize);
+            let options: String = list.iter().enumerate().map(|(n, (value, name))| format!(r#"<option value="{value}" {}>{name}</option>"#, if n == now { "selected" } else { "" })).collect();
+            format!(r#"<select data-act="pick" data-i="{i}" data-key="{key}" class="lg-input fx-pick" title="{label}">{options}</select><i></i>"#)
+        }
+    };
+    format!(r#"<label class="fx-param"><span>{label}</span>{field}</label>"#)
+}
+
 const CHECKED: [&str; 2] = ["", "checked"];
-
-fn stage_check(i: usize, on: bool, accent: &str) -> String {
-    format!(r#"<input type="checkbox" {} data-act="stage" data-i="{i}" class="w-3.5 h-3.5 rounded {accent} cursor-pointer" />"#, CHECKED[on as usize])
-}
-
-/// A number field for one parameter. `scale`: shown value / stored value.
-#[allow(clippy::too_many_arguments)]
-fn field(i: usize, key: &str, shown: &str, min: f64, max: f64, step: f64, scale: f64, look: &str, title: &str) -> String {
-    format!(
-        r#"<input type="number" min="{min}" max="{max}" step="{step}" value="{shown}" data-act="param" data-i="{i}" data-key="{}" data-scale="{scale}" class="lg-input {look} py-0.5 text-right" title="{title}" />"#,
-        escape(key)
-    )
-}
-
-fn row(i: usize, on: bool, name: &str, accent: &str, controls: &str) -> String {
-    format!(
-        r#"<div class="{ROW}"><label class="flex items-center gap-2 min-w-0 cursor-pointer">{}<span class="font-medium text-white truncate">{}</span></label><div class="flex items-center gap-1 font-mono text-[11px] shrink-0">{controls}</div></div>"#,
-        stage_check(i, on, accent), escape(name)
-    )
-}
 
 fn unit(text: &str) -> String {
     format!(r#"<span class="text-slate-400">{text}</span>"#)
+}
+
+fn stage_check(i: usize, on: bool) -> String {
+    format!(r#"<input type="checkbox" {} data-act="stage" data-i="{i}" class="w-3.5 h-3.5 rounded accent-purple-400 cursor-pointer" title="On or off" />"#, CHECKED[on as usize])
+}
+
+/// Move and remove, for an effect and for a section.
+fn tools(i: usize) -> String {
+    let b = |act: &str, sign: &str, title: &str| format!(r#"<button type="button" data-act="{act}" data-i="{i}" title="{title}">{sign}</button>"#);
+    b("up", "↑", "Move up") + &b("down", "↓", "Move down") + &b("remove", "×", "Remove")
+}
+
+fn grip(i: usize) -> String {
+    format!(r#"<span class="fx-grip" data-grip="{i}" title="Drag to move">≡</span>"#)
+}
+
+fn stage_row(i: usize, stage: &J) -> String {
+    let name = stage.str("name");
+    let (known, values) = (effect(&name), stage.get("parameters"));
+    let peq = is_peq(stage);
+    let open = opened("treeExpandedPeqs").has(&(i as u32).into());
+    let title = known.map_or(name.as_str(), |e| e.title);
+    let mut main = String::new();
+    let mut more = String::new();
+    if peq {
+        normalize_peq(stage);
+        let values = stage.get("parameters");
+        let active: Vec<usize> = (0..15).filter(|b| values.dynamic(&format!("e{b}")).truthy()).collect();
+        main = format!(r#"<span class="fx-note">{} of 15 filters</span>"#, active.len());
+        if open {
+            more = if active.is_empty() { r#"<p class="fx-note">No filter is on. They are below the graph.</p>"#.into() } else { active.iter().map(|&b| band_row(i, b, &values)).collect() };
+        }
+    } else if let Some(e) = known {
+        if let Some(first) = e.params.first() {
+            main = param(i, first, &values);
+        }
+        if open {
+            more = e.params.iter().skip(1).map(|p| param(i, p, &values)).collect();
+        }
+    } else {
+        // A meter or a stage of another application: it is kept, and not played.
+        main = r#"<span class="fx-note">not played here</span>"#.into();
+    }
+    let sided = known.is_some_and(|e| e.sided);
+    if open && sided {
+        let now = stage.str("channel");
+        let sides: String = [("", "Both sides"), ("L", "Left"), ("R", "Right")].iter()
+            .map(|(v, t)| format!(r#"<option value="{v}" {}>{t}</option>"#, if *v == now || (v.is_empty() && !matches!(now.as_str(), "L" | "R")) { "selected" } else { "" })).collect();
+        more = format!(r#"<label class="fx-param"><span>For</span><select data-act="side" data-i="{i}" class="lg-input fx-pick">{sides}</select><i></i></label>"#) + &more;
+    }
+    let side = match stage.str("channel").as_str() { "L" if sided => r#"<b class="fx-side text-cyan-200">L</b>"#, "R" if sided => r#"<b class="fx-side text-orange-200">R</b>"#, _ => "" };
+    if open && known.is_some() {
+        more += &format!(r#"<button type="button" class="lg-btn fx-copy" data-act="copy" data-i="{i}">Copy it below</button>"#);
+    }
+    let more_to_show = known.is_some();
+    let arrow = if more_to_show { format!(r#"<button type="button" class="fx-open" data-act="open" data-i="{i}" title="All settings">{}</button>"#, if open { "▾" } else { "▸" }) } else { r#"<span class="fx-open"></span>"#.into() };
+    let body = if more.is_empty() { String::new() } else { format!(r#"<div class="fx-body">{more}</div>"#) };
+    format!(
+        r#"<div class="fx" data-row="{i}"><div class="fx-head">{}{arrow}{}<span class="fx-name" title="{}">{}</span>{side}<span class="fx-main">{main}</span><span class="fx-tools">{}</span></div>{body}</div>"#,
+        grip(i), stage_check(i, stage.bool("enabled")), known.map_or("", |e| e.what), escape(title), tools(i),
+    )
+}
+
+fn opened(key: &str) -> Set {
+    state().get(key).0.unchecked_into()
+}
+
+fn toggle_open(key: &str, i: usize) {
+    let (set, i) = (opened(key), (i as u32).into());
+    if !set.delete(&i) {
+        set.add(&i);
+    }
+    render();
+}
+
+thread_local! {
+    /// The list is not seen, and something in it has changed.
+    static STALE: Cell<bool> = const { Cell::new(true) };
+    /// What is dragged and before which stage it would go, as numbers in the pipeline.
+    static DRAG: Cell<Option<(usize, usize)>> = const { Cell::new(None) };
+}
+
+/// The menu is open now: its list is made only then.
+pub fn seen() {
+    if STALE.get() {
+        render();
+    }
+}
+
+pub fn render() {
+    let pipeline = state().at("preset.pipeline");
+    let any = pipeline.len() > 0;
+    id("bypassAllDspBtn").class("hidden", !any);
+    id("enableAllDspBtn").class("hidden", !any);
+    if id("effetunePopover").get("classList").call("contains", args!["hidden"]).truthy() {
+        return STALE.set(true);
+    }
+    STALE.set(false);
+    let mut html = String::new();
+    let (mut closed, mut count) = (false, 0);
+    // Each section with its effects as a branch below it.
+    let mut branch = false;
+    for (i, stage) in pipeline.iter().enumerate() {
+        if stage.str("name") != "Section" {
+            if !closed {
+                html += &stage_row(i, &stage);
+            }
+            continue;
+        }
+        count += 1;
+        if std::mem::take(&mut branch) {
+            html += "</div>";
+        }
+        closed = opened("treeCollapsedSections").has(&(i as u32).into());
+        let title = stage.at("parameters.cm").or(format!("Section {count}").into()).text();
+        let _ = write!(
+            html,
+            r#"<div class="fx fx-section" data-row="{i}"><div class="fx-head">{}<button type="button" class="fx-open" data-act="open-section" data-i="{i}" title="Show or hide its effects">{}</button>{}<span class="fx-name">{}</span><span class="fx-main"></span><span class="fx-tools">{}</span></div></div>"#,
+            grip(i), if closed { "▸" } else { "▾" }, stage_check(i, stage.get("enabled").0 != false), escape(&title), tools(i),
+        );
+        if !closed {
+            branch = true;
+            html += r#"<div class="fx-tree">"#;
+        }
+    }
+    if branch {
+        html += "</div>";
+    }
+    if html.is_empty() {
+        html = r#"<p class="fx-note fx-empty">No effects yet. Add one below, or load a preset.</p>"#.into();
+    }
+    id("utilityPipelineList").set("innerHTML", html);
+}
+
+// ---- order ----
+
+/// The stages that move with stage `i`: a section takes its effects along.
+fn block(names: &[String], i: usize) -> std::ops::Range<usize> {
+    let end = if names[i] == "Section" { (i + 1..names.len()).find(|&k| names[k] == "Section").unwrap_or(names.len()) } else { i + 1 };
+    i..end
+}
+
+/// The old numbers in their new order, with the block of `i` before stage `to`. `None`: that is where it is.
+fn moved(names: &[String], i: usize, to: usize) -> Option<Vec<usize>> {
+    let b = block(names, i);
+    if to >= b.start && to <= b.end {
+        return None;
+    }
+    let rest = (0..names.len()).filter(|k| !b.contains(k));
+    let at = if to > b.end { to - b.len() } else { to };
+    let mut order: Vec<usize> = rest.collect();
+    order.splice(at..at, b);
+    Some(order)
+}
+
+/// Where one step up or down goes: a section passes the whole one next to it, for which `None` is the end.
+fn step(names: &[String], i: usize, down: bool) -> Option<usize> {
+    let b = block(names, i);
+    let section = names[i] == "Section";
+    if down {
+        (b.end < names.len()).then(|| if section { block(names, b.end).end } else { b.end + 1 })
+    } else {
+        let before = b.start.checked_sub(1)?;
+        Some(if section { (0..=before).rev().find(|&k| names[k] == "Section").unwrap_or(0) } else { before })
+    }
+}
+
+/// Another order or other stages: `order` has the old number of each, `None` for a new one.
+fn arrange(stages: Vec<(Option<usize>, J)>) {
+    // What is open stays open.
+    for key in ["treeExpandedPeqs", "treeCollapsedSections"] {
+        let set = opened(key);
+        let now: Vec<u32> = stages.iter().enumerate().filter(|(_, (old, _))| old.is_some_and(|o| set.has(&(o as u32).into()))).map(|(n, _)| n as u32).collect();
+        for old in 0..=stages.len() + 1 {
+            set.delete(&(old as u32).into());
+        }
+        now.into_iter().for_each(|n| {
+            set.add(&n.into());
+        });
+    }
+    let room = stages.iter().any(|(_, s)| s.str("name") == "IR Reverb");
+    let list: J = stages.into_iter().map(|(_, s)| s).collect();
+    ensure();
+    state().get("preset").set("pipeline", list);
+    if room && state().bool("brirLoaded") {
+        brir::analyze();
+    }
+    files::sync_slots();
+    render();
+    keep_scroll(render_workbench);
+    calc::recalculate(false);
+}
+
+fn stages() -> Vec<(Option<usize>, J)> {
+    state().at("preset.pipeline").iter().enumerate().map(|(i, s)| (Some(i), s)).collect()
+}
+
+fn names() -> Vec<String> {
+    state().at("preset.pipeline").iter().map(|s| s.str("name")).collect()
+}
+
+fn move_to(i: usize, to: usize) {
+    if let Some(order) = moved(&names(), i, to) {
+        let all = stages();
+        arrange(order.into_iter().map(|k| all[k].clone()).collect());
+    }
+}
+
+fn copy(i: usize) {
+    let mut all = stages();
+    if let Some((_, stage)) = all.get(i) {
+        let twin = from_value(&stage.value());
+        all.insert(i + 1, (None, twin));
+        arrange(all);
+    }
+}
+
+fn remove(i: usize) {
+    let mut all = stages();
+    if i >= all.len() {
+        return;
+    }
+    let (_, gone) = all.remove(i);
+    let name = gone.str("name");
+    arrange(all);
+    let what = if name == "Section" { "the section; its effects stay".to_string() } else { effect(&name).map_or(name, |e| e.title.into()) };
+    toast(&format!("Removed {what}. Undo brings it back."), "success");
+}
+
+// ---- dragging ----
+
+/// Before which stage a height in the window lies, among the rows that are shown.
+fn target(y: f64) -> usize {
+    let rows: Vec<J> = id("utilityPipelineList").all("[data-row]").into_iter().collect();
+    for row in &rows {
+        let r = row.call("getBoundingClientRect", &[]);
+        if y < r.f64("top") + r.f64("height") / 2.0 {
+            return row.at("dataset.row").text().parse().unwrap_or(0);
+        }
+    }
+    names().len()
+}
+
+fn mark(to: Option<usize>) {
+    let all = names().len();
+    for row in id("utilityPipelineList").all("[data-row]") {
+        let n = row.at("dataset.row").text().parse::<usize>().ok();
+        row.class("fx-before", to.is_some() && n == to);
+    }
+    id("utilityPipelineList").class("fx-after", to == Some(all));
+}
+
+fn drag_begins(e: &J) {
+    let grip = e.get("target").call("closest", args!["[data-grip]"]);
+    let Ok(i) = grip.at("dataset.grip").text().parse::<usize>() else { return };
+    e.call("preventDefault", &[]);
+    webish::dom::select_nothing();
+    DRAG.set(Some((i, i)));
+    id("utilityPipelineList").find(&format!("[data-row=\"{i}\"]")).class("fx-held", true);
+}
+
+fn drag_moves(e: &J) {
+    let Some((i, was)) = DRAG.get() else { return };
+    webish::dom::select_nothing();
+    let to = target(e.f64("clientY"));
+    if to != was {
+        DRAG.set(Some((i, to)));
+        mark(moved(&names(), i, to).map(|_| to));
+    }
+}
+
+fn drag_ends() {
+    let Some((i, to)) = DRAG.take() else { return };
+    mark(None);
+    id("utilityPipelineList").find(".fx-held").class("fx-held", false);
+    move_to(i, to);
 }
 
 fn band_row(i: usize, b: usize, p: &J) -> String {
@@ -123,136 +479,6 @@ fn band_row(i: usize, b: usize, p: &J) -> String {
     )
 }
 
-fn peq_row(i: usize, stage: &J) -> String {
-    normalize_peq(stage);
-    let p = stage.get("parameters");
-    let (tag, look) = match stage.str("channel").as_str() {
-        "L" => ("L", "bg-cyan-400/20 text-cyan-200"),
-        "R" => ("R", "bg-orange-400/20 text-orange-200"),
-        _ => ("L+R", "bg-purple-400/20 text-purple-200"),
-    };
-    let active: Vec<usize> = (0..15).filter(|b| p.dynamic(&format!("e{b}")).truthy()).collect();
-    let open = opened("treeExpandedPeqs").has(&(i as u32).into());
-    let bands = if !open {
-        String::new()
-    } else {
-        let rows = if active.is_empty() {
-            r#"<div class="text-[10px] font-mono text-slate-400 py-1">No active bands (0/15)</div>"#.to_string()
-        } else {
-            active.iter().map(|&b| band_row(i, b, &p)).collect()
-        };
-        format!(r#"<div class="mt-1.5 ml-4 pl-2.5 border-l border-purple-300/25 space-y-1">{rows}</div>"#)
-    };
-    format!(
-        r#"<div class="px-2.5 py-1.5 rounded-2xl bg-white/[0.04] border border-white/10 hover:border-white/25 transition text-xs"><div class="flex items-center justify-between gap-2"><div class="flex items-center gap-1.5 min-w-0"><button type="button" data-act="open-peq" data-i="{i}" class="w-4 h-4 flex items-center justify-center rounded hover:bg-white/10 text-slate-300 text-[10px]" title="Show/Hide PEQ bands">{}</button>{}<span class="font-medium text-white truncate">15Band PEQ</span><span class="px-1.5 py-0.5 rounded {look} text-[9px] font-mono">{tag}</span></div><button type="button" data-act="open-peq" data-i="{i}" class="lg-pill px-2 py-0.5 text-[10px] font-mono text-purple-200 hover:bg-purple-400/20 shrink-0">{} active</button></div>{bands}</div>"#,
-        if open { "▾" } else { "▸" }, stage_check(i, stage.bool("enabled"), "accent-purple-400"), active.len(),
-    )
-}
-
-fn stage_row(i: usize, stage: &J) -> String {
-    let (p, on, name) = (stage.get("parameters"), stage.bool("enabled"), stage.str("name"));
-    let indigo = "accent-indigo-400";
-    let value = "w-16 px-2 text-indigo-200";
-    let small = "w-14 px-1.5 text-indigo-200";
-    let slate = "w-14 px-1.5 text-slate-200";
-    match name.as_str() {
-        "15Band PEQ" | "PEQ" => peq_row(i, stage),
-        "IR Reverb" => {
-            let wet = p.get("dw").0.as_f64().map_or(0.0, |v| v.clamp(-96.0, 12.0));
-            let original = stage.at("_origIrParams.dw").0.as_f64().unwrap_or(0.0);
-            let mut c = format!(
-                r#"<span class="text-slate-300/75" title="Wet level (-96 to +12 dB)">Wet:</span><input type="number" min="-96" max="12" step="0.5" value="{}" data-act="wet" data-i="{i}" class="lg-input w-16 px-2 py-0.5 text-right text-sky-200" />{}"#,
-                fix(wet, 1), unit("dB")
-            );
-            if (wet - original).abs() > 1e-4 {
-                let _ = write!(c, r#"<button type="button" data-act="reset-wet" data-i="{i}" class="lg-btn px-2 py-0.5 text-[10px] text-amber-200" title="Restore original imported Wet Level ({} dB)">↺</button>"#, fix(original, 1));
-            }
-            row(i, on, "IR Reverb", "accent-sky-400", &c)
-        }
-        "Volume" => row(i, on, "Volume", indigo, &(field(i, "vl", &fix(number(&p, "vl", 0.0), 1), -60.0, 24.0, 0.1, 1.0, value, "") + &unit("dB"))),
-        "Stereo Blend" => {
-            let pct = round(p.f64_or("stereo", 1.0) * 100.0);
-            row(i, on, "Stereo Blend", indigo, &(field(i, "stereo", &pct.to_string(), 0.0, 200.0, 1.0, 100.0, value, "") + &unit("%")))
-        }
-        "Stereo Balance" => row(i, on, "Stereo Balance", indigo, &(unit("bl") + &field(i, "bl", &fix(number(&p, "bl", 0.0), 2), -1.0, 1.0, 0.01, 1.0, value, ""))),
-        "Tilt EQ" => row(i, on, "Tilt EQ", indigo, &[
-            field(i, "f0", &round(number(&p, "f0", 1000.0)).to_string(), 20.0, 20000.0, 10.0, 1.0, slate, "Pivot Hz"), unit("Hz"),
-            field(i, "sl", &fix(number(&p, "sl", 0.0), 1), -12.0, 12.0, 0.1, 1.0, small, "Slope dB/oct"), unit("dB/o"),
-        ].concat()),
-        "Crossfeed Filter" => row(i, on, "Crossfeed", indigo, &[
-            field(i, "lv", &fix(p.f64_or("lv", -7.8), 1), -24.0, 0.0, 0.2, 1.0, small, "Level (dB)"), unit("dB"),
-            field(i, "lf", &round(p.f64_or("lf", 634.0)).to_string(), 100.0, 4000.0, 10.0, 1.0, slate, "Cutoff (Hz)"), unit("Hz"),
-        ].concat()),
-        _ => {
-            // A meter or a stage of another application: its first two numbers.
-            let numbers = p.value().as_object().map(|m| {
-                m.iter().filter(|(_, v)| v.is_number()).take(2)
-                    .map(|(k, v)| unit(&format!("{}:", escape(k))) + &format!(
-                        r#"<input type="number" step="0.1" value="{v}" data-act="param" data-i="{i}" data-key="{}" data-scale="1" class="lg-input w-14 px-1.5 py-0.5 text-right text-indigo-200" />"#, escape(k)))
-                    .collect::<String>()
-            }).unwrap_or_default();
-            row(i, on, &name, indigo, &numbers)
-        }
-    }
-}
-
-fn opened(key: &str) -> Set {
-    state().get(key).0.unchecked_into()
-}
-
-fn toggle_open(key: &str, i: usize) {
-    let (set, i) = (opened(key), (i as u32).into());
-    if !set.delete(&i) {
-        set.add(&i);
-    }
-    render();
-}
-
-pub fn render() {
-    let list = id("utilityPipelineList");
-    let pipeline = state().at("preset.pipeline");
-    let any = pipeline.len() > 0;
-    id("bypassAllDspBtn").class("hidden", !any);
-    id("enableAllDspBtn").class("hidden", !any);
-    if !any {
-        list.set("innerHTML", r#"<div class="text-xs text-slate-400 font-mono py-3 text-center">No preset loaded.</div>"#);
-        return;
-    }
-    // Stages before the first section, then each section with its stages.
-    let mut groups: Vec<(Option<(usize, J)>, Vec<(usize, J)>)> = vec![(None, vec![])];
-    for (i, stage) in pipeline.iter().enumerate() {
-        if stage.str("name") == "Section" {
-            groups.push((Some((i, stage)), vec![]));
-        } else if let Some(group) = groups.last_mut() {
-            group.1.push((i, stage));
-        }
-    }
-    let mut html = String::new();
-    let mut shown = 0;
-    for (section, stages) in &groups {
-        let rows = || stages.iter().map(|(i, s)| stage_row(*i, s)).collect::<String>();
-        let Some((i, section)) = section else {
-            if !stages.is_empty() {
-                shown += 1;
-                let _ = write!(html, r#"<div class="space-y-1.5">{}</div>"#, rows());
-            }
-            continue;
-        };
-        shown += 1;
-        let title = section.at("parameters.cm").or(format!("Section {shown}").into()).text();
-        let closed = opened("treeCollapsedSections").has(&(*i as u32).into());
-        let _ = write!(
-            html,
-            r#"<div class="rounded-2xl bg-white/[0.025] border border-white/10 p-2"><div class="flex items-center justify-between gap-2"><div class="flex items-center gap-1.5 min-w-0"><button type="button" data-act="open-section" data-i="{i}" class="w-4 h-4 flex items-center justify-center rounded hover:bg-white/10 text-slate-300 text-[10px]">{}</button>{}<span class="text-xs font-semibold text-purple-200 truncate">{}</span></div><span class="text-[10px] font-mono text-slate-400 shrink-0">{} item{}</span></div>{}</div>"#,
-            if closed { "▸" } else { "▾" },
-            stage_check(*i, section.get("enabled").0 != false, "accent-purple-400"),
-            escape(&title), stages.len(), if stages.len() == 1 { "" } else { "s" },
-            if closed { String::new() } else { format!(r#"<div class="mt-1.5 ml-3 pl-2.5 border-l border-white/15 space-y-1.5">{}</div>"#, rows()) },
-        );
-    }
-    list.set("innerHTML", html);
-}
-
 fn parameters(stage: &J) -> J {
     if !stage.bool("parameters") {
         stage.set("parameters", J::object());
@@ -260,10 +486,10 @@ fn parameters(stage: &J) -> J {
     stage.get("parameters")
 }
 
-fn set_param(i: usize, key: &str, value: f64) {
-    let Some(stage) = stage_at(i).filter(|_| value.is_finite()) else { return };
+fn set_value(i: usize, key: &str, value: J) {
+    let Some(stage) = stage_at(i) else { return };
     let p = parameters(&stage);
-    let _ = js_sys::Reflect::set(&p.0, &key.into(), &value.into());
+    let _ = js_sys::Reflect::set(&p.0, &key.into(), &value.0);
     // Cut, decay and trim change the prepared BRIR.
     if stage.str("name") == "IR Reverb" && matches!(key, "dc" | "co" | "dt" | "tr") && state().bool("brirLoaded") {
         brir::analyze();
@@ -285,39 +511,53 @@ fn toggle(i: usize, on: bool) {
     calc::recalculate(false);
 }
 
-/// `None`: as imported.
-fn set_wet(i: usize, db: Option<f64>) {
-    let Some(stage) = stage_at(i).filter(|s| s.str("name") == "IR Reverb") else { return };
-    let db = match db {
-        Some(db) if !db.is_finite() => return,
-        Some(db) => (round(db * 10.0) / 10.0).clamp(-96.0, 12.0),
-        None => stage.at("_origIrParams.dw").0.as_f64().unwrap_or(0.0),
-    };
-    parameters(&stage).set("dw", db);
-    render();
-    calc::recalculate(false);
+fn add(kind: &str) {
+    let Some(e) = effect(kind) else { return };
+    if kind == "15Band PEQ" {
+        return add_peq();
+    }
+    let values = J::object();
+    for p in e.params {
+        let v: J = match p.kind {
+            Number(..) => p.default.into(),
+            Check => (p.default != 0.0).into(),
+            Pick(list) => list[p.default as usize].0.into(),
+        };
+        let _ = js_sys::Reflect::set(&values.0, &p.key.into(), &v.0);
+    }
+    let stage = obj! { "name" => kind, "enabled" => true, "parameters" => values.clone() };
+    if kind == "IR Reverb" {
+        stage.set("_origIrParams", from_value(&values.value()));
+    }
+    insert(stage);
 }
 
-fn add(kind: &str) {
-    let defaults = match kind {
-        "Volume" => json!({ "vl": 0 }),
-        "IR Reverb" => json!({ "dw": -15, "de": true, "dl": 0, "pd": 0, "dc": false, "co": 0, "dt": 100, "tr": 100 }),
-        "Tilt EQ" => json!({ "f0": 1000, "sl": 0 }),
-        "Stereo Blend" => json!({ "stereo": 1 }),
-        "Stereo Balance" => json!({ "bl": 0 }),
-        "Crossfeed Filter" => json!({ "lv": -7.8, "lf": 634, "dl": 0.3 }),
-        _ => return,
-    };
-    let stage = obj! { "name" => kind, "enabled" => true, "parameters" => from_value(&defaults) };
-    if kind == "IR Reverb" {
-        stage.set("_origIrParams", from_value(&defaults));
+/// Where a new effect is heard: at the end, but not in a section that is off.
+fn place(stages: &[(bool, bool)]) -> usize {
+    let mut end = stages.len();
+    // (a section, it is on)
+    while let Some(k) = stages[..end].iter().rposition(|s| s.0) {
+        if stages[k].1 {
+            return end;
+        }
+        end = k;
     }
-    ensure().push(stage);
-    if state().bool("brirLoaded") {
-        brir::analyze();
+    end
+}
+
+fn insert(stage: J) {
+    ensure();
+    let mut all = stages();
+    let at = place(&all.iter().map(|(_, s)| (s.str("name") == "Section", s.get("enabled").0 != false)).collect::<Vec<_>>());
+    all.insert(at, (None, stage));
+    arrange(all);
+    // Into view, if it is not.
+    let list = id("utilityPipelineList");
+    let (row, frame) = (list.find(&format!("[data-row=\"{at}\"]")).call("getBoundingClientRect", &[]), list.call("getBoundingClientRect", &[]));
+    let below = row.f64("bottom") - frame.f64("bottom");
+    if below > 0.0 {
+        list.set("scrollTop", list.f64("scrollTop") + below + 6.0);
     }
-    files::refresh_all();
-    toast(&format!("Added {kind} stage (appended at the end of the pipeline)."), "success");
 }
 
 fn add_section() {
@@ -330,10 +570,7 @@ fn add_section() {
 }
 
 fn add_peq() {
-    ensure().push(new_peq());
-    files::sync_slots();
-    keep_scroll(render_workbench);
-    calc::recalculate(false);
+    insert(new_peq());
     toast("Added new 15-Band PEQ effect block.", "success");
 }
 
@@ -358,15 +595,27 @@ fn act(e: &J, clicked: bool) {
     let number = || parse_float(&el.str("value"));
     match (data.str("act").as_str(), clicked) {
         ("open-section", true) => toggle_open("treeCollapsedSections", i),
-        ("open-peq", true) => toggle_open("treeExpandedPeqs", i),
-        ("reset-wet", true) => set_wet(i, None),
+        ("open", true) => toggle_open("treeExpandedPeqs", i),
+        ("up", true) => if let Some(to) = step(&names(), i, false) { move_to(i, to) },
+        ("down", true) => if let Some(to) = step(&names(), i, true) { move_to(i, to) },
+        ("copy", true) => copy(i),
+        ("remove", true) => remove(i),
         ("stage", false) => toggle(i, el.bool("checked")),
-        ("wet", false) => set_wet(i, Some(number())),
+        ("side", false) => {
+            let Some(stage) = stage_at(i) else { return };
+            stage.set("channel", if el.str("value").is_empty() { NULL } else { el.get("value") });
+            render();
+            keep_scroll(render_workbench);
+            calc::recalculate(false);
+        }
+        ("flag", false) => set_value(i, &data.str("key"), el.get("checked")),
+        ("pick", false) => set_value(i, &data.str("key"), el.get("value")),
         ("param", false) => {
-            let limit = |key: &str, open: f64| Some(parse_float(&el.str(key))).filter(|v| v.is_finite()).unwrap_or(open);
-            let v = number().max(limit("min", f64::NEG_INFINITY)).min(limit("max", f64::INFINITY));
-            if number().is_finite() {
-                set_param(i, &data.str("key"), v / parse_float(&data.str("scale")));
+            let v = number();
+            if v.is_finite() {
+                let v = v.max(parse_float(&el.str("min"))).min(parse_float(&el.str("max")));
+                el.set("value", num_text(v));
+                set_value(i, &data.str("key"), (v / parse_float(&data.str("scale"))).into());
             }
         }
         ("band", false) => {
@@ -390,6 +639,17 @@ pub fn init() {
     let list = id("utilityPipelineList");
     list.on("click", |e| act(&e, true));
     list.on("change", |e| act(&e, false));
+    list.on("pointerdown", |e| drag_begins(&e));
+    doc().on("pointermove", |e| drag_moves(&e));
+    for end in ["pointerup", "pointercancel"] {
+        doc().on(end, |_| drag_ends());
+    }
+    let buttons: String = EFFECTS.iter().map(|e| format!(r#"<button type="button" data-add-stage="{}" class="lg-btn" title="{}">{}</button>"#, e.name, e.what, e.title)).collect();
+    id("effectAddList").set("innerHTML", buttons + r#"<button type="button" id="effectAddSection" class="lg-btn" title="Groups the effects after it, to switch them together">Section</button>"#);
+    id("effectAddSection").on("click", |_| {
+        add_section();
+        render();
+    });
     id("addSectionBtn").on("click", |_| add_section());
     id("addPeqBlockBtn").on("click", |_| add_peq());
     id("bypassAllDspBtn").on("click", |_| enable_all(false));
@@ -405,4 +665,50 @@ pub fn init() {
         normalize_peq(&stage);
         DONE
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn effects_move_and_sections_take_theirs_along() {
+        let names: Vec<String> = ["Volume", "Section", "PEQ", "Tilt EQ", "Section", "Mute"].map(String::from).into();
+        // One effect: past its neighbour, also into a section.
+        assert_eq!(moved(&names, 0, step(&names, 0, true).unwrap()).unwrap(), [1, 0, 2, 3, 4, 5]);
+        assert_eq!(moved(&names, 5, step(&names, 5, false).unwrap()).unwrap(), [0, 1, 2, 3, 5, 4]);
+        assert!(step(&names, 0, false).is_none() && step(&names, 5, true).is_none());
+        // A section: past the whole one next to it.
+        assert_eq!(moved(&names, 1, step(&names, 1, true).unwrap()).unwrap(), [0, 4, 5, 1, 2, 3]);
+        assert_eq!(moved(&names, 4, step(&names, 4, false).unwrap()).unwrap(), [0, 4, 5, 1, 2, 3]);
+        assert_eq!(moved(&names, 1, step(&names, 1, false).unwrap()).unwrap(), [1, 2, 3, 0, 4, 5]);
+        // Dropped where it is, or within itself: nothing.
+        assert!(moved(&names, 2, 2).is_none() && moved(&names, 2, 3).is_none() && moved(&names, 1, 3).is_none());
+        assert_eq!(moved(&names, 2, 6).unwrap(), [0, 1, 3, 4, 5, 2]);
+        assert_eq!(moved(&names, 5, 0).unwrap(), [5, 0, 1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn a_new_effect_is_not_put_where_nothing_sounds() {
+        let (on, off, fx) = ((true, true), (true, false), (false, true));
+        assert_eq!(place(&[]), 0);
+        assert_eq!(place(&[fx, on, fx]), 3);
+        assert_eq!(place(&[fx, on, fx, off, fx, fx]), 3);
+        assert_eq!(place(&[fx, off, fx, off, fx]), 1);
+        assert_eq!(place(&[fx, off, fx, on, fx]), 5);
+    }
+
+    #[test]
+    fn every_effect_is_known_once() {
+        for (i, e) in EFFECTS.iter().enumerate() {
+            assert!(EFFECTS[..i].iter().all(|o| o.name != e.name && o.title != e.title), "{}", e.name);
+            for p in e.params {
+                match p.kind {
+                    Number(min, max, step, scale) => assert!(min < max && step > 0.0 && (min..=max).contains(&(p.default * scale)), "{} {}", e.name, p.key),
+                    Pick(list) => assert!((p.default as usize) < list.len()),
+                    Check => assert!(p.default == 0.0 || p.default == 1.0),
+                }
+            }
+        }
+    }
 }

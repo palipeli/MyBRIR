@@ -1566,7 +1566,7 @@
                   <path stroke-linecap="round" stroke-linejoin="round" d="m6 9 6 6 6-6" />
                 </svg>
               </button>
-              <div id="effetunePopover" class="hidden w-[380px] max-w-[92vw] lg-panel p-3 overflow-y-auto"
+              <div id="effetunePopover" class="fx-pop hidden w-[380px] max-w-[92vw] lg-panel p-3 overflow-y-auto"
                 style="max-height:72vh; position:fixed; z-index:999; left:0; top:0;" role="dialog" aria-label="Effects">
                 <div id="effetuneHost">
                   <div class="lg-panel lg-reveal lg-reveal-d5 p-4 sm:p-5">
@@ -1582,24 +1582,8 @@
                           All</button>
                       </div>
                     </div>
-                    <div id="utilityPipelineList" class="space-y-1.5 max-h-[340px] overflow-y-auto pr-1"></div>
-                    <div class="flex flex-wrap items-center gap-1.5 mt-2.5">
-                      <span class="text-[10px] font-mono text-slate-400">+ stage:</span>
-                      <button type="button" data-add-stage="Volume"
-                        class="lg-pill px-2 py-0.5 text-[10px] font-mono text-slate-200 hover:bg-white/10">Volume</button>
-                      <button type="button" data-add-stage="IR Reverb"
-                        class="lg-pill px-2 py-0.5 text-[10px] font-mono text-slate-200 hover:bg-white/10">IR
-                        Reverb</button>
-                      <button type="button" data-add-stage="Tilt EQ"
-                        class="lg-pill px-2 py-0.5 text-[10px] font-mono text-slate-200 hover:bg-white/10">Tilt
-                        EQ</button>
-                      <button type="button" data-add-stage="Stereo Blend"
-                        class="lg-pill px-2 py-0.5 text-[10px] font-mono text-slate-200 hover:bg-white/10">Blend</button>
-                      <button type="button" data-add-stage="Stereo Balance"
-                        class="lg-pill px-2 py-0.5 text-[10px] font-mono text-slate-200 hover:bg-white/10">Balance</button>
-                      <button type="button" data-add-stage="Crossfeed Filter"
-                        class="lg-pill px-2 py-0.5 text-[10px] font-mono text-slate-200 hover:bg-white/10">Crossfeed</button>
-                    </div>
+                    <div id="utilityPipelineList" class="fx-list"></div>
+                    <div class="fx-add"><span>Add</span><div id="effectAddList"></div></div>
                   </div>
                 </div>
               </div>

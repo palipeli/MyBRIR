@@ -297,6 +297,15 @@ fn show_status() {
 
 // --- Stimuli ---
 
+/// The ears that an effect is for.
+fn sides(stage: &Value) -> std::ops::Range<usize> {
+    match stage["channel"].as_str() {
+        Some("L") => 0..1,
+        Some("R") => 1..2,
+        _ => 0..2,
+    }
+}
+
 /// Where the preset's response is furthest above the target: `(dB, Hz)`.
 fn worst_excess(preset: &Value) -> (f64, f64) {
     const N: usize = 256;
@@ -324,7 +333,7 @@ fn worst_excess(preset: &Value) -> (f64, f64) {
         }
         let mut add = |ear: usize, db: &dyn Fn(usize) -> f64| ears[ear].iter_mut().enumerate().for_each(|(i, v)| *v += db(i));
         match stage["name"].as_str() {
-            Some("Volume") => (0..2).for_each(|e| add(e, &|_| num(&p["vl"]))),
+            Some("Volume") => sides(stage).for_each(|e| add(e, &|_| num(&p["vl"]))),
             Some("Tilt EQ") => {
                 let (slope, pivot) = (num(&p["sl"]), if num(&p["f0"]) >= 1.0 { num(&p["f0"]) } else { 1000.0 });
                 if slope.abs() > 1e-6 {
@@ -332,7 +341,7 @@ fn worst_excess(preset: &Value) -> (f64, f64) {
                     let at = |f: f64| shelves.iter().map(|c| analyzer::eval_first_order_db(c[0], c[1], c[2], f, fs)).sum::<f64>();
                     let trim = (slope * (1000.0 / pivot).log2() - at(1000.0)).clamp(-36.0, 36.0);
                     let curve: Vec<f64> = freqs.iter().map(|&f| at(f) + trim).collect();
-                    (0..2).for_each(|e| add(e, &|i| curve[i]));
+                    sides(stage).for_each(|e| add(e, &|i| curve[i]));
                 }
             }
             Some("15Band PEQ" | "PEQ") => {

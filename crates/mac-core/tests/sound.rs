@@ -253,3 +253,32 @@ fn what_follows_the_effects() {
     let (held, made_up) = (peak(&through(limit(false), true)[0]), peak(&through(limit(true), true)[0]));
     assert!(held < 0.06 && (20.0 * (made_up / held).log10() - 17.1).abs() < 0.1, "{held} {made_up}");
 }
+
+/// Effects that a user adds behind a whole preset: each is heard as it says, for one side or both.
+#[test]
+fn added_effects_are_heard() {
+    const N: usize = 9600;
+    let [l, r] = noise(N);
+    let with = |more: Value| {
+        let mut s = Settings { limiter: false, ..factory() };
+        let mut p = (*s.preset).clone();
+        // Its last section is off, and what is in it with it.
+        p["pipeline"].as_array_mut().unwrap().splice(12..12, more.as_array().unwrap().iter().cloned());
+        s.preset = Arc::new(p);
+        mac_core::mixer::render(&s, 48000.0, &l, &r).unwrap()
+    };
+    let far = |x: &[f32], want: &dyn Fn(usize) -> f32| x.iter().enumerate().skip(2400).fold(0f32, |m, (i, x)| m.max((x - want(i)).abs()));
+    let [a, b] = with(json!([]));
+    let half = 10f32.powf(-0.3);
+    let [c, d] = with(json!([{ "name": "Volume", "enabled": true, "channel": "L", "parameters": { "vl": -6 } }]));
+    assert!(far(&c, &|i| half * a[i]) < 1e-5 && far(&d, &|i| b[i]) < 1e-5, "less on the left");
+    let [c, d] = with(json!([{ "name": "Polarity Inversion", "enabled": true, "channel": "R" }, { "name": "Time Alignment", "enabled": true, "channel": "L", "parameters": { "dl": 1 } }]));
+    assert!(far(&c, &|i| a[i - 48]) < 1e-5 && far(&d, &|i| -b[i]) < 1e-5, "turned over, and later");
+    // To mid and side and back is what it was.
+    let [c, d] = with(json!([{ "name": "MS Matrix", "enabled": true, "parameters": { "md": "0" } }, { "name": "MS Matrix", "enabled": true, "parameters": { "md": "1" } }]));
+    assert!(far(&c, &|i| a[i]) < 1e-5 && far(&d, &|i| b[i]) < 1e-5, "there and back");
+    let [c, _] = with(json!([{ "name": "MS Matrix", "enabled": true, "parameters": { "md": "0" } }]));
+    assert!(far(&c, &|i| (a[i] + b[i]) / 2.0) < 1e-5, "mid is on the left");
+    let [c, d] = with(json!([{ "name": "Mute", "enabled": true }]));
+    assert!(far(&c, &|_| 0.0) == 0.0 && far(&d, &|_| 0.0) == 0.0, "silence");
+}

@@ -28,7 +28,7 @@ ARRANGE = """css => { const s = document.createElement('style'); s.textContent =
   // Nor is there the upmix.
   for (const e of [$('sumSurroundInfo'), $('upmix71LiveToggleBtn'), ...document.querySelectorAll('[data-curve=surroundDf], [data-drawer=surround], [data-drawer-panel=surround]')]) e.remove();
   // The settings' button above the logo.
-  const set = document.createElement('button'); set.id = 'settingsBtn'; set.className = 'rail-btn'; document.querySelector('.rail-logo').before(set);
+  const set = document.createElement('button'); set.id = 'settingsBtn'; set.className = 'rail-btn'; set.append(document.createElement('span')); document.querySelector('.rail-logo').before(set);
   dispatchEvent(new Event('resize')); }"""
 
 

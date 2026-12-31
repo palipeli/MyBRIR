@@ -5,7 +5,7 @@
 (`github.com/palipeli/pubicBRIReq`) at commit `a898024` (2.7.3, 2026-12-30).
 
 Changed here since then: `DelayOp::process` in `briq` (Delay and Time Alignment wrote every frame of a block to one place; the web
-app's still does), vector code through `crates/simd` (NEON), instances (`briq::Engine`,
+app's still does), Volume and Tilt EQ for one side in `ash-core`'s `analyze_chain`, vector code through `crates/simd` (NEON), instances (`briq::Engine`,
 `ash_core::Session`), `Engine::cells_mut`, the fused multiply-adds, `tests/briq-bench.mjs --cycles`.
 
 To take over later changes of the web app:
