@@ -29,6 +29,27 @@ thread_local! {
     static NEXT: Cell<u64> = const { Cell::new(1) };
 }
 
+/// Metal, unless this Mac has none or `MYBRIR_CPU` is set; then the threads do all.
+fn use_gpu(g: &mut Generator) {
+    static FAILED: std::sync::Once = std::sync::Once::new();
+    if FAILED.is_completed() || std::env::var_os("MYBRIR_CPU").is_some() {
+        return;
+    }
+    if let Err(e) = g.use_gpu() {
+        FAILED.call_once(|| eprintln!("Rooms are generated without the GPU: {e}"));
+    }
+}
+
+/// Compile what the GPU runs, in the background: up to half a second the first time on a Mac.
+pub fn prepare() {
+    let generator = GENERATOR.with(Arc::clone);
+    std::thread::spawn(move || {
+        if let Ok(mut g) = generator.lock() {
+            use_gpu(&mut g);
+        }
+    });
+}
+
 fn number(dataset: &J) -> u64 {
     SEEN.with_borrow_mut(|seen| {
         if let Some((_, n)) = seen.iter().find(|(d, _)| d == dataset) {
@@ -121,7 +142,8 @@ fn grid_opts(o: &J) -> GridOpts {
 /// The listener's data if its grid is still to be made, and the reference if that needs it.
 async fn listener(sofa: &J, opts: &GridOpts) -> R<(Tagged<Option<Measured>>, Option<Reference>)> {
     let id = number(sofa);
-    let ready = GENERATOR.with(|g| g.lock().is_ok_and(|g| g.has_grid(id, opts)));
+    // It is only at work here while it gets ready: then it has none.
+    let ready = GENERATOR.with(|g| g.try_lock().is_ok_and(|g| g.has_grid(id, opts)));
     if ready {
         return Ok((Tagged { id, data: None }, None));
     }
@@ -252,6 +274,7 @@ pub async fn synthesize(j: J) -> R {
     let job = job(&j).await?;
     let (say, mut said) = mpsc::unbounded::<(f64, String)>();
     let made = on_thread(move |g| {
+        use_gpu(g);
         g.run(&job, &mut |percent, text| {
             let _ = say.unbounded_send((percent, text.into()));
         })

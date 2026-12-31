@@ -3,6 +3,7 @@
 //! resamples the result. All data come in with the job; nothing here loads or waits.
 
 mod crew;
+mod gpu;
 mod grid;
 mod room;
 mod synth;

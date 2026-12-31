@@ -7,6 +7,7 @@ use ash_core::engine::{filter_with_stats, LfParams};
 use ash_core::session::{Session, AZIMS, DF_HALF, DF_NF, ELEVS, HRIR};
 
 use crate::crew::Crew;
+use crate::gpu::{Cells, Gpu, Running};
 use crate::grid::{self, Ctf, Curve, Inputs, PAIR};
 use crate::room::{self, HighPass, RoomKey};
 use crate::*;
@@ -21,6 +22,9 @@ const PEAK_AZIMUTHS: [u32; 34] = [
 const RENDERS: usize = 4;
 /// Azimuths of the calibration that a thread takes at a time.
 const SLICE: usize = 3;
+/// Part of the elevations that the GPU takes, so that it and the threads end together:
+/// measured on an M1, 22 ms for 34 without it (`examples/stages.rs`).
+const GPU_SHARE: f64 = 0.6;
 
 /// Elevations of the calibration, as indices.
 fn calibration_elevations(resolution: u32) -> Vec<usize> {
@@ -155,9 +159,18 @@ pub struct Generator {
     prepared: Option<Arc<Prepared>>,
     edits: Edits,
     reference_db: Option<Vec<f64>>,
+    gpu: Option<Gpu>,
 }
 
 impl Generator {
+    /// Let the GPU do the calibration from now on.
+    pub fn use_gpu(&mut self) -> Result<()> {
+        if self.gpu.is_none() {
+            self.gpu = Some(Gpu::new()?);
+        }
+        Ok(())
+    }
+
     /// Whether this listener's grid is ready, so that its responses are not needed.
     pub fn has_grid(&self, listener: u64, opts: &GridOpts) -> bool {
         self.grid.as_ref().is_some_and(|(k, _)| k.0 == listener && k.1 == *opts)
@@ -172,7 +185,7 @@ impl Generator {
     pub fn release(&mut self) {
         let grid = std::mem::take(&mut self.main.engine.grid);
         let kept = self.grid.take();
-        *self = Generator { grid: kept, reference_db: self.reference_db.take(), ..Default::default() };
+        *self = Generator { grid: kept, reference_db: self.reference_db.take(), gpu: self.gpu.take(), ..Default::default() };
         self.main.engine.grid = grid;
     }
 
@@ -327,7 +340,7 @@ impl Generator {
         let (level, crop_index) = self.main.engine_prepare(job.grid_scale, mirror, params, &fade, job.tail_crop_db, mask, false);
 
         say(58.0, "Stage 5/6: Integrated DF calibration...");
-        let average_db = self.calibrate(&elevations, hp.as_ref());
+        let average_db = self.calibrate(&elevations, hp.as_ref())?;
         let ctf = self.grid.as_ref().and_then(|g| g.1.clone());
         let prepared = Arc::new(Prepared { key, ctf, level, crop_index, average_db });
         self.prepared = Some(prepared.clone());
@@ -357,8 +370,41 @@ impl Generator {
         self.main.engine.ready = elevations;
     }
 
-    /// Mean dB spectrum over the directions as heard: cells, room and sub.
-    fn calibrate(&mut self, elevations: &[usize], hp: Option<&HighPass>) -> Vec<f64> {
+    /// Mean dB spectrum over the directions as heard: cells, room and sub. With Metal, the
+    /// GPU takes the first elevations while the threads do the others. The shares are fixed:
+    /// the same settings always give the same bits.
+    fn calibrate(&mut self, elevations: &[usize], hp: Option<&HighPass>) -> Result<Vec<f64>> {
+        let share = if self.gpu.is_some() { (elevations.len() as f64 * GPU_SHARE).round() as usize } else { 0 };
+        let (on_gpu, on_threads) = elevations.split_at(share);
+        let running = if on_gpu.is_empty() { None } else { Some(self.start_gpu(on_gpu)?) };
+        let mut sum = self.sum_on_threads(on_threads, hp);
+        if let Some(running) = running {
+            running.finish(&mut sum)?;
+        }
+        sum.iter_mut().for_each(|v| *v /= (elevations.len() * AZIMS * 2) as f64);
+        Ok(sum)
+    }
+
+    fn start_gpu(&mut self, elevations: &[usize]) -> Result<Running> {
+        let (Some(gpu), e) = (&self.gpu, &self.main.engine) else { return Err("Metal is not in use".into()) };
+        let row = e.cells.len() / ELEVS;
+        let cells: Vec<f32> = elevations.iter().flat_map(|&el| &e.cells[el * row..][..row]).copied().collect();
+        let groups = self.room.as_ref().map_or(&[][..], |r| &r.1);
+        let all = Cells {
+            cells: &cells,
+            scale: e.scale as f32,
+            model: e.model.as_ref(),
+            rooms: e.base.chunks_exact(e.nfft.max(1)).collect(),
+            room_of: elevations.iter().flat_map(|_| groups.iter().map(|&g| g as u32)).collect(),
+        };
+        gpu.start(&mut self.crew, &all)
+    }
+
+    /// Sum of the dB spectra of these elevations' cells.
+    fn sum_on_threads(&mut self, elevations: &[usize], hp: Option<&HighPass>) -> Vec<f64> {
+        if elevations.is_empty() {
+            return vec![0.0; DF_HALF];
+        }
         let e = &self.main.engine;
         let stride = e.cells.len() / (ELEVS * AZIMS * 2);
         let groups = self.room.as_ref().map_or(&[][..], |r| &r.1);
@@ -387,7 +433,7 @@ impl Generator {
             s.df_sum(&cells, e.scale as f32, &channel, &bases, sos, zero_phase, &mut sum);
             sum
         });
-        grid::mean(sums, (elevations.len() * AZIMS * 2) as f64)
+        grid::mean(sums, 1.0)
     }
 
     /// Put the EQ of `key` into the core, making only what differs from the one there.

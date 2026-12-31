@@ -3,7 +3,8 @@
 //! `tests/ash-wasm.py`, with its limits). DATA: `data/` of ASH-Toolset at the commit that
 //! `golden/README.md` names; `tests/ash-golden.sh` takes it from a local repository.
 //! `ash-check DATA --sofa FILE OUT`: with a listener from a SOFA file; the four channels to OUT.
-//! `REPEAT=n`: generate again, with nothing kept, for times.
+//! `REPEAT=n`: generate again, with nothing kept, for times. `MEMORY=1`: MB before, right after and
+//! up to 20 s after a generation.
 use std::time::{Duration, Instant};
 
 use mac_app::page::{load, name, Size};
@@ -148,6 +149,12 @@ fn check(data: &str, key: &str, exp: &Value, sofa: Option<(&str, &str)>) -> bool
         return false;
     }
     wait(1.0, &|| false); // a generation by itself, if there is one
+    let memory = |when: &str| if std::env::var_os("MEMORY").is_some() {
+        let out = std::process::Command::new("footprint").arg(std::process::id().to_string()).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        println!("{when}: {}", text.lines().find_map(|l| l.split_once("Footprint: ").map(|(_, r)| r.split(" (").next().unwrap_or(r).to_string())).unwrap_or_default());
+    };
+    memory("before");
     let repeat: usize = std::env::var("REPEAT").ok().and_then(|r| r.parse().ok()).unwrap_or(1);
     let mut times = Vec::new();
     for _ in 0..repeat {
@@ -165,6 +172,19 @@ fn check(data: &str, key: &str, exp: &Value, sofa: Option<(&str, &str)>) -> bool
             return false;
         }
         times.push(begun.elapsed().as_secs_f64() * 1e3);
+    }
+    memory("right after");
+    if std::env::var_os("MEMORY").is_some() {
+        for s in 1..=10 {
+            wait(2.0, &|| false);
+            memory(&format!("{} s later", 2 * s));
+        }
+        extern "C" {
+            fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void, goal: usize) -> usize;
+        }
+        // As the window does after its last frame.
+        unsafe { malloc_zone_pressure_relief(std::ptr::null_mut(), 0) };
+        memory("given back");
     }
     let (channels, peak) = dom::enter(&mut doc, || {
         let state = dom::window().get("state");

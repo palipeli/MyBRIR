@@ -95,7 +95,7 @@ revert**. In a repository of its own since phase 2 (owner, 2026-12-31).
 | 1 | `crates/simd` (NEON), instance APIs for `briq` and `ash-core` | numeric gates; web binaries pass theirs; at most 156 (fast) and 308 (efficiency) cycles a frame | done 2026-12-31; CPU through a real tap not measured again |
 | 2 | `mac-audio`, `mac-core`: presets, APO, BRIR, effects, limiter, device following | one hour without dropouts; unplugging, Bluetooth, rate change, sleep; background target | runs with real sound, heard by the owner (speakers, browser, video); open: the hour, unplugging, Bluetooth, sleep, CPU 1.6-1.9% for 1% |
 | 3 | Main window: graph, EQ, presets, targets, Auto EQ, undo, menu bar item | same curves, look and feel in both themes, window target | graph, EQ, presets, undo and live sound work, also with real sound (owner, 2026-12-31) |
-| 4 | Room panel, generation (`ash-gen`), export | `golden/` passes; memory back 20 s after a generation | |
+| 4 | Room panel, generation (`ash-gen`), export | `golden/` passes; memory back 20 s after a generation | generation, downloads and Metal done; the panel and the export not gone through by hand yet |
 | 5 | Spatial: system surround, then JOC files; player, recorder | surround target; output device always restored; never without the room | |
 | 6 | MUSHRA, saved state, first-run guide, release script | checklist of README features; runs from a clean account | |
 
@@ -393,7 +393,15 @@ clipping of the graph's legend, sizes in narrow windows.
 - **`tests/ash-golden.sh`**: the page's own logic, datasets from the local ASH-Toolset repository at the pinned commit.
   11 of 12 at -89.6 to -111.6 dB from upstream (limit -80), same lengths and peaks; G10 (parametric) -18.2 dB, the known
   deviation. G1u needs a SOFA file that is not here.
-- A new room, nothing kept, `quick` build, CPU only: 25-70 ms (parametric 190 ms).
+- **Metal and threads together** (`gpu.rs`, `average.metal`): the diffuse-field average was 34 of the 44 ms of a new room.
+  The GPU takes 60% of the elevations while the threads do the others: 22 ms, 32 in all (M1, `release`, High resolution,
+  `examples/stages.rs`; Low: 12 for 14.5 ms). Metal alone was no faster than the threads. The golden figures are the same
+  to 0.1 dB with and without (`MYBRIR_CPU=1`), but for the parametric fit (-17.9 and -18.2 dB), which magnifies any rounding.
+- **Never `max_total_threads_per_threadgroup(32)` or `simdgroup_barrier` there**: now and then one column read points before
+  they were written, up to 3 dB in single rows. Noise as input hid it, `golden/` showed it; `a_run_repeats_exactly` guards it.
+- The other average, of listeners from SOFA files, stays on the threads: once per new listener, below 4 ms.
+- Memory (`MEMORY=1 tests/ash-golden.sh G1_AS043`): 72 MB before with the datasets, 52 MB after 6 s, 45 MB when given back.
+  Open: something takes 19 MB for a moment about 15 s after a generation.
 - `ash-gen/tests/reuse.rs`: after each of 16 edits the kept generator gives what a new one gives (below -110 dB).
 - Export rates other than 44.1, 48 and 96 kHz go through the plain resampler; the fast one stops the app there.
 - **`tests/ash-sofa.py`**: listeners built from SOFA files, the same file in the web app and here: five files, -124 to -129 dB.
@@ -406,10 +414,7 @@ clipping of the graph's legend, sizes in narrow windows.
 ### Next steps, written 2026-12-31 for a new session
 
 1. With the owner: the Metal window by eye, a track by ear, quitting and closing the window while something plays, the menus.
-2. Phase 4: `ash-host` (`~/Public/pubicBRIReq/native/ash-host`, 5,000 lines) without `worker.rs` and shared memory; first
-   on the CPU against `golden/`, then `gpu.rs` with Metal, gated against the CPU's result:
-   `grid.rs`, `room.rs`, `synth.rs` on `ash_core::Session` and threads; it replaces `page/src/ash_host.rs`. The page's
-   `fetch` reads only the app's own files: datasets come from the web, so it needs downloads and a cache. Gate: `golden/`.
+2. Phase 4, what is left: with the owner, choose rooms and listeners in the app (first real downloads), export a room.
 3. Phase 5: BlackHole 16ch and the 12-speaker fold, a simple Spatial player (JOC), the recorder.
 4. Phase 6: the blind test gone through, first-run guide, release script.
 
