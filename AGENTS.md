@@ -524,7 +524,8 @@ sound, graph and meters shown. The window server is reported beside it.
   `v0.1.0a`. It fails if a path of this Mac is in the app. Publishing: `gh release create`, account `palipeli`.
 - The app is complete in itself (`places.rs`: `Resources/ui`, the factory preset, licences from `tools/licences.py`). Test it like
   that: copied out of the image, under `sandbox-exec` with this folder denied, `MYBRIR_PART=window` and `live`.
-- The blind test's track of `test_suite/` is not in it (a commercial recording by all appearances): the list begins empty.
+- The blind test's track of `test_suite/` is not in 0.1.0a, so the list begins empty there. The owner has the rights to share it
+  (owner, 2026-12-31): it stays in the repository and may go into a later release (22 MB; the image has 12).
 - The icon is the logo for now. Not notarised: macOS asks for "Open Anyway" in its settings.
 
 ### Next steps, written 2026-12-31 for a new session
