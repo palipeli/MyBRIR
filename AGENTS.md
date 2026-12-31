@@ -537,6 +537,19 @@ sound, graph and meters shown. The window server is reported beside it.
 - The shared cores keep their `cfg(target_arch = "wasm32")` parts and names such as `openjoc-wasm`, so that changes of the web app can still be
   taken over. None of it is compiled for the Mac. `web-sys`, `js-sys` and `wasm-bindgen` here are our own stand-ins.
 
+### Plan for 0.2.0 (owner, 2026-12-31), in this order
+
+1. **A settings page** with
+   1. Appearance: colours, another background picture for dark and for light mode, colours of the graph.
+   2. DSP settings of `briq`: more of what the engine can do is to be set by the user.
+   3. Licence and contributing.
+2. **Inner features**
+   1. The Effects menu: effects can be added, removed, changed and moved.
+   2. The surround page: control of room and head for 7.1.4, with a meter, mute and solo and the rest for each channel.
+3. **Release as 0.2.0**, with the blind test's track.
+
+State: nothing of it is built yet. Each step is committed when its checks pass.
+
 ### Next steps, written 2026-12-31 for a new session
 
 1. With the owner: the Metal window by eye, a track by ear, quitting and closing the window while something plays, the menus.
