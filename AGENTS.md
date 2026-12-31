@@ -559,7 +559,7 @@ sound, graph and meters shown. The window server is reported beside it.
    2. The surround page: control of room and head for 7.1.4, with a meter, mute and solo and the rest for each channel.
 3. **Release as 0.2.0a**, a pre-release, with the blind test's track.
 
-Each step is committed when its checks pass. State:
+Each step is committed when its checks pass. **Steps 1 and 2 are done, 3 is the tag `v0.2.0a`.** State:
 
 - **Settings** (`crates/page/src/app/settings.rs`, markup in `tools/parts/settings.html`): a panel over the page (owner: "a new page on top of
   main MyBRIR"), its button above the logo. Kept in localStorage: `mybrirLook`, `mybrirOutput`; the user's pictures in the `files` store.
