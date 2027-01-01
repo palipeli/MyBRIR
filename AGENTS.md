@@ -127,7 +127,8 @@ possible, below the targets. Simulated sound only, as before.
 
 ## Next, after 0.3.1b (written down at the owner's wish, 2027-01-01; not begun)
 
-0.4.1b is the latest release: Headphones tab in the animations (`page/src/motion.rs` reads the panels from the page, no list by hand), the Auto EQ bar (H3), the menu (H6). All four CPU and memory targets below are still missed: see "Targets". What to do next comes from the usability test
+0.4.1b is the latest release: Headphones tab in the animations (`page/src/motion.rs` reads the panels from the page, no list by hand), the Auto EQ bar (H3), the menu (H6). By turns with 0.4.0b, open: 27.3 and 27.4 M instructions a second for 26.5 and 27.3, so no change.
+`resize` ("width", "both") misses its limit as before: 90% below 18.8 and 18.9 ms. All four CPU and memory targets below are still missed: see "Targets". What to do next comes from the usability test
 (`MYBRIR_PART=usability`, 1.11): in this order, one at a time, by the rules of "Current work". Figures: `quick` build, simulated sound, M1. What counts as done is a proposal, not the owner's.
 
 - [ ] **N1. Record only what has changed.** (Since H8 elements that are the same are taken over; the figures here are from before that.) The whole page is recorded again for each frame, also if a button of 50 x 40 pixels fades. Instructions of a frame in millions, in the Effects menu:

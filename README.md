@@ -119,7 +119,7 @@ Version **0.4.1b** is a beta, tested with simulated sound. Verified so far: the 
 
 Still open, measured or to be measured on real hardware:
 
-- CPU below 0.4% in the background and below 1% with the graph open: 0.5–0.9% and 2.0–2.6% so far.
+- CPU below 0.4% in the background and below 1% with the graph open: 0.5–1.2% and 2.0–3.0% so far.
 - This version with real sound: capture with chosen apps and a fixed output, and the sound coming back after a crash.
 - One hour of playback without dropouts, unplugging, Bluetooth and sleep.
 - The blind test end to end, and the first-run guide.
