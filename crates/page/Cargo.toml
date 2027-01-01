@@ -14,6 +14,7 @@ briq = { path = "../briq", default-features = false }
 briq-surround = { path = "../briq-surround" }
 ash-core = { path = "../ash-core", default-features = false }
 ash-gen = { path = "../ash-gen" }
+headphones = { path = "../headphones" }
 mac-audio = { path = "../mac-audio" }
 mac-core = { path = "../mac-core" }
 spatial = { path = "../spatial" }

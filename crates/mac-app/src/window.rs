@@ -6,7 +6,7 @@ use std::{cell::{Cell, RefCell}, rc::Rc, time::Instant};
 use blitz_dom::{BaseDocument, EventDriver, EventHandler, LocalName, NodeData};
 use blitz_paint::paint_scene;
 use blitz_traits::{events::*, node_id::NodeId, time::Timestamp};
-use objc2::{define_class, msg_send, AnyThread, rc::Retained, runtime::{AnyObject, ProtocolObject}, sel, DefinedClass, MainThreadMarker, MainThreadOnly};
+use objc2::{define_class, msg_send, AnyThread, rc::Retained, runtime::{AnyObject, ProtocolObject, Sel}, sel, DefinedClass, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::*;
 use objc2_core_foundation::{CFRetained, CGPoint, CGRect, CGSize};
 use objc2_foundation::*;
@@ -63,6 +63,9 @@ impl EventHandler for Pass<'_> {
     fn handle_event(&mut self, chain: &[NodeId], event: &mut DomEvent, doc: &mut dyn blitz_dom::Document, state: &mut EventState) {
         if self.0.event(&mut doc.inner_mut(), chain, event) {
             state.prevent_default();
+            if matches!(event.data, DomEventData::KeyDown(_)) {
+                KEY_TAKEN.set(true);
+            }
         }
     }
 }
@@ -100,6 +103,51 @@ pub struct State {
     looked: Cell<Instant>,
     /// The tooltip shown now.
     hint: RefCell<String>,
+    /// While macOS looks at a key: what it says the key means in a text field.
+    said: RefCell<Option<Vec<Said>>>,
+    /// Text that is still being put together, by an input method or a dead key: where it begins, in UTF-16, and what it is.
+    marked: RefCell<Option<(usize, String)>>,
+}
+
+/// What macOS makes of keys in a text field. Ranges count UTF-16 units, as macOS does.
+#[derive(Clone, PartialEq, Debug)]
+enum Said {
+    /// Text, in the place of a range if there is one: an accent that was chosen for the letter before.
+    Text(String, Option<(usize, usize)>),
+    /// Not final yet; the selection within it, and the range that it takes the place of.
+    Marked(String, (usize, usize), Option<(usize, usize)>),
+    /// What is being put together is final as it is.
+    Done,
+    /// "deleteWordBackward:" for one.
+    Command(String),
+}
+
+thread_local! {
+    /// The page has an answer of its own to the key that it was last told of.
+    static KEY_TAKEN: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Byte offset of a place that is counted in UTF-16 units.
+fn byte_at(text: &str, units: usize) -> usize {
+    let mut n = 0;
+    text.char_indices().find(|(_, c)| { let here = n >= units; n += c.len_utf16(); here }).map_or(text.len(), |(i, _)| i)
+}
+
+fn units(text: &str) -> usize {
+    text.encode_utf16().count()
+}
+
+/// A range of macOS's; `None` for its "no such place".
+fn range(r: NSRange) -> Option<(usize, usize)> {
+    (r.location != NSNotFound as usize).then_some((r.location, r.length))
+}
+
+/// What macOS gives as text is a string, or one with attributes.
+fn string_of(text: &AnyObject) -> String {
+    match text.downcast_ref::<NSAttributedString>() {
+        Some(a) => a.string().to_string(),
+        None => text.downcast_ref::<NSString>().map(|s| s.to_string()).unwrap_or_default(),
+    }
 }
 
 define_class!(
@@ -110,6 +158,56 @@ define_class!(
     pub struct PageView;
 
     unsafe impl NSObjectProtocol for PageView {}
+
+    /// Text fields: macOS says what keys mean there, so that all works as in any other app, with the user's own key bindings, dead keys,
+    /// accents by holding a key, input methods for Chinese and Japanese, dictation, and the table of characters.
+    unsafe impl NSTextInputClient for PageView {
+        #[unsafe(method(insertText:replacementRange:))]
+        fn insert_text(&self, text: &AnyObject, instead: NSRange) {
+            self.says(Said::Text(string_of(text), range(instead)));
+        }
+        #[unsafe(method(doCommandBySelector:))]
+        fn do_command(&self, command: Sel) {
+            self.says(Said::Command(command.name().to_string_lossy().into_owned()));
+        }
+        #[unsafe(method(setMarkedText:selectedRange:replacementRange:))]
+        fn set_marked(&self, text: &AnyObject, selected: NSRange, instead: NSRange) {
+            self.says(Said::Marked(string_of(text), range(selected).unwrap_or_default(), range(instead)));
+        }
+        #[unsafe(method(unmarkText))]
+        fn unmark(&self) {
+            self.says(Said::Done);
+        }
+        #[unsafe(method(selectedRange))]
+        fn selected(&self) -> NSRange {
+            self.field(|text, from, to| NSRange { location: units(&text[..from]), length: units(&text[from..to]) }).unwrap_or(NSRange { location: NSNotFound as usize, length: 0 })
+        }
+        #[unsafe(method(markedRange))]
+        fn marked_range(&self) -> NSRange {
+            self.ivars().marked.borrow().as_ref().map_or(NSRange { location: NSNotFound as usize, length: 0 }, |(at, text)| NSRange { location: *at, length: units(text) })
+        }
+        #[unsafe(method(hasMarkedText))]
+        fn has_marked(&self) -> bool {
+            self.ivars().marked.borrow().is_some()
+        }
+        #[unsafe(method_id(attributedSubstringForProposedRange:actualRange:))]
+        fn part_of_text(&self, wanted: NSRange, _: NSRangePointer) -> Option<Retained<NSAttributedString>> {
+            let part = range(wanted).and_then(|(at, length)| self.field(|text, _, _| text[byte_at(text, at)..byte_at(text, at + length)].to_string()));
+            part.map(|p| NSAttributedString::initWithString(NSAttributedString::alloc(), &NSString::from_str(&p)))
+        }
+        #[unsafe(method_id(validAttributesForMarkedText))]
+        fn marks(&self) -> Retained<NSArray<NSAttributedStringKey>> {
+            NSArray::new()
+        }
+        #[unsafe(method(firstRectForCharacterRange:actualRange:))]
+        fn first_rect(&self, _: NSRange, _: NSRangePointer) -> NSRect {
+            self.caret()
+        }
+        #[unsafe(method(characterIndexForPoint:))]
+        fn character_at(&self, _: NSPoint) -> NSUInteger {
+            NSNotFound as usize
+        }
+    }
 
     impl PageView {
         #[unsafe(method(isFlipped))]
@@ -207,11 +305,38 @@ define_class!(
         }
         #[unsafe(method(keyDown:))]
         fn key_down(&self, e: &NSEvent) {
-            self.key(e, true);
+            if !self.key_in_field(e) {
+                self.key(e, true, false);
+            }
+        }
+        /// The Edit menu's entries, whose shortcuts come here as well.
+        #[unsafe(method(undo:))]
+        fn undo(&self, _: Option<&AnyObject>) {
+            self.shortcut("z", keyboard_types::Modifiers::META);
+        }
+        #[unsafe(method(redo:))]
+        fn redo(&self, _: Option<&AnyObject>) {
+            self.shortcut("z", keyboard_types::Modifiers::META | keyboard_types::Modifiers::SHIFT);
+        }
+        #[unsafe(method(cut:))]
+        fn cut(&self, _: Option<&AnyObject>) {
+            self.shortcut("x", keyboard_types::Modifiers::META);
+        }
+        #[unsafe(method(copy:))]
+        fn copy(&self, _: Option<&AnyObject>) {
+            self.shortcut("c", keyboard_types::Modifiers::META);
+        }
+        #[unsafe(method(paste:))]
+        fn paste(&self, _: Option<&AnyObject>) {
+            self.shortcut("v", keyboard_types::Modifiers::META);
+        }
+        #[unsafe(method(selectAll:))]
+        fn select_all(&self, _: Option<&AnyObject>) {
+            self.shortcut("a", keyboard_types::Modifiers::META);
         }
         #[unsafe(method(keyUp:))]
         fn key_up(&self, e: &NSEvent) {
-            self.key(e, false);
+            self.key(e, false, false);
         }
         #[unsafe(method(draggingEntered:))]
         fn drag_begins(&self, d: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragOperation {
@@ -262,6 +387,10 @@ fn mods(e: &NSEvent) -> keyboard_types::Modifiers {
         .into_iter()
         .filter(|(a, _)| f.contains(*a))
         .fold(M::empty(), |m, (_, b)| m | b)
+}
+
+fn self_text(doc: &BaseDocument, field: NodeId) -> Option<String> {
+    Some(doc.get_node(field)?.element_data()?.text_input_data()?.editor.raw_text().to_string())
 }
 
 fn attr<'a>(doc: &'a BaseDocument, node: NodeId, name: &str) -> Option<&'a str> {
@@ -365,6 +494,7 @@ impl PageView {
             let (Ok(mut doc), Ok(mut logic)) = (s.doc.try_borrow_mut(), s.logic.try_borrow_mut()) else { return };
             EventDriver::new(&mut *doc, Pass(&mut **logic)).handle_ui_event(UiEvent::new(data, self.now()));
         }
+        self.end_marked();
         self.look();
         self.ran();
         self.soon();
@@ -438,7 +568,120 @@ impl PageView {
         }
     }
 
-    fn key(&self, e: &NSEvent, down: bool) {
+    /// The text field that has the focus: its text, and the selection in bytes.
+    fn field<T>(&self, f: impl FnOnce(&str, usize, usize) -> T) -> Option<T> {
+        let doc = self.ivars().doc.try_borrow().ok()?;
+        let editor = &doc.get_node(doc.get_focussed_node_id()?)?.element_data()?.text_input_data()?.editor;
+        let r = editor.selection_range();
+        Some(f(editor.raw_text(), r.start, r.end))
+    }
+
+    /// Where the caret is on the screen: an input method shows its choice below it.
+    fn caret(&self) -> NSRect {
+        let s = self.ivars();
+        let place = s.doc.try_borrow().ok().and_then(|doc| {
+            let node = doc.get_focussed_node_id()?;
+            let (n, all) = (doc.get_node(node)?, doc.get_client_bounding_rect(node)?);
+            let (layout, input) = (n.final_layout(), n.element_data()?.text_input_data()?);
+            let caret = input.editor.cursor_geometry(1.0);
+            // The editor counts in device pixels.
+            let scale = input.editor.scale().max(1e-3) as f64;
+            let x = caret.map_or(0.0, |c| c.x0 / scale) - if input.is_multiline { 0.0 } else { input.scroll_offset as f64 };
+            Some(NSRect { origin: NSPoint { x: (all.x + layout.content_box_x() as f64 + x) * ZOOM, y: all.y * ZOOM }, size: NSSize { width: 1.0, height: all.height * ZOOM } })
+        }).unwrap_or(NSRect::ZERO);
+        let place = self.convertRect_toView(place, None);
+        self.window().map_or(place, |w| w.convertRectToScreen(place))
+    }
+
+    /// What macOS says about a key, or by itself: a character from its table, a word that was spoken.
+    fn says(&self, what: Said) {
+        if let Some(list) = self.ivars().said.borrow_mut().as_mut() {
+            return list.push(what);
+        }
+        self.obey(what);
+    }
+
+    fn obey(&self, what: Said) {
+        let s = self.ivars();
+        let replace = |r: Option<(usize, usize)>| {
+            let Some((at, length)) = r else { return };
+            let Ok(mut doc) = s.doc.try_borrow_mut() else { return };
+            let Some(node) = doc.get_focussed_node_id() else { return };
+            let bytes = self_text(&doc, node).map(|t| (byte_at(&t, at), byte_at(&t, at + length)));
+            if let Some((a, b)) = bytes {
+                doc.with_text_input(node, |mut d| d.select_byte_range(a, b));
+            }
+        };
+        match what {
+            Said::Text(text, instead) => {
+                let composed = s.marked.take().is_some();
+                if !composed {
+                    replace(instead);
+                }
+                self.send(UiEventData::Ime(BlitzImeEvent::Commit(text)));
+            }
+            Said::Marked(text, (at, length), instead) => {
+                if s.marked.borrow().is_none() {
+                    replace(instead);
+                }
+                let from = s.marked.borrow().as_ref().map(|m| m.0).or_else(|| self.field(|t, from, _| units(&t[..from]))).unwrap_or(0);
+                let caret = (byte_at(&text, at), byte_at(&text, at + length));
+                *s.marked.borrow_mut() = (!text.is_empty()).then(|| (from, text.clone()));
+                self.send(UiEventData::Ime(BlitzImeEvent::Preedit(text, Some(caret))));
+            }
+            Said::Done => {
+                let held = s.marked.take();
+                if let Some((_, text)) = held {
+                    self.send(UiEventData::Ime(BlitzImeEvent::Commit(text)));
+                }
+            }
+            // The page's own answers to these keys do this.
+            Said::Command(c) if ["insertNewline:", "insertTab:", "insertBacktab:", "cancelOperation:", "noop:"].contains(&c.as_str()) => {}
+            Said::Command(c) => self.send(UiEventData::AppleStandardKeybinding(c.into())),
+        }
+    }
+
+    /// A key while a text field has the focus: macOS says what it means, then the page hears of the key, and if it has no answer of its own,
+    /// it is done. `false`: this key is none of the field's.
+    fn key_in_field(&self, e: &NSEvent) -> bool {
+        let s = self.ivars();
+        // Backspace, home, delete, end, and the arrows: with the command key they move and delete, too. All else with it is a shortcut.
+        let edits = matches!(e.keyCode(), 51 | 115 | 117 | 119 | 123..=126);
+        if self.field(|_, _, _| ()).is_none() || e.modifierFlags().contains(NSEventModifierFlags::Command) && !edits {
+            return false;
+        }
+        let composed = s.marked.borrow().is_some();
+        *s.said.borrow_mut() = Some(Vec::new());
+        self.interpretKeyEvents(&NSArray::from_slice(&[e]));
+        let said = s.said.take().unwrap_or_default();
+        let typed = e.characters().map(|c| c.to_string()).unwrap_or_default();
+        // As typed: the page's usual way, with all events that belong to it.
+        if !composed && matches!(&said[..], [Said::Text(t, None)] if *t == typed) {
+            self.key(e, true, false);
+            return true;
+        }
+        let parts = composed || said.iter().any(|x| matches!(x, Said::Marked(..) | Said::Text(..)));
+        // Nothing was said of a letter: it is held, and macOS shows its accents.
+        let waits = said.is_empty() && !typed.is_empty() && typed.chars().all(|c| !c.is_control() && !('\u{f700}'..='\u{f8ff}').contains(&c));
+        if !self.key(e, true, parts || waits) {
+            said.into_iter().for_each(|x| self.obey(x));
+        }
+        true
+    }
+
+    /// As if these keys were pressed.
+    fn shortcut(&self, key: &str, modifiers: keyboard_types::Modifiers) {
+        for state in [KeyState::Pressed, KeyState::Released] {
+            let event = BlitzKeyEvent {
+                code: if key == "z" { keyboard_types::Code::KeyZ } else { keyboard_types::Code::Unidentified }, key: keyboard_types::Key::Character(key.into()), modifiers,
+                location: Default::default(), is_auto_repeating: false, is_composing: false, state, text: None,
+            };
+            self.send(if state == KeyState::Pressed { UiEventData::KeyDown(event) } else { UiEventData::KeyUp(event) });
+        }
+    }
+
+    /// `composing`: the key belongs to text that is being put together, so the page does nothing by itself. True: the page has an answer of its own.
+    fn key(&self, e: &NSEvent, down: bool, composing: bool) -> bool {
         use keyboard_types::{Key, NamedKey as N};
         let text = e.characters().map(|c| c.to_string()).unwrap_or_default();
         let bare = e.charactersIgnoringModifiers().map(|c| c.to_string()).unwrap_or_default();
@@ -456,7 +699,7 @@ impl PageView {
             124 => Key::Named(N::ArrowRight),
             125 => Key::Named(N::ArrowDown),
             126 => Key::Named(N::ArrowUp),
-            _ if bare.is_empty() => return,
+            _ if bare.is_empty() => return false,
             _ if e.modifierFlags().contains(NSEventModifierFlags::Command) => Key::Character(bare),
             _ => Key::Character(text.clone()),
         };
@@ -468,13 +711,25 @@ impl PageView {
                 (_, 16) => keyboard_types::Code::KeyY,
                 _ => keyboard_types::Code::Unidentified,
             },
-            key, modifiers: mods(e), location: Default::default(), is_auto_repeating: down && e.isARepeat(), is_composing: false,
+            key, modifiers: mods(e), location: Default::default(), is_auto_repeating: down && e.isARepeat(), is_composing: composing,
             state: if down { KeyState::Pressed } else { KeyState::Released }, text: printed.then(|| text.as_str().into()),
         };
+        KEY_TAKEN.set(false);
         self.send(if down { UiEventData::KeyDown(event) } else { UiEventData::KeyUp(event) });
+        KEY_TAKEN.get()
     }
 
-    /// Opens the system's menu for a `select` at the pointer.
+    /// What was being put together in a field is over when that loses the focus.
+    fn end_marked(&self) {
+        let s = self.ivars();
+        if s.marked.borrow().is_some() && self.field(|_, _, _| ()).is_none() {
+            s.marked.take();
+            if let Some(c) = self.inputContext() {
+                c.discardMarkedText();
+            }
+        }
+    }
+
     /// Whether a place, in the page's pixels, is in the row at the top and nothing there wants the click.
     pub fn on_bar(&self, p: CGPoint) -> bool {
         if p.y >= if self.is_wide() { 2.0 * ROW } else { 2.0 * NARROW_ROW } {
@@ -975,7 +1230,7 @@ pub fn open(mtm: MainThreadMarker, doc: BaseDocument, logic: Box<dyn Logic>, tit
     let state = State {
         behind: behind.clone(), picture: picture.clone(), backdrops, shown: Cell::new(None),
         doc: RefCell::new(doc), logic: RefCell::new(logic), frame: RefCell::default(), res: RefCell::default(), tiles: RefCell::default(), lives: RefCell::default(), painter: RefCell::default(),
-        sized: Cell::new(Instant::now()), size: Cell::new(Size { width: 0.0, height: 0.0, scale: 2.0, dark: true }), buttons: Cell::new(MouseEventButtons::None), begun: Instant::now(), link: RefCell::default(), spent: Cell::default(), away: Cell::new(false), covered: Cell::default(), small: RefCell::default(), looked: Cell::new(Instant::now()), hint: RefCell::default(),
+        sized: Cell::new(Instant::now()), size: Cell::new(Size { width: 0.0, height: 0.0, scale: 2.0, dark: true }), buttons: Cell::new(MouseEventButtons::None), begun: Instant::now(), link: RefCell::default(), spent: Cell::default(), away: Cell::new(false), covered: Cell::default(), small: RefCell::default(), looked: Cell::new(Instant::now()), hint: RefCell::default(), said: RefCell::default(), marked: RefCell::default(),
     };
     let view = PageView::alloc(mtm).set_ivars(Rc::new(state));
     // SAFETY: the superclass's initializer.

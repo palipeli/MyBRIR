@@ -22,4 +22,5 @@ pub mod sweep;
 pub mod system;
 pub mod threads;
 pub mod tiles;
+pub mod tools_check;
 pub mod window;

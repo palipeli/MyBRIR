@@ -514,6 +514,18 @@ impl Menus {
             NSMenuItem::separatorItem(mtm),
             item(mtm, "Quit MyBRIR", Some(sel!(terminate:)), "q"),
         ]);
+        // To whoever has the keyboard: the page (`PageView`), or a field in a dialog of macOS. macOS adds its table of characters and dictation.
+        let redo = item(mtm, "Redo", Some(sel!(redo:)), "z");
+        redo.setKeyEquivalentModifierMask(NSEventModifierFlags::Command | NSEventModifierFlags::Shift);
+        part("Edit", &[
+            item(mtm, "Undo", Some(sel!(undo:)), "z"),
+            redo,
+            NSMenuItem::separatorItem(mtm),
+            item(mtm, "Cut", Some(sel!(cut:)), "x"),
+            item(mtm, "Copy", Some(sel!(copy:)), "c"),
+            item(mtm, "Paste", Some(sel!(paste:)), "v"),
+            item(mtm, "Select All", Some(sel!(selectAll:)), "a"),
+        ]);
         let full = item(mtm, "Enter Full Screen", Some(sel!(toggleFullScreen:)), "f");
         full.setKeyEquivalentModifierMask(NSEventModifierFlags::Command | NSEventModifierFlags::Control);
         let windows = part("Window", &[

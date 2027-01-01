@@ -37,6 +37,7 @@ fn look(class: &str) -> Look {
         "pv-grid" => line(RAY, 0.6),
         "pv-room" => line(ACCENT, 1.6),
         "pv-ear" => line("#0ea5e9", 1.6),
+        "pv-raw" => Look { alpha: 0.7, ..line(QUIET, 1.2) },
         "pv-lf" => line("#10b981", 1.6),
         "pv-lf pv-unused" => Look { dash: &[2.0, 3.0], alpha: 0.6, ..line("#10b981", 1.6) },
         "pv-xover" => Look { dash: &[4.0, 3.0], ..line("#f59e0b", 1.6) },

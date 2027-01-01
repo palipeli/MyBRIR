@@ -96,10 +96,10 @@ html, body { overflow: hidden; }
 }
 #roomList button.late { display: none; }
 /* The Room drawer's pictures are canvases here (`page/src/picture.rs`), which take the theme's colours from these. */
-#speakerMap canvas, #roomPreview canvas { border: 0 none; border-color: var(--pill-border) var(--line) var(--text-primary) var(--accent-pink); color: var(--text-secondary); }
+#speakerMap canvas, #roomPreview canvas, #hpPreview canvas { border: 0 none; border-color: var(--pill-border) var(--line) var(--text-primary) var(--accent-pink); color: var(--text-secondary); }
 #speakerMap canvas { display: block; width: 100%; aspect-ratio: 328 / 172; }
-#roomPreview canvas { display: block; width: 100%; aspect-ratio: 320 / 164; }
-@media (max-height: 759px) { #roomPreview canvas { height: 88px; aspect-ratio: auto; } }
+#roomPreview canvas, #hpPreview canvas { display: block; width: 100%; aspect-ratio: 320 / 164; }
+@media (max-height: 759px) { #roomPreview canvas, #hpPreview canvas { height: 88px; aspect-ratio: auto; } }
 /* Settings: a panel over the page, opened by the button above the logo (owner, 2026-12-31). */
 .rail-btn { width: 40px; height: 40px; display: flex; align-items: center; justify-content: center; border-radius: 12px; border: 1px solid transparent; background: transparent; color: var(--text-secondary); cursor: pointer; }
 .rail-btn:hover, .rail-btn[aria-expanded="true"] { color: var(--text-primary); border-color: var(--line); background: var(--subcard-bg); }
@@ -346,3 +346,35 @@ label:has(#liveSuspendIdleCheck) { display: none; }
 #settingsSection .lg-modal-card { animation: none; }
 @media (max-width: 900px) { .set-grid, #settingsSound, #settingsData, #settingsBackup { grid-template-columns: minmax(0, 1fr); } }
 @media (min-width: 901px) and (max-width: 1180px) { #settingsSound { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+/* ---- Headphones: AutoEq's measurements, the third tab beside the graph (owner, 2027-01-01) ----
+   Rows are 30 high, as `ROW` in `app/headphones.rs`; only those in sight exist. */
+/* Three tabs leave no room for a title in the middle of all: it has the middle of what they leave. */
+@media (min-width: 1024px) {
+  #app[data-tab="analyze"]>#sideDrawer>.drawer-head { grid-template-columns: auto minmax(0, 1fr); }
+  #app[data-tab="analyze"]>#sideDrawer>.drawer-head>h2 { text-align: center; }
+}
+#headphonePanel:not([hidden]) { display: flex; flex-direction: column; height: 100%; }
+.hp-find { position: relative; flex-shrink: 0; }
+#hpSearch { padding-right: 30px; }
+#hpClear { position: absolute; top: 3px; right: 4px; width: 22px; height: 22px; border-radius: 6px; font-size: 15px; line-height: 20px; text-align: center; color: var(--text-secondary); }
+#hpClear:hover { color: var(--text-primary); background: var(--subcard-bg); }
+#hpClear[hidden], #hpNone[hidden], #hpMeasurement[hidden], #hpUnload[hidden], #headphonePreviewBox[hidden], #hpRows>button[hidden] { display: none; }
+.hp-filter { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 0 6px; flex-shrink: 0; }
+#hpForms .lg-seg-btn { color: var(--text-secondary); }
+#hpForms .lg-seg-btn[aria-pressed="true"] { color: var(--text-primary); font-weight: 600; }
+#hpCount { font-size: 11px; color: var(--text-secondary); white-space: nowrap; font-variant-numeric: tabular-nums; }
+#hpList { position: relative; flex: 1 1 0; min-height: 120px; overflow-y: auto; overscroll-behavior: contain; isolation: isolate; }
+#hpList:focus-visible { outline: 2px solid var(--accent-pink); outline-offset: 2px; border-radius: 6px; }
+#hpRows { position: relative; }
+#hpRows>button { position: absolute; left: 0; right: 0; height: 30px; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 0 10px 0 0; text-align: left; font-size: 12px; color: var(--text-secondary); }
+#hpRows>button>span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#hpRows>button>small { flex-shrink: 0; font-size: 11px; opacity: 0.75; white-space: nowrap; }
+#hpRows>button:hover { color: var(--text-primary); }
+#hpRows>button[aria-selected="true"] { color: var(--accent-ink); font-weight: 700; }
+#hpNone { padding: 12px 0; font-size: 12px; color: var(--text-secondary); }
+.hp-chosen { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 26px; }
+#hpName { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; color: var(--text-primary); }
+#hpMeasurement:disabled { opacity: 1; }
+#hpAbout { font-size: 11px; line-height: 1.45; color: var(--text-secondary); }
+#hpAutoEq:disabled { opacity: 0.45; }
+.pv-key-raw::before { color: var(--text-secondary); }

@@ -1,0 +1,13 @@
+      <div data-drawer-panel="headphones" class="drawer-foot" hidden>
+        <div class="hp-chosen">
+          <strong id="hpName">No headphone chosen</strong>
+          <button type="button" id="hpUnload" class="lg-btn slot-btn slot-btn-icon" hidden title="Take it out of the analyzer" aria-label="Take it out of the analyzer">×</button>
+        </div>
+        <select id="hpMeasurement" class="lg-input w-full px-2.5 py-1.5 text-xs" aria-label="Measurement" title="Who measured it, and on which rig. The most accurate one is first" hidden></select>
+        <div id="headphonePreviewBox" class="pv-box" hidden>
+          <div id="hpPreview"></div>
+          <div class="pv-key"><span class="pv-key-room">Into the analyzer</span><span class="pv-key-raw">Measured</span><span class="pv-key-ear">Diffuse field of the rig</span></div>
+        </div>
+        <p id="hpAbout">Choose one above. Its rig's diffuse-field response is taken out, and it goes into the analyzer.</p>
+        <button type="button" id="hpAutoEq" class="lg-btn lg-btn-emerald w-full" disabled title="Fit the Main Corrections to the speaker target, with the strength and range set in Parametric EQ">Auto EQ to the target</button>
+      </div>

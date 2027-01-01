@@ -26,6 +26,10 @@ Then run the checks in `AGENTS.md` and write the new commit here. For the look:
 "MyBRIR": our check marks, sliders and number arrows; clicks do not reach what is scrolled out of sight, and a root element with
 `overflow: hidden` does not scroll.
 
+`crates/headphones/data/headphones.bin` has AutoEq's measurements (`github.com/jaakkopasanen/AutoEq`, MIT) at commit `7ae0f56d53074872b028649617a22bbb4232feb7`
+(2025-07-20), `fields.csv` the diffuse fields of the rigs; `tools/headphones.py` makes both and says where the curves are from. To take over later
+measurements: a new clone, `tools/headphones.py pack CLONE`, then `cargo test -p headphones`, which also compares the rigs with each other.
+
 `crates/openjoc` is the E-AC-3 JOC decoder: OpenJOC (`github.com/chyinan/OpenJOC`, Apache-2.0) at commit
 `7047e3830ec5ba65055dbecccbec295c6dd850ad` with the web app's `native/openjoc/openjoc.patch`, only the crates that the
 speaker renderer needs, without their tests. `tests/joc/*.ec3` are its test streams. To take over a later patch, apply

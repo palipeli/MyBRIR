@@ -27,6 +27,7 @@ if unknown: sys.exit(f"no licence known: {unknown}")
 joc = ROOT / "crates/openjoc"
 out = ["MyBRIR is licensed under the GNU AGPL 3.0 (LICENSE); its source is at https://github.com/palipeli/MyBRIR.\nIt contains the following parts of others.",
        "OpenJOC (Apache-2.0) https://github.com/chyinan/OpenJOC\n\n" + (joc / "LICENSE").read_text().strip() + "\n\n" + (joc / "THIRD_PARTY_NOTICES.md").read_text().strip(),
+       "AutoEq, the headphone measurements (MIT) https://github.com/jaakkopasanen/AutoEq\n\n" + (ROOT / "crates/headphones/data/LICENSE-AutoEq").read_text().strip(),
        "Meslo LGS NF, the font (Apache-2.0) https://github.com/andreberg/Meslo-Font; its text is that of OpenJOC above."]
 out += ["\n".join(names) + "\n\n" + text for text, names in texts.items()]
 pathlib.Path(sys.argv[1]).write_text(("\n\n" + "-" * 100 + "\n\n").join(out) + "\n")

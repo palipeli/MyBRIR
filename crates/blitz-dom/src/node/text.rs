@@ -421,6 +421,17 @@ impl TextInputData {
                 }
                 return Some(GeneratedTextInputEvent::Select);
             }
+            // MyBRIR: on macOS these come as standard key bindings, like the deletion below, with what the user's Mac makes of them.
+            #[cfg(target_os = "macos")]
+            Key::Named(
+                NamedKey::ArrowLeft
+                | NamedKey::ArrowRight
+                | NamedKey::ArrowUp
+                | NamedKey::ArrowDown
+                | NamedKey::Home
+                | NamedKey::End
+                | NamedKey::Delete,
+            ) => return None,
             Key::Named(NamedKey::ArrowLeft) => {
                 let mut driver = self.editor.driver(font_ctx, layout_ctx);
                 if action_mod {
@@ -760,7 +771,7 @@ impl TextInputData {
                 return Some(GeneratedTextInputEvent::Select);
             }
             "moveToEndOfDocumentAndModifySelection:" => {
-                driver.move_to_text_end();
+                driver.select_to_text_end();
                 return Some(GeneratedTextInputEvent::Select);
             }
 

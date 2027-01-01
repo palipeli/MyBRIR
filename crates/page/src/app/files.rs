@@ -74,6 +74,7 @@ pub fn sync_slots() {
         format!("{} ({} filters)", apo.get("fileName").or("APO Overlay".into()).text(), apo.get("filters").len())
     }), "bg-amber-400");
     text_of("sampleRateBadge", &format!("fs = {} Hz", brir::locale(s.f64("sampleRate"))));
+    super::headphones::sync();
 }
 
 /// Lists, workbench and graph after a change of the preset.
@@ -92,17 +93,37 @@ pub fn parse_iem(text: &str, channel: &str, label: &str) -> R<()> {
     let side = match channel { "L" => 1, "R" => 2, _ => 0 };
     let parsed = parsers::parse_iem(text, side).map_err(|_| error("Could not find at least 2 valid (Frequency, dB) data rows."))?;
     let s = state();
+    if parsed["left"] == parsed["right"] {
+        set_iem(&points_of(&parsed["left"]), label);
+        return Ok(());
+    }
     for (key, points) in [("iemPointsL", &parsed["left"]), ("iemPointsR", &parsed["right"])] {
-        if let Some(points) = points.as_array() {
-            let points: Vec<(f64, f64)> = points.iter().filter_map(|p| Some((p[0].as_f64()?, p[1].as_f64()?))).collect();
-            s.set(key, points_js(&points));
+        if points.is_array() {
+            s.set(key, points_js(&points_of(points)));
         }
     }
+    named_iem(label);
+    Ok(())
+}
+
+fn points_of(list: &serde_json::Value) -> Vec<(f64, f64)> {
+    list.as_array().into_iter().flatten().filter_map(|p| Some((p[0].as_f64()?, p[1].as_f64()?))).collect()
+}
+
+/// One response for both ears, which then also take its memory once.
+pub fn set_iem(points: &[(f64, f64)], label: &str) {
+    let (s, points) = (state(), points_js(points));
+    s.set("iemPointsL", &points);
+    s.set("iemPointsR", points);
+    named_iem(label);
+}
+
+fn named_iem(label: &str) {
+    let s = state();
     s.set("iemLoaded", true);
     s.set("iemLabel", label);
     sync_slots();
     calc::recalculate(false);
-    Ok(())
 }
 
 pub fn parse_apo(text: &str, name: &str) {

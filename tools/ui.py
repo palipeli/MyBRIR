@@ -130,6 +130,18 @@ def surround(html):
     return before(html, html.index('<div data-drawer-panel="spatial-details"'), "surround")
 
 
+def headphones(html):
+    """AutoEq's measurements (owner, 2027-01-01): the third tab of the Graph page's side drawer, after Files and Room; `app/headphones.rs`."""
+    part = lambda name: open(f"{ROOT}/tools/parts/{name}.html").read()
+    before = lambda html, at, text: html[:html.rindex("\n", 0, at) + 1] + text + html[html.rindex("\n", 0, at) + 1:]
+    html = before(html, html.index("</div>", html.index('data-drawer="room"')), part("headphones-tab"))
+    html = before(html, html.index('<div data-drawer-panel="setup"'), part("headphones"))
+    html = before(html, html.index('<div data-drawer-panel="setup" class="drawer-foot"'), part("headphones-foot"))
+    # Who made them, with the others.
+    at = html.index("<p>Thanks to everyone who measured, published and shared", html.index('<div id="siteFooter"'))
+    return before(html, at, part("headphones-credits"))
+
+
 def effects(html):
     """The Effects menu can add, remove, change and move (owner, 2026-12-31): its buttons are made by `app/pipeline.rs`."""
     html = html.replace('<div id="effetunePopover" class="hidden w-[380px]', '<div id="effetunePopover" class="fx-pop hidden w-[380px]', 1)
@@ -203,7 +215,7 @@ def main():
     css += "\n".join(re.findall(r"<style[^>]*>(.*?)</style>", page, re.S))
     html = re.sub(r"<script\b.*?</script>|<style\b.*?</style>|<link\b[^>]*>|<!--.*?-->|<noscript\b.*?</noscript>", "", page, flags=re.S)
     os.makedirs(f"{OUT}/media", exist_ok=True); os.makedirs(f"{OUT}/fonts", exist_ok=True)
-    open(f"{OUT}/index.html", "w").write(ours(native(version(surround(names(effects(upmix(meters(levels(direct(players(png(icons(html))))))))))))))
+    open(f"{OUT}/index.html", "w").write(ours(native(version(headphones(surround(names(effects(upmix(meters(levels(direct(players(png(icons(html)))))))))))))))
     open(f"{OUT}/style.css", "w").write(styles(css))
     for name in ("bg-dark.webp", "bg-light.webp"):
         shutil.copy(f"{WEB}/media/{name}", f"{OUT}/media/")

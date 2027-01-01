@@ -1,0 +1,9 @@
+[package]
+name = "headphones"
+version = "0.1.0"
+edition = "2021"
+description = "AutoEq's headphone measurements, each with the diffuse field of the rig it was measured on"
+
+[lib]
+bench = false
+doctest = false

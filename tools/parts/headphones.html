@@ -1,0 +1,20 @@
+        <div id="headphonePanel" data-drawer-panel="headphones" hidden>
+          <div class="hp-find">
+            <input id="hpSearch" type="search" class="lg-input w-full px-2.5 py-1.5 text-xs" autocomplete="off" spellcheck="false"
+              placeholder="Search model, reviewer or rig" aria-label="Search headphones" aria-controls="hpList" />
+            <button type="button" id="hpClear" hidden title="Clear the search (Esc)" aria-label="Clear the search">×</button>
+          </div>
+          <div class="hp-filter">
+            <div id="hpForms" class="lg-trough lg-segmented inline-flex items-center gap-1 p-1">
+              <div class="lg-seg-thumb" data-tint="purple"></div>
+              <button type="button" class="lg-seg-btn px-2.5 py-1 text-xs font-medium" data-form="" aria-pressed="true">All</button>
+              <button type="button" class="lg-seg-btn px-2.5 py-1 text-xs font-medium" data-form="0" aria-pressed="false">Over-ear</button>
+              <button type="button" class="lg-seg-btn px-2.5 py-1 text-xs font-medium" data-form="1" aria-pressed="false">In-ear</button>
+              <button type="button" class="lg-seg-btn px-2.5 py-1 text-xs font-medium" data-form="2" aria-pressed="false">Earbuds</button>
+            </div>
+            <span id="hpCount"></span>
+          </div>
+          <div id="hpList" role="listbox" tabindex="0" aria-label="Headphones"><div id="hpRows"></div></div>
+          <p id="hpNone" hidden>No headphone matches. Try fewer words, or a reviewer such as oratory1990.</p>
+        </div>
+

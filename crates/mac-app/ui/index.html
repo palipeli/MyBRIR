@@ -309,6 +309,15 @@
                 <path d="M3 8h13v13H3zM3 8l5-5h13v13l-5 5M16 8l5-5" />
                 <path style="stroke-width:1.5" stroke-dasharray="1.2 3" d="M8 3v13h13M8 16l-5 5" />
               </svg><span class="rail-label">Room</span></button>
+            <button type="button" data-drawer="headphones" data-dock-target="side" data-tabs="analyze" aria-expanded="false"
+              aria-controls="sideDrawer" data-name="Headphones"
+              data-desc="Measurements of thousands of headphones, ready for EQ"
+              aria-description="Measurements of thousands of headphones, ready for EQ"><svg class="rail-icon" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"
+                viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M4 14.5v-2.5a8 8 0 0116 0v2.5" />
+                <path d="M3.5 14.5h2.6v6H5a1.5 1.5 0 01-1.5-1.5zM20.5 14.5h-2.6v6H19a1.5 1.5 0 001.5-1.5z" />
+                <path style="stroke-width:1.6" d="M9 16c1.1 0 1.2-3.6 2.4-3.6s1.5 5.2 3.6 3.2" />
+              </svg><span class="rail-label">Headphones</span></button>
           </div>
           <div class="rail-group" data-drawer-tabs="spatial" data-home="side" hidden>
             <button type="button" data-drawer="playlist" data-dock-target="side" data-tabs="spatial"
@@ -657,6 +666,14 @@
                   built with Tailwind CSS, h5wasm. Code:
                   <a href="https://github.com/palipeli/pubicBRIReq" target="_blank"
                     rel="noopener">github.com/palipeli/pubicBRIReq</a>.
+                </p>
+                <p>
+                  <strong style="color: var(--text-primary);">Headphone measurements</strong> —
+                  <a href="https://github.com/jaakkopasanen/AutoEq" target="_blank" rel="noopener">AutoEq</a> by Jaakko Pasanen
+                  (MIT), from <span id="hpSources">its reviewers</span>.
+                  Diffuse fields of the rigs: listener, Blaine LaCross and oratory1990 for
+                  <a href="https://forum.headphones.com/t/df-hrtfs-used-at-headphones-com/27095" target="_blank" rel="noopener">Headphones.com</a>,
+                  the SONICOM HRTF dataset, Brüel &amp; Kjær, Headphone.com and ITU-T P.58.
                 </p>
                 <p>Thanks to everyone who measured, published and shared the datasets, targets and code that make this
                   possible.</p>
@@ -1159,6 +1176,26 @@
         </div>
 
         
+        <div id="headphonePanel" data-drawer-panel="headphones" hidden>
+          <div class="hp-find">
+            <input id="hpSearch" type="search" class="lg-input w-full px-2.5 py-1.5 text-xs" autocomplete="off" spellcheck="false"
+              placeholder="Search model, reviewer or rig" aria-label="Search headphones" aria-controls="hpList" />
+            <button type="button" id="hpClear" hidden title="Clear the search (Esc)" aria-label="Clear the search">×</button>
+          </div>
+          <div class="hp-filter">
+            <div id="hpForms" class="lg-trough lg-segmented inline-flex items-center gap-1 p-1">
+              <div class="lg-seg-thumb" data-tint="purple"></div>
+              <button type="button" class="lg-seg-btn px-2.5 py-1 text-xs font-medium" data-form="" aria-pressed="true">All</button>
+              <button type="button" class="lg-seg-btn px-2.5 py-1 text-xs font-medium" data-form="0" aria-pressed="false">Over-ear</button>
+              <button type="button" class="lg-seg-btn px-2.5 py-1 text-xs font-medium" data-form="1" aria-pressed="false">In-ear</button>
+              <button type="button" class="lg-seg-btn px-2.5 py-1 text-xs font-medium" data-form="2" aria-pressed="false">Earbuds</button>
+            </div>
+            <span id="hpCount"></span>
+          </div>
+          <div id="hpList" role="listbox" tabindex="0" aria-label="Headphones"><div id="hpRows"></div></div>
+          <p id="hpNone" hidden>No headphone matches. Try fewer words, or a reviewer such as oratory1990.</p>
+        </div>
+
         <div data-drawer-panel="setup" hidden>
           <div class="space-y-3">
             <div class="flex flex-wrap items-center gap-2">
@@ -1387,6 +1424,19 @@
           <button id="roomNextBtn" type="button" class="lg-btn lg-btn-emerald room-step"
             aria-label="Next room of this type" title="Next room of this type"></button>
         </div>
+      </div>
+      <div data-drawer-panel="headphones" class="drawer-foot" hidden>
+        <div class="hp-chosen">
+          <strong id="hpName">No headphone chosen</strong>
+          <button type="button" id="hpUnload" class="lg-btn slot-btn slot-btn-icon" hidden title="Take it out of the analyzer" aria-label="Take it out of the analyzer">×</button>
+        </div>
+        <select id="hpMeasurement" class="lg-input w-full px-2.5 py-1.5 text-xs" aria-label="Measurement" title="Who measured it, and on which rig. The most accurate one is first" hidden></select>
+        <div id="headphonePreviewBox" class="pv-box" hidden>
+          <div id="hpPreview"></div>
+          <div class="pv-key"><span class="pv-key-room">Into the analyzer</span><span class="pv-key-raw">Measured</span><span class="pv-key-ear">Diffuse field of the rig</span></div>
+        </div>
+        <p id="hpAbout">Choose one above. Its rig's diffuse-field response is taken out, and it goes into the analyzer.</p>
+        <button type="button" id="hpAutoEq" class="lg-btn lg-btn-emerald w-full" disabled title="Fit the Main Corrections to the speaker target, with the strength and range set in Parametric EQ">Auto EQ to the target</button>
       </div>
       <div data-drawer-panel="setup" class="drawer-foot" hidden>
         <button id="mushraGenerateBtn" class="lg-btn lg-btn-emerald w-full px-4 py-2.5 text-xs font-semibold">

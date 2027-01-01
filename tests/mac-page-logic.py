@@ -36,6 +36,8 @@ ARRANGE = """css => { const s = document.createElement('style'); s.textContent =
   $('exportPngBtn').classList.replace('font-medium', 'font-semibold');
   // The surround page's tab is our own; only its place counts.
   const sur = document.createElement('button'); sur.dataset.drawer = 'surround'; sur.dataset.dockTarget = 'bottom'; sur.innerHTML = '<svg class="rail-icon" viewBox="0 0 24 24"></svg><span class="rail-label">Surround</span>'; document.querySelector('[data-drawer=peq]').after(sur);
+  // The third tab beside the graph is our own as well.
+  const hp = document.createElement('button'); hp.dataset.drawer = 'headphones'; hp.dataset.dockTarget = 'side'; hp.innerHTML = '<svg class="rail-icon" viewBox="0 0 24 24"></svg><span class="rail-label">Headphones</span>'; document.querySelector('[data-drawer=room][data-tabs=analyze]').after(hp);
   // The settings' button above the logo.
   const set = document.createElement('button'); set.id = 'settingsBtn'; set.className = 'rail-btn'; set.append(document.createElement('span')); document.querySelector('.rail-logo').before(set);
   dispatchEvent(new Event('resize')); }"""
@@ -99,7 +101,7 @@ BAR = {"audioPlayPauseBtn", "iconPlay", "iconPause", "audioRestartBtn", "audioLo
        "audioCurrentTime", "audioScrubFill", "audioScrubber", "audioDuration", "audioMuteBtn", "iconVolOn", "iconVolMute", "audioOutputVolSlider", "audioOutputVolLabel",
        "playerMeters", "audioClipLed", "audioDspToggleBtn", "audioDspToggleDot", "audioDspToggleLabel", "audioLimiterBtn"}
 check(not GONE & set(b["shown"]), "the player switch, the list of tracks and the proxy are gone")
-missing = [k for k in a["shown"] if k not in b["shown"] and k not in GONE]; more = [k for k in b["shown"] if k not in a["shown"] and not k.startswith(("settings", "data", "effectAdd", "effectsReset", "snapshot", "backup", "surround"))]
+missing = [k for k in a["shown"] if k not in b["shown"] and k not in GONE]; more = [k for k in b["shown"] if k not in a["shown"] and not k.startswith(("settings", "data", "effectAdd", "effectsReset", "snapshot", "backup", "surround", "hp", "headphone"))]
 check(not missing, f"elements missing here: {len(missing)} {missing[:12]}"); check(not more, f"elements only here: {len(more)} {more[:12]}")
 # The display rate is smooth by default here: the window server moves the meters.
 SMOOTH = {"graphRateSelect", "liveMeterRateSelect"}

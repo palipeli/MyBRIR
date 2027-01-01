@@ -15,7 +15,7 @@ use crate::dom;
 
 /// Sample rate of the ASH FIR datasets.
 const FS: f64 = 44100.0;
-const POINTS: usize = 160;
+pub const POINTS: usize = 160;
 const F_MIN: f64 = 20.0;
 const F_MAX: f64 = 20000.0;
 const DB: f64 = 18.0;
@@ -101,8 +101,16 @@ fn path(svg: &mut String, class: &str, curve: &[f64], range: std::ops::RangeIncl
     let _ = write!(svg, "<path class=\"{class}\" d=\"{d}\"/>");
 }
 
-/// The graph: grid, then whichever curves exist, then the crossover line.
-pub fn draw(room: Option<&[f64]>, ear: Option<&[f64]>, lf: Option<&[f64]>, xover: f64) -> String {
+/// These curves, each with its class.
+pub fn curves(list: &[(&str, Vec<f64>)]) -> String {
+    let mut svg = grid();
+    for (class, curve) in list {
+        path(&mut svg, class, curve, F_MIN..=F_MAX);
+    }
+    svg + "</svg>"
+}
+
+fn grid() -> String {
     let mut svg = format!("<svg viewBox=\"0 0 {W} {}\" aria-hidden=\"true\">", H + 14.0);
     for f in [100.0, 1000.0, 10000.0] {
         let x = x_of(f);
@@ -111,8 +119,14 @@ pub fn draw(room: Option<&[f64]>, ear: Option<&[f64]>, lf: Option<&[f64]>, xover
     }
     for v in [-12.0, 0.0, 12.0] {
         let y = y_of(v);
-        let _ = write!(svg, "<path class=\"pv-grid\" d=\"M0 {y:.1}H{W}\"/><text class=\"pv-db\" x=\"2\" y=\"{:.1}\">{v:+}</text>", y - 2.0);
+        let _ = write!(svg, "<path class=\"pv-grid\" d=\"M0 {y:.1}H{W}\"/><text class=\"pv-db\" x=\"2\" y=\"{:.1}\">{}</text>", y - 2.0, if v == 0.0 { "0".to_string() } else { format!("{v:+}") });
     }
+    svg
+}
+
+/// The graph: grid, then whichever curves exist, then the crossover line.
+pub fn draw(room: Option<&[f64]>, ear: Option<&[f64]>, lf: Option<&[f64]>, xover: f64) -> String {
+    let mut svg = grid();
     if let Some(curve) = room {
         path(&mut svg, "pv-room", curve, F_MIN..=F_MAX);
     }

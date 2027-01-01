@@ -9,6 +9,7 @@ kurbo = "0.13"
 mac-audio = { path = "../mac-audio" }
 mac-core = { path = "../mac-core" }
 page = { path = "../page" }
+headphones = { path = "../headphones" }
 simd = { path = "../simd" }
 webish = { path = "../webish" }
 memmap2 = "0.9"

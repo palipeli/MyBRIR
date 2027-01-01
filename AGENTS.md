@@ -21,6 +21,28 @@ reference for look, features and sound. **Never change it from here** (owner dec
 - Bit-identity with the web app is not required, its gates are: at most -100 dB (`briq`), -80 dB
   (`ash-core`, generated rooms).
 
+## Current work: 0.4 (owner, 2027-01-01)
+
+The owner's words: AutoEq's headphone measurements as the third tab beside the graph, each without the diffuse-field HRTF of the rig it was measured on; strength and
+frequency range of Auto EQ in the Parametric EQ panel; small faults such as text that cannot be deleted in the room search; the Live page rebuilt for what it is now,
+settings of the capture of the system's sound; a recorder that shows something; smoother scrolling and faster menus; all of it with as little memory and CPU as
+possible, below the targets. Simulated sound only, as before.
+
+- [x] **H1. Headphones**: 6,815 measurements of 4,864 models by 22 reviewers, in the app itself: 2.30 MB, mapped, no network. `crates/headphones` (reader, search, tests),
+  `page/src/app/headphones.rs` (the tab), `tools/headphones.py` (packs them; needs a clone of AutoEq). Check: `MYBRIR_PART=headphones`
+  - Packed without loss: 300 bytes for 695 points (second difference, Rice's code). One is unpacked in 8 us, a search takes 1-1.5 ms. Only the rows in sight are elements
+  - **Which diffuse field**, by rig and form; a measurement without one ends the packer. GRAS KEMAR 45BC, 45BC-10 and 43AG, KB500x and KB501x pinnae: KEMAR with KB500x and
+    **RA0045** (GRAS's data sheet has that coupler in the 45BC-10, and 43AG and 45BC-10 do not differ as RA0402 would make them). KB006x pinnae: KEMAR with KB0065 (SONICOM). B&K 5128: its own.
+    In-ears on 711 couplers, also those within an HMS II.3 or a pinna: Headphones.com's IEM field for 711; on the 5128: the one for the 5128. Both are what the
+    owner's file of the Zero RED was made with: Rtings' measurement less that field is within 1.5 dB of it up to 8 kHz
+  - **HMS II.3** has no published field. Headphone.com's own correction on its head (from its raw and compensated data, in AutoEq) lies within the limits of ITU-T P.58, which the head
+    complies with, up to 10 kHz but for 2 and 6.3 kHz; it is held within them. Rtings' HMS measures unlike the other two (up to 6 dB at 8 kHz, 36 shared headphones): it has P.58's own curve
+  - How far the same headphones are apart on two rigs, without their ears, 1-5 kHz / 5-10 kHz in dB rms of the middle (the test `rigs_agree` holds it): 5128 and GRAS 1.3 / 1.6, KB501x 0.5-0.6 / 0.8-1.5,
+    KB006x 1.0 / 3.9, HMS 0.8-1.1 / 3.1-4.9 and Rtings' 2.0 / 2.1; in-ears on 5128 and 711 **0.2** / 2.4
+  - Not in it: crinacle's measurements. AutoEq has only its own results for them, not the data, at his wish
+- [x] **H2. Typing**: Backspace did nothing in **any** field of the app. `blitz-dom` leaves it to macOS's key bindings, which the window never asked for. It does now
+  (`NSTextInputClient` in `window.rs`): words and lines are deleted and chosen as everywhere on a Mac, accents, Chinese and Japanese input, dictation, and there is an Edit menu. Check: `MYBRIR_PART=typing`
+
 ## Next, after 0.3.1b (written down at the owner's wish, 2027-01-01; not begun)
 
 0.3.1b is published as the latest release. All four CPU and memory targets below are still missed: see "Targets". What to do next comes from the usability test

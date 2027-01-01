@@ -18,6 +18,7 @@ pub(crate) mod engine;
 mod export;
 mod files;
 mod graph;
+pub(crate) mod headphones;
 pub mod heap;
 pub(crate) mod live;
 pub mod menubar;
@@ -57,6 +58,7 @@ pub fn init() {
     calc::init();
     export::init();
     files::init();
+    headphones::init();
     pipeline::init();
     corrections::init();
     brir::init();

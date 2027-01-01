@@ -927,6 +927,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "headphones"
+version = "0.1.0"
+
+[[package]]
 name = "heapless"
 version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1321,6 +1325,7 @@ dependencies = [
  "cursor-icon",
  "dispatch2",
  "futures-channel",
+ "headphones",
  "keyboard-types",
  "kurbo",
  "mac-audio",
@@ -1865,6 +1870,7 @@ dependencies = [
  "briq-surround",
  "futures-channel",
  "futures-util",
+ "headphones",
  "libc",
  "mac-audio",
  "mac-core",

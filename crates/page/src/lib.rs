@@ -82,6 +82,7 @@ pub fn live_layers() {
 pub fn laid_out() -> bool {
     let sizes = webish::dom::tell_sizes();
     let meters = meters::settle();
+    let list = app::headphones::settle();
     let pictures = picture::follow();
-    peq_island::fill_near() || sizes || meters || pictures
+    peq_island::fill_near() || sizes || meters || list || pictures
 }
