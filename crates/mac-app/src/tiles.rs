@@ -385,10 +385,10 @@ impl Tiles {
     }
 }
 
-/// Like `base`, but for these parts, which are drawn anew by Core Graphics.
-pub fn patch<W: Copy>(to: &IOSurfaceRef, base: &IOSurfaceRef, area: Rect, parts: &[(Rect, W)], paint: impl Fn(&mut Screen, Rect, W), res: &Resources) {
+/// Like `base`, or as it is, but for these parts, which are drawn anew by Core Graphics.
+pub fn patch<W: Copy>(to: &IOSurfaceRef, base: Option<&IOSurfaceRef>, area: Rect, parts: &[(Rect, W)], paint: impl Fn(&mut Screen, Rect, W), res: &Resources) {
     // SAFETY: both have the same size, and their memory is only used between lock and unlock.
-    unsafe {
+    if let Some(base) = base { unsafe {
         base.lock(IOSurfaceLockOptions::ReadOnly, std::ptr::null_mut());
         to.lock(IOSurfaceLockOptions(0), std::ptr::null_mut());
         for y in 0..to.height().min(base.height()) {
@@ -397,11 +397,11 @@ pub fn patch<W: Copy>(to: &IOSurfaceRef, base: &IOSurfaceRef, area: Rect, parts:
         }
         to.unlock(IOSurfaceLockOptions(0), std::ptr::null_mut());
         base.unlock(IOSurfaceLockOptions::ReadOnly, std::ptr::null_mut());
-    }
+    } }
     on(to, area, |cg| {
-        for (r, which) in parts {
+        for (r, which) in parts.iter().map(|(r, which)| (r.intersect(area), which)).filter(|(r, _)| r.width() > 0.0 && r.height() > 0.0) {
             CGContext::clear_rect(Some(cg), CGRect { origin: CGPoint { x: r.x0, y: r.y0 }, size: CGSize { width: r.width(), height: r.height() } });
-            Screen::new(cg, res).within(*r, |s| paint(s, *r, *which));
+            Screen::new(cg, res).within(r, |s| paint(s, r, *which));
         }
     });
 }

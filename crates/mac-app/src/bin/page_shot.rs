@@ -29,7 +29,7 @@ fn main() {
     }
     if std::env::var_os("TIMES").is_some() {
         let mut times = Vec::new();
-        picture(w, h, &mut res, |s| frame.draw_timed(s, all, mac_app::frame::Which::All, Some(&mut times)));
+        picture(w, h, &mut res, |s| frame.draw_timed(s, all, mac_app::frame::Which::ALL, Some(&mut times)));
         times.sort_by(|a, b| b.0.total_cmp(&a.0));
         println!("sum {:.1} ms", times.iter().map(|t| t.0).sum::<f64>());
         for (ms, r, what) in times.iter().take(16) {

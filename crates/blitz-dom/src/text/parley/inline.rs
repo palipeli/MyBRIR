@@ -36,11 +36,21 @@ pub struct TextLayout {
     pub content_box_subpixel_offset: taffy::Point<f32>,
     /// Maps DOM offsets in the formatting context to byte offsets in `text`.
     pub offset_map: TextOffsetMap,
+    /// MyBRIR: another number whenever the text may have been laid out in another way: `blitz-paint` takes over what it drew while it is the
+    /// same.
+    pub stamp: u64,
 }
 
 impl TextLayout {
     pub fn new() -> Self {
         Default::default()
+    }
+
+    /// MyBRIR: it may be another one now.
+    pub(crate) fn stamped(mut self: Box<Self>) -> Box<Self> {
+        static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        self.stamp = 1 + LAST.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self
     }
 
     pub fn content_widths(&mut self) -> ContentWidths {

@@ -1264,6 +1264,9 @@ impl<'doc> DocumentMutator<'doc> {
 
             // Custom post-processing by element tag name
             let tag = element.name.local.as_ref();
+            if tag == "select" {
+                doc.selects.insert(node_id);
+            }
             match tag {
                 "title" => self.title_node = Some(node_id),
                 "style" => {
@@ -1311,6 +1314,7 @@ impl<'doc> DocumentMutator<'doc> {
             doc.nodes[node_id]
                 .flags
                 .set(NodeFlags::IS_IN_DOCUMENT, false);
+            doc.selects.remove(&node_id);
 
             // Clear any interaction state that references this node, running
             // the usual teardown steps (unhover/unactive the surviving

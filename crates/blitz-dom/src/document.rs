@@ -415,6 +415,16 @@ pub struct BaseDocument {
     pub(crate) deferred_construction_nodes: Vec<ConstructionTask>,
     /// Elements built with `display: none` in this frame: see `release_hidden`.
     pub(crate) hidden_nodes: Vec<NodeId>,
+    /// MyBRIR: every menu of the page.
+    pub selects: HashSet<NodeId>,
+    /// MyBRIR: some box has to be made anew, some has to be laid out anew. Else all of that is left out, which went through the whole page
+    /// for each frame that only moved a list.
+    pub(crate) rebuild: bool,
+    pub(crate) relayout: bool,
+    /// MyBRIR: until then nobody looks what is under the pointer, for a list moves there.
+    pub(crate) hover_waits: Option<Timestamp>,
+    /// MyBRIR: a mouse wheel moves softly.
+    pub glides: bool,
 
     /// Nodes that contain custom widgets
     #[cfg(feature = "custom-widget")]
@@ -614,6 +624,11 @@ impl BaseDocument {
             has_changes: false,
             deferred_construction_nodes: Vec::new(),
             hidden_nodes: Vec::new(),
+            selects: HashSet::new(),
+            rebuild: true,
+            relayout: true,
+            hover_waits: None,
+            glides: true,
             image_cache: HashMap::new(),
             pending_images: HashMap::new(),
             pending_style_image_nodes: Vec::new(),
@@ -2950,12 +2965,18 @@ impl BaseDocument {
 
     /// Apply any pending device changes to the stylist's device, coalescing all
     /// changes since the last flush into a single update of its [`MediaData`](style::device::servo::MediaData).
+    /// MyBRIR: all of it with the next `resolve`, whatever has changed.
+    pub fn lay_out_anew(&mut self) {
+        (self.rebuild, self.relayout) = (true, true);
+    }
+
     pub(crate) fn flush_pending_device_changes(&mut self) {
         let changes = std::mem::take(&mut self.pending_device_changes);
         if changes.is_empty() {
             return;
         }
 
+        self.lay_out_anew();
         let media_data = make_media_data(&self.viewport, self.media_type.clone());
         let device = self.stylist.device_mut();
         let new_css_size = media_data.viewport_size;

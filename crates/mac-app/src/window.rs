@@ -4,7 +4,7 @@
 use std::{cell::{Cell, RefCell}, rc::Rc, time::Instant};
 
 use blitz_dom::{BaseDocument, EventDriver, EventHandler, LocalName, NodeData};
-use blitz_paint::paint_scene;
+use blitz_paint::{paint_scene_again, Kept};
 use blitz_traits::{events::*, node_id::NodeId, time::Timestamp};
 use objc2::{define_class, msg_send, AnyThread, rc::Retained, runtime::{AnyObject, ProtocolObject, Sel}, sel, DefinedClass, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::*;
@@ -12,7 +12,7 @@ use objc2_core_foundation::{CFRetained, CGPoint, CGRect, CGSize};
 use objc2_foundation::*;
 use objc2_quartz_core::{CADisplayLink, CATransaction};
 
-use crate::{frame::Frame, live::Lives, metal::Painter, page::Size, screen::Resources, tiles::Tiles};
+use crate::{frame::{Frame, Room}, live::Lives, metal::Painter, page::Size, screen::Resources, slide::Slides, tiles::Tiles};
 
 /// The page is always shown at 80% of its size, as with a browser's zoom (owner, 2026-12-31).
 pub const ZOOM: f64 = 0.8;
@@ -77,6 +77,10 @@ pub struct State {
     res: RefCell<Resources>,
     tiles: RefCell<Tiles>,
     lives: RefCell<Lives>,
+    slides: RefCell<Slides>,
+    /// What the painter knows of the elements in the frame with this number.
+    pub kept: RefCell<(u64, Kept)>,
+    room: RefCell<Room>,
     painter: RefCell<Painter>,
     pub size: Cell<Size>,
     /// When it got that.
@@ -85,7 +89,13 @@ pub struct State {
     begun: Instant,
     /// The theme whose picture is shown.
     shown: Cell<Option<bool>>,
+    /// The display's own clock, as long as something moves.
     link: RefCell<Option<Retained<CADisplayLink>>>,
+    /// The next frame has something to do.
+    due: Cell<bool>,
+    /// When the last one was, and until when more are expected.
+    last: Cell<Option<Instant>>,
+    until: Cell<Instant>,
     /// The view behind the page, and its pictures for the light and the dark theme.
     behind: Retained<NSView>,
     backdrops: RefCell<[Backdrop; 2]>,
@@ -284,11 +294,27 @@ define_class!(
         }
         #[unsafe(method(scrollWheel:))]
         fn wheel(&self, e: &NSEvent) {
-            let (x, y) = (e.scrollingDeltaX(), e.scrollingDeltaY());
-            let delta = if e.hasPreciseScrollingDeltas() { BlitzWheelDelta::Pixels(x / ZOOM, y / ZOOM) } else { BlitzWheelDelta::Lines(x, y) };
+            let (x, y, precise) = (e.scrollingDeltaX(), e.scrollingDeltaY(), e.hasPreciseScrollingDeltas());
+            let delta = if precise { BlitzWheelDelta::Pixels(x / ZOOM, y / ZOOM) } else { BlitzWheelDelta::Lines(x, y) };
+            let of = |p: NSEventPhase| match () {
+                _ if p.intersects(NSEventPhase::Began | NSEventPhase::MayBegin) => BlitzWheelPhase::Started,
+                _ if p.contains(NSEventPhase::Ended) => BlitzWheelPhase::Ended,
+                _ if p.contains(NSEventPhase::Cancelled) => BlitzWheelPhase::Cancelled,
+                _ => BlitzWheelPhase::Moved,
+            };
+            // Fingers, what goes on after them, a wheel that clicks. A swipe that is not quite straight goes one way only for that.
+            let (phase, source) = match (e.phase(), e.momentumPhase()) {
+                (_, m) if !m.is_empty() => (of(m), BlitzWheelSource::Momentum),
+                (p, _) if !p.is_empty() => (of(p), BlitzWheelSource::Finger),
+                _ if precise => (BlitzWheelPhase::Moved, BlitzWheelSource::Unknown),
+                _ => (BlitzWheelPhase::Moved, BlitzWheelSource::Wheel),
+            };
+            if let Ok(mut doc) = self.ivars().doc.try_borrow_mut() {
+                doc.glides = !webish::globals::still();
+            }
             let p = self.at(e);
             self.send(UiEventData::Wheel(BlitzWheelEvent {
-                delta, phase: Default::default(), source: Default::default(), coords: coords(p), buttons: self.ivars().buttons.get(), mods: mods(e), element: Default::default(),
+                delta, phase, source, coords: coords(p), buttons: self.ivars().buttons.get(), mods: mods(e), element: Default::default(),
             }));
         }
         #[unsafe(method(updateTrackingAreas))]
@@ -356,7 +382,13 @@ define_class!(
         }
         #[unsafe(method(tick:))]
         fn tick(&self, _: &CADisplayLink) {
-            self.refresh();
+            let s = self.ivars();
+            let waits = s.doc.try_borrow().ok().and_then(|d| d.needs_wakeup_at());
+            if s.due.take() || s.slides.borrow().over() || waits.is_some_and(|t| self.now() >= t) {
+                self.refresh();
+            } else if Instant::now() >= s.until.get() && !s.slides.borrow().any() && waits.is_none() {
+                self.still();
+            }
         }
         #[unsafe(method(choose:))]
         fn choose(&self, item: &NSMenuItem) {
@@ -882,6 +914,7 @@ impl PageView {
     /// `refresh` with the display's next frame, once for all that happens before.
     pub fn soon(&self) {
         let s = self.ivars();
+        s.due.set(true);
         let mut link = s.link.borrow_mut();
         if link.is_none() {
             // SAFETY: the method exists above; the mode is a constant of the framework.
@@ -889,6 +922,19 @@ impl PageView {
             unsafe { l.addToRunLoop_forMode(&NSRunLoop::currentRunLoop(), NSRunLoopCommonModes) };
             *link = Some(l);
         }
+    }
+
+    /// Nothing moves any more: the display's clock stops, and what was only for that goes.
+    fn still(&self) {
+        let s = self.ivars();
+        let Some(l) = s.link.borrow_mut().take() else { return };
+        l.invalidate();
+        s.tiles.borrow_mut().rest();
+        s.lives.borrow_mut().rest();
+        RESTS.set(objc2::rc::Weak::from(self));
+        give_back_soon();
+        rest_later();
+        settle_later();
     }
 
     /// Lays out what has changed and has it drawn.
@@ -901,7 +947,7 @@ impl PageView {
             return;
         }
         let begun = Instant::now();
-        let (Ok(mut doc), Ok(mut logic)) = (s.doc.try_borrow_mut(), s.logic.try_borrow_mut()) else { return };
+        let (Ok(mut doc), Ok(mut logic)) = (s.doc.try_borrow_mut(), s.logic.try_borrow_mut()) else { return s.due.set(true) };
         logic.frame(&mut doc);
         doc.handle_messages();
         doc.resolve_frame(self.now());
@@ -914,36 +960,69 @@ impl PageView {
             doc.handle_messages();
             doc.resolve_frame(self.now());
         }
+        if PROOF.get().is_some() {
+            // What the pointer is over by now gets its style with the next frame: for the comparison below with this one.
+            doc.resolve_at_frame_time();
+        }
         let moves = logic.moves(&mut doc);
         let size = s.size.get();
         let (w, h) = ((size.width * size.scale).round() as u32, (size.height * size.scale).round() as u32);
-        let next = Frame::record(|scene| paint_scene(scene, &mut doc, 1.0, w, h, 0, 0));
+        // What has not changed comes from the last frame, if its commands are still there.
+        let (mut last, mut kept) = (s.frame.take(), s.kept.borrow_mut());
+        if kept.0 != last.number || last.rests() {
+            kept.1.forget();
+        }
+        let mut next = Frame::record_after(&mut last, &mut s.room.borrow_mut(), |scene| paint_scene_again(scene, &mut doc, w, h, &mut kept.1));
+        kept.0 = next.number;
+        // For checks: the same from nothing. What the page's canvases show has not changed since.
+        if let Some(n) = PROOF.get() {
+            doc.lay_out_anew();
+            doc.resolve_at_frame_time();
+            let anew = Frame::record(|scene| blitz_paint::paint_scene(scene, &mut doc, 1.0, w, h, 0, 0));
+            PROOF.set(Some((n.0 + 1, n.1 + next.differs(&anew).map(|d| println!("FAIL not as recorded anew: {d}")).is_some() as u32)));
+        }
+        DRAWN.set(kept.1.drawn);
+        drop(kept);
         let recorded = begun.elapsed().as_secs_f64() * 1e3;
-        let dirty = next.changed_from(&s.frame.borrow());
+        // What is scrolled gets layers of its own, if nothing else of the window moves.
+        let first = last.is_empty();
+        let mut slides = s.slides.borrow_mut();
+        if first || moves.layout || s.sized.get().elapsed().as_millis() < 300 {
+            slides.forget();
+        } else {
+            next.let_slide(&slides.look(&last, &next));
+        }
+        let changes = next.changes(&last);
+        let dirty = &changes.page;
+        s.room.borrow_mut().take(last);
         let compared = begun.elapsed().as_secs_f64() * 1e3;
         if let Some(layer) = self.layer() {
             let (mut painter, res) = (s.painter.borrow_mut(), s.res.borrow());
             // Nothing moves that nobody sees, or where macOS is asked for less of it.
-            let before = (moves.layout && !webish::globals::still() && s.frame.borrow().len() > 0).then(|| self.picture_now());
+            let before = (moves.layout && !webish::globals::still() && !first).then(|| s.picture_now(&slides));
             // First what has its own frame, then this one's: tiles and what lies on the live canvases go together.
             s.lives.borrow_mut().canvases(&layer, size.scale / ZOOM, &next, &res, &mut painter);
-            let empty = s.tiles.borrow_mut().show(&layer, (w, h), size.scale / ZOOM, &next, &dirty, &mut painter);
-            s.lives.borrow_mut().on_top(&layer, size.scale / ZOOM, &next, &dirty, &mut painter);
+            let empty = s.tiles.borrow_mut().show(&layer, (w, h), size.scale / ZOOM, &next, dirty, &mut painter);
+            s.lives.borrow_mut().on_top(&layer, size.scale / ZOOM, &next, dirty, &mut painter);
+            slides.show(&layer, size.scale / ZOOM, &next, &changes.slides, dirty, &mut painter);
             // What changes with the window's edge is shown together with it, if there is time for that in this frame.
-            let changes = s.sized.get().elapsed().as_millis() < 100 && s.frame.borrow().len() > 0;
+            let changes = s.sized.get().elapsed().as_millis() < 100 && !first;
             let most = std::time::Duration::from_micros(if changes { 14_500 } else { 1_000_000 });
             if let (Some(before), Some(ground)) = (before, s.behind.layer()) {
                 let k = size.scale;
                 let list: Vec<_> = moves.list.iter().map(|m| (kurbo::Rect::new(m.area[0] * k, m.area[1] * k, m.area[2] * k, m.area[3] * k), m.from.0 * k, m.from.1 * k)).collect();
-                let stage = crate::motion::Stage { parent: layer.clone(), ground: (ground, s.picture.clone()), scale: k / ZOOM };
+                let stage = crate::motion::Stage { parent: layer.clone(), ground: (ground, s.picture.clone()), scale: k / ZOOM, quick: moves.quick };
                 // The pictures are there already, and filled by the time they are shown: nobody waits for that.
-                let after = self.picture_now();
+                let after = s.picture_now(&slides);
                 painter.then = Some(Box::new(move || stage.play(before, &after, kurbo::Rect::new(0.0, 0.0, w as f64, h as f64), &list)));
             }
             painter.flush(&next, &res, empty.then(|| begun + most));
         }
+        let slide = slides.any();
+        drop(slides);
         *s.frame.borrow_mut() = next;
         // The display calls only while something moves.
+        let before = s.last.replace(Some(Instant::now()));
         if doc.is_animating() || logic.wants_frame() {
             self.soon();
             // Something may move for minutes in a small part of the window.
@@ -952,14 +1031,11 @@ impl PageView {
                 RESTS.set(objc2::rc::Weak::from(self));
                 rest_later();
             }
-        } else if let Some(l) = s.link.borrow_mut().take() {
-            l.invalidate();
-            s.tiles.borrow_mut().rest();
-            s.lives.borrow_mut().rest();
-            RESTS.set(objc2::rc::Weak::from(self));
-            give_back_soon();
-            rest_later();
-            settle_later();
+        } else if slide || doc.needs_wakeup_at().is_some() || before.is_some_and(|t| t.elapsed().as_millis() < GOES_ON) {
+            // One of many, as when it is scrolled: a new clock for each would cost more, and come a frame late now and then.
+            s.until.set(Instant::now() + std::time::Duration::from_millis(GOES_ON as u64));
+        } else if !s.due.get() {
+            self.still();
         }
         if std::env::var_os("MYBRIR_TIMES").is_some() {
             let area: f64 = dirty.iter().map(|r| r.area()).sum();
@@ -975,14 +1051,44 @@ impl PageView {
     }
 }
 
+/// Milliseconds after a frame in which another one makes it a movement.
+const GOES_ON: u128 = 120;
+
 thread_local! {
+    /// For checks (`MYBRIR_PROOF=1`): frames that were compared with the same recorded from nothing, and those that differed.
+    pub static PROOF: Cell<Option<(u32, u32)>> = Cell::new(std::env::var_os("MYBRIR_PROOF").map(|_| (0, 0)));
+    /// For checks: elements that the last frame drew anew, and that it took over.
+    pub static DRAWN: Cell<(u32, u32)> = const { Cell::new((0, 0)) };
     /// Seconds of the longest frame, for checks.
     pub static LONGEST: Cell<f64> = const { Cell::new(0.0) };
     /// For checks: when each frame began, and how long it took.
     pub static FRAMES: RefCell<Option<Vec<(Instant, f64)>>> = const { RefCell::new(None) };
 }
 
+/// One pixel over another, both multiplied by their alpha.
+fn laid_over(a: u32, b: u32) -> u32 {
+    let left = 255 - (a >> 24);
+    (0..4).fold(0, |all, i| {
+        let (a, b) = (a >> (8 * i) & 255, b >> (8 * i) & 255);
+        all | (a + (b * left + 127) / 255).min(255) << (8 * i)
+    })
+}
+
 impl State {
+    /// What lies over the page's own picture, from below to above, without what lives on canvases.
+    fn over_it(&self, slides: &Slides) -> Vec<crate::tiles::Picture> {
+        let mut all: Vec<_> = self.lives.borrow().tops().chain(slides.pictures()).collect();
+        all.sort_by(|a, b| a.0.total_cmp(&b.0));
+        all.into_iter().map(|p| p.1).collect()
+    }
+
+    /// The page as it is on the screen, without what lives on canvases of its own.
+    fn picture_now(&self, slides: &Slides) -> crate::motion::Pictures {
+        let mut all: crate::motion::Pictures = self.tiles.borrow().pictures().collect();
+        all.extend(self.over_it(slides));
+        all
+    }
+
     /// The GPU scales the picture and puts it behind the page, which never draws it.
     fn backdrop(&self, dark: bool) {
         let Some(layer) = self.behind.layer() else { return };
@@ -1129,8 +1235,11 @@ fn rest_later() {
                 }
             }
             // Only if nothing has moved in the meantime: else there is another turn of this.
-            if let (true, Ok(mut f)) = (v.ivars().link.borrow().is_none(), v.ivars().frame.try_borrow_mut()) {
+            let still = v.ivars().link.borrow().is_none() && v.ivars().last.get().is_none_or(|t| t.elapsed().as_secs() >= 3);
+            if let (true, Ok(mut f)) = (still, v.ivars().frame.try_borrow_mut()) {
                 f.rest();
+                v.ivars().kept.borrow_mut().1.rest();
+                v.ivars().room.take();
             }
             compact_later(20);
             give_back_soon();
@@ -1232,8 +1341,8 @@ pub fn open(mtm: MainThreadMarker, doc: BaseDocument, logic: Box<dyn Logic>, tit
     let backdrops = RefCell::new([Backdrop { picture: light, strength: 1.0, colour: [0.965, 0.961, 0.957] }, Backdrop { picture: dark, strength: 1.0, colour: [0.071; 3] }]);
     let state = State {
         behind: behind.clone(), picture: picture.clone(), backdrops, shown: Cell::new(None),
-        doc: RefCell::new(doc), logic: RefCell::new(logic), frame: RefCell::default(), res: RefCell::default(), tiles: RefCell::default(), lives: RefCell::default(), painter: RefCell::default(),
-        sized: Cell::new(Instant::now()), size: Cell::new(Size { width: 0.0, height: 0.0, scale: 2.0, dark: true }), buttons: Cell::new(MouseEventButtons::None), begun: Instant::now(), link: RefCell::default(), spent: Cell::default(), away: Cell::new(false), covered: Cell::default(), small: RefCell::default(), looked: Cell::new(Instant::now()), hint: RefCell::default(), said: RefCell::default(), marked: RefCell::default(),
+        doc: RefCell::new(doc), logic: RefCell::new(logic), frame: RefCell::default(), res: RefCell::default(), tiles: RefCell::default(), lives: RefCell::default(), slides: RefCell::default(), kept: RefCell::default(), room: RefCell::default(), painter: RefCell::default(),
+        sized: Cell::new(Instant::now()), size: Cell::new(Size { width: 0.0, height: 0.0, scale: 2.0, dark: true }), buttons: Cell::new(MouseEventButtons::None), begun: Instant::now(), link: RefCell::default(), due: Cell::new(false), last: Cell::default(), until: Cell::new(Instant::now()), spent: Cell::default(), away: Cell::new(false), covered: Cell::default(), small: RefCell::default(), looked: Cell::new(Instant::now()), hint: RefCell::default(), said: RefCell::default(), marked: RefCell::default(),
     };
     let view = PageView::alloc(mtm).set_ivars(Rc::new(state));
     // SAFETY: the superclass's initializer.
@@ -1268,7 +1377,7 @@ impl PageView {
                 return;
             }
             // For Mission Control and for the moment in which the window in front goes away.
-            let small = s.tiles.borrow().small(&s.lives.borrow().tops());
+            let small = s.tiles.borrow().small(&s.over_it(&s.slides.borrow()));
             if let (Some(small), Some(parent)) = (small, self.layer()) {
                 small.setFrame(self.bounds());
                 parent.addSublayer(&small);
@@ -1279,7 +1388,9 @@ impl PageView {
         let off = !window.isVisible();
         s.tiles.borrow_mut().clear(off);
         s.lives.borrow_mut().clear(off);
+        s.slides.borrow_mut().clear(off);
         s.frame.take();
+        s.room.take();
         if s.painter.borrow_mut().rest(true) {
             s.res.borrow().rest();
         }
@@ -1298,18 +1409,10 @@ impl PageView {
         }
     }
 
-    /// The page as it is on the screen, without what lives on canvases of its own.
-    fn picture_now(&self) -> crate::motion::Pictures {
-        let s = self.ivars();
-        let mut all: crate::motion::Pictures = s.tiles.borrow().pictures().collect();
-        all.extend(s.lives.borrow().tops());
-        all
-    }
-
     /// The pixels of every tile as they are, for checks: `tile-X-Y-WIDTH-HEIGHT.bgra`.
     pub fn write_tiles(&self, dir: &str) {
         use objc2_io_surface::IOSurfaceLockOptions as Lock;
-        for p in self.picture_now() {
+        for p in self.ivars().picture_now(&self.ivars().slides.borrow()) {
             let (s, r) = (p.surface, p.area);
             let (w, h, row) = (s.width(), s.height(), s.bytes_per_row());
             // SAFETY: the memory is only read between lock and unlock, within its size.
@@ -1330,8 +1433,10 @@ impl PageView {
         let size = self.state().size.get();
         let (w, h) = ((size.width * size.scale).round() as usize, (size.height * size.scale).round() as usize);
         let mut all = vec![0u32; w * h];
-        // Without what lies on the live canvases, which is over the others.
-        for p in self.ivars().tiles.borrow().pictures() {
+        // Without what lies on the live canvases, which is over the others. What is scrolled is put over the page.
+        let s = self.ivars();
+        let tiles: Vec<_> = s.tiles.borrow().pictures().map(|p| (false, p)).collect();
+        for (over, p) in tiles.into_iter().chain(s.slides.borrow().pictures().into_iter().map(|(_, p)| (true, p))) {
             let ([x, y, kw, kh], [x0, y0, x1, y1]) = (p.kept, [p.area.x0, p.area.y0, p.area.x1, p.area.y1].map(|v| v as usize));
             // SAFETY: the memory is only read between lock and unlock, within its size.
             unsafe {
@@ -1339,13 +1444,58 @@ impl PageView {
                 for row in y0..y1.min(h) {
                     let line = (p.surface.base_address().as_ptr() as *const u8).add((y + (row - y0).min(kh - 1)) * p.surface.bytes_per_row()).cast::<u32>().add(x);
                     for column in x0..x1.min(w) {
-                        all[row * w + column] = *line.add((column - x0).min(kw - 1));
+                        let new = *line.add((column - x0).min(kw - 1));
+                        let to = &mut all[row * w + column];
+                        *to = if over { laid_over(new, *to) } else { new };
                     }
                 }
                 p.surface.unlock(Lock::ReadOnly, std::ptr::null_mut());
             }
         }
         all
+    }
+
+    /// For checks: the last frame drawn in one go, against what the layers show of it together. Values that are more than a few steps
+    /// apart, the largest distance, a place for that, and how many lists had layers of their own. Without what lives on canvases.
+    pub fn as_one(&self) -> Result<(usize, u32, [usize; 2], usize), String> {
+        use crate::{frame::Which, metal::{Metal, To}, tiles};
+        use objc2_io_surface::IOSurfaceLockOptions as Lock;
+        thread_local!(static GPU: RefCell<Option<Metal>> = const { RefCell::new(None) });
+        let (s, size) = (self.ivars(), self.state().size.get());
+        let (w, h) = ((size.width * size.scale).round() as usize, (size.height * size.scale).round() as usize);
+        let (frame, res, shown) = (s.frame.borrow(), s.res.borrow(), self.own_pixels());
+        const SIDE: usize = 1024;
+        let areas: Vec<_> = (0..h).step_by(SIDE).flat_map(|y| (0..w).step_by(SIDE).map(move |x| (x, y))).map(|(x, y)| kurbo::Rect::new(x as f64, y as f64, (x + SIDE).min(w) as f64, (y + SIDE).min(h) as f64)).collect();
+        let (mut off, mut most, mut place) = (0, 0, [0, 0]);
+        for area in areas {
+            let to = tiles::surface(area.width() as u32, area.height() as u32).ok_or("no surface")?;
+            GPU.with_borrow_mut(|g| {
+                let gpu = match g { Some(g) => g, None => g.insert(Metal::new()?) };
+                let ready = gpu.prepare(&frame, &res, &[area]);
+                gpu.draw(&frame, &ready, &[To { surface: &to, area, parts: &[(area, Which::ALL)], onto: false }])
+            })?;
+            // SAFETY: the memory is only read between lock and unlock, within its size.
+            unsafe {
+                to.lock(Lock::ReadOnly, std::ptr::null_mut());
+                for y in 0..to.height() {
+                    let line = std::slice::from_raw_parts((to.base_address().as_ptr() as *const u8).add(y * to.bytes_per_row()).cast::<u32>(), to.width());
+                    for (x, right) in line.iter().enumerate() {
+                        let at = [area.x0 as usize + x, area.y0 as usize + y];
+                        let is = shown[at[1] * w + at[0]];
+                        if is == *right || frame.lives.iter().any(|l| l.hole.contains((at[0] as f64, at[1] as f64))) {
+                            continue;
+                        }
+                        let far = (0..4).map(|i| (is >> (8 * i) & 255).abs_diff(right >> (8 * i) & 255)).max().unwrap_or(0);
+                        off += (far > 3) as usize;
+                        if far > most {
+                            (most, place) = (far, at);
+                        }
+                    }
+                }
+                to.unlock(Lock::ReadOnly, std::ptr::null_mut());
+            }
+        }
+        Ok((off, most, place, frame.slides.len()))
     }
 
     /// What takes them, for checks.
@@ -1357,7 +1507,8 @@ impl PageView {
     /// Bytes of all pictures of the window, for checks.
     pub fn pictures(&self) -> usize {
         let (tiles, lives) = (self.ivars().tiles.borrow(), self.ivars().lives.borrow());
-        crate::tiles::bytes(tiles.surfaces().chain(lives.surfaces())) + tiles.spare() + lives.spare()
+        let slides = self.ivars().slides.borrow();
+        crate::tiles::bytes(tiles.surfaces().chain(lives.surfaces()).chain(slides.surfaces())) + tiles.spare() + lives.spare() + slides.spare()
     }
 
     pub fn state(&self) -> &Rc<State> {

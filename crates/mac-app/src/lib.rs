@@ -12,6 +12,7 @@ pub mod live;
 pub mod logic;
 pub mod menu;
 pub mod motion;
+pub mod slide;
 pub mod menu_check;
 pub mod menu_views;
 pub mod metal;

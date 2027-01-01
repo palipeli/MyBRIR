@@ -26,10 +26,10 @@ const POPOVERS: [(&str, &str); 3] = [
     ("sumPopoverBtn", "sumPopover"),
     ("effetunePopoverBtn", "effetunePopover"),
 ];
-/// Hover intent: open shortly after entering the button, close after a grace
-/// period once the pointer leaves both the button and the popover.
-const HOVER_OPEN_MS: i32 = 120;
-const HOVER_CLOSE_MS: i32 = 300;
+/// A menu opens almost at once under the pointer, so that one is not opened by merely passing over its button, and at once if another one is
+/// open. It closes after a grace period once the pointer has left both the button and the menu. Milliseconds (owner, 2027-01-01: faster).
+const HOVER_OPEN_MS: i32 = 35;
+const HOVER_CLOSE_MS: i32 = 180;
 
 const TABS: [&str; 4] = ["analyze", "live", "mushra", "spatial"];
 const DOCKS: [&str; 2] = ["side", "bottom"];
@@ -497,6 +497,9 @@ fn wire_hover(pops: &Rc<Popovers>, index: usize) {
     dom::on_simple(&button, "mouseenter", move || {
         let p = &ps.list[index];
         clear_timers(&ps.window, p);
+        if ps.list.iter().enumerate().any(|(i, p)| i != index && is_open(p)) {
+            return set_popover(&ps, index, true);
+        }
         p.open_timer.set(later(&ps.window, &open_cb, HOVER_OPEN_MS));
     });
     for target in [&button, &pop] {

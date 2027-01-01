@@ -191,10 +191,20 @@ pub fn with<T>(f: impl FnOnce(&mut BaseDocument) -> T) -> Option<T> {
     })
 }
 
-thread_local!(static TOUCHED: Cell<bool> = const { Cell::new(false) });
+thread_local! {
+    static TOUCHED: Cell<bool> = const { Cell::new(false) };
+    /// Goes up with each change of the document by the page's logic.
+    static CHANGES: Cell<u64> = const { Cell::new(0) };
+}
 
 /// The page looks different now, or may.
 pub fn touch() {
+    TOUCHED.set(true);
+    CHANGES.set(CHANGES.get() + 1);
+}
+
+/// Only what is drawn on a canvas is another one.
+pub fn drawn() {
     TOUCHED.set(true);
 }
 pub fn take_touched() -> bool {
@@ -455,9 +465,15 @@ fn show_chosen(select: NodeId) {
     set_attr(select, "data-value", &chosen(select).map(option_text).unwrap_or_default());
 }
 
-/// Every menu of the page shows its entry. Before a frame.
+/// Every menu of the page shows its entry. Before a frame, if the document has changed since the last time: to look for them took a tenth of
+/// each frame while a list was scrolled.
 pub fn show_menus() {
-    all(None, "select").into_iter().for_each(show_chosen);
+    thread_local!(static SEEN: Cell<u64> = const { Cell::new(u64::MAX) });
+    if SEEN.get() != CHANGES.get() {
+        let menus: Vec<NodeId> = with(|d| d.selects.iter().copied().collect()).unwrap_or_default();
+        menus.into_iter().for_each(show_chosen);
+        SEEN.set(CHANGES.get());
+    }
 }
 
 fn checked(id: NodeId) -> bool {

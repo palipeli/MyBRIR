@@ -480,7 +480,7 @@ impl LayoutPassState<'_> {
                 .data
                 .downcast_element_mut()
                 .unwrap()
-                .inline_layout_data = Some(inline_layout);
+                .inline_layout_data = Some(inline_layout.stamped());
             return LayoutOutput::from_outer_size(
                 Size::ZERO.maybe_max(container_pb.sum_axes().map(Some)),
             );
@@ -792,7 +792,7 @@ impl LayoutPassState<'_> {
                 .data
                 .downcast_element_mut()
                 .unwrap()
-                .inline_layout_data = Some(inline_layout);
+                .inline_layout_data = Some(inline_layout.stamped());
 
             let measured_size = inputs.known_dimensions.unwrap_or(taffy::Size {
                 width,
@@ -1378,7 +1378,7 @@ impl LayoutPassState<'_> {
             .data
             .downcast_element_mut()
             .unwrap()
-            .inline_layout_data = Some(inline_layout);
+            .inline_layout_data = Some(inline_layout.stamped());
 
         let oof_position_inset = taffy::Rect {
             left: border.left,

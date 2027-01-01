@@ -115,8 +115,14 @@ fn controls(view: &PageView, root: &str) -> Vec<Control> {
         // What is really there at its middle. A label or a box around it may take the click for it.
         let p = seen.center();
         if fault.is_none() && seen.width() > 6.0 && seen.height() > 6.0 {
-            let hit = doc.hit(p.x as f32, p.y as f32).map(|h| h.node_id);
-            let up: Vec<_> = std::iter::successors(hit, |n| doc.get_node(*n).and_then(|n| n.parent)).collect();
+            let above = |p: kurbo::Point| {
+                let hit = doc.hit(p.x as f32, p.y as f32).map(|h| h.node_id);
+                std::iter::successors(hit, |n| doc.get_node(*n).and_then(|n| n.parent)).collect::<Vec<_>>()
+            };
+            // A link that goes on in the next line has its middle between both.
+            let ends = [seen.center(), kurbo::Point::new(seen.x1 - 4.0, seen.y0 + 6.0), kurbo::Point::new(seen.x0 + 4.0, seen.y1 - 6.0)];
+            let wraps = node.and_then(|n| doc.get_node(n)).and_then(|n| n.element_data()).is_some_and(|e| &*e.name.local == "a") && seen.height() > 24.0;
+            let up = ends.into_iter().take(if wraps { 3 } else { 1 }).map(above).find(|up| up.iter().any(|n| Some(*n) == node)).unwrap_or_else(|| above(p));
             let label = |n: &blitz_traits::node_id::NodeId| doc.get_node(*n).and_then(|n| n.element_data()).is_some_and(|e| &*e.name.local == "label");
             // The stage finds its speakers by itself.
             let stage = |n: &blitz_traits::node_id::NodeId| doc.get_node(*n).and_then(|n| n.element_data()).and_then(|e| e.id.as_ref()).is_some_and(|i| &**i == "spatialSpeakerStage");
@@ -132,7 +138,8 @@ fn controls(view: &PageView, root: &str) -> Vec<Control> {
         (c.name, c.tag, c.kind) = (name(&e), e.get("tagName").text().to_lowercase(), e.get("type").text());
         // Its text needs more room than it has. What a rail's button says beside itself is a hint.
         let (needs, has) = (e.get("scrollWidth").number(), e.get("clientWidth").number());
-        if c.fault.is_none() && c.tag == "button" && needs > has + 1.5 && list(&e, ".rail-label").is_empty() {
+        // One without a text may have something that sticks out, as the recorder's ring.
+        if c.fault.is_none() && c.tag == "button" && needs > has + 1.5 && list(&e, ".rail-label").is_empty() && !e.get("textContent").text().trim().is_empty() {
             c.fault = Some(format!("its text needs {needs:.0} and has {has:.0}"));
         }
         c

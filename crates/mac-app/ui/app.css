@@ -342,7 +342,9 @@ input, textarea, #settingsLicenceText, .data-credits, [contenteditable] { user-s
 #settingsGraph { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 #settingsGraph>[data-value="own"] { grid-column: 1 / -1; }
 .set-way { justify-content: flex-start; padding-left: 12px; padding-right: 12px; }
-#settingsSection .lg-modal-card { animation: none; }
+/* What comes into view is moved by the window, in Core Animation (`motion.rs`). With the page's own movement as well, all of it was drawn 55
+   times for each menu that opened. */
+.lg-reveal, .lg-modal-card { animation: none; }
 @media (max-width: 900px) { .set-grid, #settingsSound, #settingsData, #settingsBackup { grid-template-columns: minmax(0, 1fr); } }
 @media (min-width: 901px) and (max-width: 1180px) { #settingsSound { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 /* ---- Headphones: AutoEq's measurements, the third tab beside the graph (owner, 2027-01-01) ----

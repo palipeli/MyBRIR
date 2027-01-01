@@ -205,7 +205,8 @@ fragment Out cover(Corner in [[stage_in]], Out o, constant Draw &d [[buffer(0)]]
     switch (d.what.x) {
     case CLIP: o.clip *= c; return o;
     case UNCLIP: o.clip = 1; return o;
-    case OPEN: if (d.what.w == 1) o.one = 0; else o.two = 0; return o;
+    // Level 0: the page itself, where only a part of it is drawn anew.
+    case OPEN: if (d.what.w == 0) o.page = 0; else if (d.what.w == 1) o.one = 0; else o.two = 0; return o;
     // Empty again: the next group must not bring it once more.
     case CLOSE:
         put(o, d.what.w - 1, (d.what.w == 1 ? o.one : o.two) * d.more.x);

@@ -12,11 +12,12 @@ pub struct Move {
     pub from: (f64, f64),
 }
 
-/// What happened since the last layout. `layout`: the page is arranged in another way, as at a narrower width.
+/// What happened since the last layout. `layout`: the page is arranged in another way, as at a narrower width. `quick`: only a menu came or went.
 #[derive(Default, Debug)]
 pub struct Moves {
     pub list: Vec<Move>,
     pub layout: bool,
+    pub quick: bool,
 }
 
 #[derive(Clone, PartialEq, Default)]
@@ -152,5 +153,6 @@ pub fn moves() -> Moves {
     } else if let (true, Some(_)) = (changed(6), part) {
         add(doc().find("#settingsPanel > .set-body"), (along(part, was.shown[6], 30.0), 0.0));
     }
-    Moves { list, layout: true }
+    let quick = now.wide == was.wide && (0..now.shown.len()).all(|i| i == 4 || now.shown[i] == was.shown[i]);
+    Moves { list, layout: true, quick }
 }

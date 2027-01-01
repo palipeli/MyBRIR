@@ -1,7 +1,13 @@
 //! What a frame draws, as a list of commands, and where two frames differ: only that is drawn anew.
 
-use anyrender::{recording::RenderCommand, PaintScene, Scene};
-use kurbo::{Affine, BezPath, PathEl, Point, Rect, Shape};
+use std::{ops::Range, sync::Arc};
+
+use blitz_dom::NodeId;
+
+use anyrender::{recording::RenderCommand, AntiAliasing, BoxShadowKind, Filter, Glyph, GlyphPixelSnap, MaskMode, NonUniformRoundedRect, NormalizedCoord, PaintRef, PaintScene, RenderContext, Scene};
+use blitz_paint::Again;
+use kurbo::{Affine, BezPath, PathEl, Point, Rect, Shape, Stroke, Vec2};
+use peniko::{BlendMode, Color, Fill, FontData, StyleRef};
 
 use crate::screen::Screen;
 
@@ -10,15 +16,171 @@ use crate::screen::Screen;
 pub struct Frame {
     scene: Scene,
     bounds: Vec<Rect>,
+    /// The same without the layers around each.
+    areas: Vec<Rect>,
     /// Of what can hide something, or lets it through: its form.
     forms: Vec<Option<Form>>,
+    /// The kind of each command, also once it has gone into the next frame.
+    kinds: Vec<u8>,
+    /// What each was in the frame before: its number there, or `NEW`, and how far it has moved since, as a number in `moves`, or `STAYS`.
+    from: Vec<(u32, u32)>,
+    moves: Vec<Vec2>,
+    /// Which frame it is.
+    pub number: u64,
     pub lives: Vec<Live>,
+    /// What can be scrolled.
+    pub scrolls: Vec<Scroll>,
+    /// What is scrolled now, and has layers of its own for that.
+    pub slides: Vec<Slide>,
+    /// All over which something else lies, as it was drawn.
+    holes: Vec<Hole>,
     /// Draws what is hidden, too: for checks.
     pub all: bool,
     /// Instead of the commands, once nothing has moved for some seconds: enough to see which of them are others in the next frame.
     digests: Vec<Digest>,
     /// The few large ones all the same: where such a one becomes another, hardly anything of it may look different.
     large: std::collections::HashMap<usize, RenderCommand>,
+}
+
+const NEW: u32 = u32::MAX;
+/// It is where it was, wherever what is around it has gone: the end of a layer, or a layer as large as the window.
+const STAYS: u32 = u32::MAX;
+
+/// The memory of a frame that is over, for the next one. To get 1 MB and to give it back 60 times a second was a tenth of a scrolled frame.
+#[derive(Default)]
+pub struct Room(Option<Box<Frame>>);
+
+impl Room {
+    /// This frame is over.
+    pub fn take(&mut self, mut f: Frame) {
+        f.scene.commands.clear();
+        f.bounds.clear();
+        f.areas.clear();
+        f.forms.clear();
+        f.kinds.clear();
+        f.from.clear();
+        self.0 = Some(Box::new(Frame { scene: f.scene, bounds: f.bounds, areas: f.areas, forms: f.forms, kinds: f.kinds, from: f.from, ..Default::default() }));
+    }
+}
+
+/// Records a frame. What has not changed since the last one comes from there, command by command, without being copied.
+pub struct Recorder<'a> {
+    new: Frame,
+    old: &'a mut Frame,
+}
+
+impl Recorder<'_> {
+    /// What the commands drawn since the last time cover.
+    fn measure(&mut self) {
+        let f = &mut self.new;
+        for c in &f.scene.commands[f.areas.len()..] {
+            f.areas.push(area(c));
+            f.forms.push(form_of(c));
+            f.kinds.push(kind(c));
+            f.from.push((NEW, 0));
+        }
+    }
+}
+
+/// Where a command is drawn.
+fn place_of(c: &mut RenderCommand) -> Option<&mut Affine> {
+    Some(match c {
+        RenderCommand::PushLayer(c) => &mut c.transform,
+        RenderCommand::PushClipLayer(c) => &mut c.transform,
+        RenderCommand::PushMaskLayer(c) => &mut c.transform,
+        RenderCommand::PopLayer => return None,
+        RenderCommand::Stroke(c) => &mut c.transform,
+        RenderCommand::Fill(c) => &mut c.transform,
+        RenderCommand::GlyphRun(c) => &mut c.transform,
+        RenderCommand::BoxShadow(c) => &mut c.transform,
+    })
+}
+
+/// The same, but for what numbers are rounded, if the first one goes so far.
+fn alike(a: &RenderCommand, b: &RenderCommand, by: Vec2) -> bool {
+    if kind(a) != kind(b) {
+        return false;
+    }
+    let (mut a, mut b) = (a.clone(), b.clone());
+    match (place_of(&mut a), place_of(&mut b)) {
+        (Some(p), Some(q)) if (Affine::translate(by) * *p).as_coeffs().iter().zip(q.as_coeffs()).all(|(p, q)| (p - q).abs() < 1e-6) => *p = *q,
+        _ => {}
+    }
+    a == b
+}
+
+/// A layer as large as the window, for what is drawn within it apart from the rest: it stays when that moves.
+fn stays(c: &RenderCommand) -> bool {
+    matches!(c, RenderCommand::PopLayer) || matches!(c, RenderCommand::PushLayer(l) if l.transform == Affine::IDENTITY)
+}
+
+impl Again for Recorder<'_> {
+    fn count(&self) -> usize {
+        self.new.scene.commands.len()
+    }
+    fn again(&mut self, from: Range<usize>, by: Vec2) {
+        self.measure();
+        let f = &mut self.new;
+        let way = f.moves.iter().rposition(|m| *m == by).unwrap_or_else(|| {
+            f.moves.push(by);
+            f.moves.len() - 1
+        }) as u32;
+        for i in from {
+            // A place of it stays there, for the comparison: its kind and where it was.
+            let mut c = std::mem::replace(&mut self.old.scene.commands[i], RenderCommand::PopLayer);
+            let stays = stays(&c);
+            let by = if stays { Vec2::ZERO } else { by };
+            if by != Vec2::ZERO {
+                if let Some(at) = place_of(&mut c) {
+                    *at = Affine::translate(by) * *at;
+                }
+            }
+            f.scene.commands.push(c);
+            f.areas.push(self.old.areas[i] + by);
+            f.forms.push(self.old.forms[i].map(|f| Form { all: f.all + by, inner: f.inner + by }));
+            f.kinds.push(self.old.kinds[i]);
+            f.from.push((i as u32, if stays { STAYS } else { way }));
+        }
+    }
+    fn scrolled(&mut self, node: NodeId, content: Range<usize>, by: Vec2) {
+        self.new.scrolls.push(Scroll { node, from: content.start, to: content.end, by });
+    }
+}
+
+impl RenderContext for Recorder<'_> {}
+
+/// All to the scene.
+impl PaintScene for Recorder<'_> {
+    fn reset(&mut self) {
+        self.new = Frame { moves: vec![Vec2::ZERO], ..Default::default() };
+    }
+    fn push_layer(&mut self, fill: Fill, blend: impl Into<BlendMode>, alpha: f32, transform: Affine, clip: &impl Shape, filter: Option<Arc<Filter>>, backdrop_filter: Option<Arc<Filter>>) {
+        self.new.scene.push_layer(fill, blend, alpha, transform, clip, filter, backdrop_filter);
+    }
+    fn push_clip_layer(&mut self, fill: Fill, transform: Affine, clip: &impl Shape) {
+        self.new.scene.push_clip_layer(fill, transform, clip);
+    }
+    fn push_mask_layer(&mut self, fill: Fill, mode: MaskMode, transform: Affine, clip: &impl Shape) {
+        self.new.scene.push_mask_layer(fill, mode, transform, clip);
+    }
+    fn pop_layer(&mut self) {
+        self.new.scene.pop_layer();
+    }
+    fn stroke<'a>(&mut self, style: &Stroke, transform: Affine, brush: impl Into<PaintRef<'a>>, brush_transform: Option<Affine>, shape: &impl Shape, anti_aliasing: AntiAliasing) {
+        self.new.scene.stroke(style, transform, brush, brush_transform, shape, anti_aliasing);
+    }
+    fn fill<'a>(&mut self, style: Fill, transform: Affine, brush: impl Into<PaintRef<'a>>, brush_transform: Option<Affine>, shape: &impl Shape, anti_aliasing: AntiAliasing) {
+        self.new.scene.fill(style, transform, brush, brush_transform, shape, anti_aliasing);
+    }
+    fn draw_glyphs<'a, 's: 'a>(
+        &'s mut self, font: &'a FontData, font_size: f32, pixel_snap: GlyphPixelSnap, normalized_coords: &'a [NormalizedCoord], embolden: Vec2, style: impl Into<StyleRef<'a>>, brush: impl Into<PaintRef<'a>>,
+        brush_alpha: f32, transform: Affine, glyph_transform: Option<Affine>, glyphs: impl Iterator<Item = Glyph> + Clone, anti_aliasing: AntiAliasing,
+    ) {
+        self.new.scene.draw_glyphs(font, font_size, pixel_snap, normalized_coords, embolden, style, brush, brush_alpha, transform, glyph_transform, glyphs, anti_aliasing);
+    }
+    fn draw_box_shadow(&mut self, transform: Affine, box_shape: &NonUniformRoundedRect, offset: Vec2, spread: f64, std_dev: f64, color: Color, kind: BoxShadowKind) {
+        self.new.scene.draw_box_shadow(transform, box_shape, offset, spread, std_dev, color, kind);
+    }
 }
 
 /// A command, for comparing: the kind, and a sum over all it consists of.
@@ -76,12 +238,15 @@ impl std::fmt::Write for Sum {
     }
 }
 
+/// Those before it open a layer.
+const POP: u8 = 3;
+
 fn kind(c: &RenderCommand) -> u8 {
     match c {
         RenderCommand::PushLayer(_) => 0,
         RenderCommand::PushClipLayer(_) => 1,
         RenderCommand::PushMaskLayer(_) => 2,
-        RenderCommand::PopLayer => 3,
+        RenderCommand::PopLayer => POP,
         RenderCommand::Stroke(_) => 4,
         RenderCommand::Fill(_) => 5,
         RenderCommand::GlyphRun(_) => 6,
@@ -146,19 +311,90 @@ pub struct Live {
 }
 
 impl Live {
-    /// The commands that lie on it.
-    pub fn on_top(&self) -> Which {
-        Which::After(self.at)
+    pub fn over(&self) -> Hole {
+        Hole { area: self.hole, begins: self.at, ends: self.at + 1 }
     }
 }
 
-/// Which commands are drawn.
+/// Something that can be scrolled: the command that clips its content and the one that ends this, and how far it is scrolled, in device
+/// pixels.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Which {
-    All,
-    Before(usize),
-    /// In the layers that are open there.
-    After(usize),
+pub struct Scroll {
+    pub node: NodeId,
+    from: usize,
+    to: usize,
+    pub by: Vec2,
+}
+
+/// One that lies over the page's picture in layers of its own, for it is scrolled right now (`slide.rs`). `hole`: where it is seen.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Slide {
+    pub node: NodeId,
+    from: usize,
+    to: usize,
+    pub by: Vec2,
+    pub hole: Rect,
+}
+
+impl Slide {
+    pub fn over(&self) -> Hole {
+        Hole { area: self.hole, begins: self.from, ends: self.to + 1 }
+    }
+
+    /// What is in it.
+    pub fn content(&self) -> Which {
+        Which { from: self.from + 1, until: self.to }
+    }
+
+    /// The same one in another frame: what it shows of it has only moved, if anything.
+    fn goes_on(&self, next: &Slide) -> bool {
+        self.node == next.node && self.hole == next.hole
+    }
+}
+
+/// A part of the window over which something of its own lies. The page's picture ends there before the command `begins`; what comes from
+/// `ends` on lies on top again.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Hole {
+    pub area: Rect,
+    begins: usize,
+    pub ends: usize,
+}
+
+/// Which commands are drawn, in the layers that are open there.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Which {
+    from: usize,
+    until: usize,
+}
+
+impl Which {
+    pub const ALL: Which = Which { from: 0, until: usize::MAX };
+}
+
+/// Where a frame looks different from the last one.
+pub struct Changes {
+    /// The page's picture, or what lies on top of something.
+    pub page: Vec<Rect>,
+    /// For each of `Frame::slides` its content, if it was there before; else all of it is new. What has only moved with it is not in it.
+    pub slides: Vec<Option<Vec<Rect>>>,
+}
+
+/// Areas become one if that adds little, so that hardly anything is drawn twice.
+#[derive(Default)]
+struct Dirty(Vec<Rect>);
+
+impl Dirty {
+    fn mark(&mut self, r: Rect) {
+        if r.area() <= 0.0 {
+            return;
+        }
+        let mut r = r;
+        while let Some(i) = self.0.iter().position(|d| d.overlaps(r) && d.union(r).area() <= 1.3 * (d.area() + r.area() - d.intersect(r).area())) {
+            r = r.union(self.0.swap_remove(i));
+        }
+        self.0.push(r);
+    }
 }
 
 fn area(c: &RenderCommand) -> Rect {
@@ -210,6 +446,16 @@ fn form(shape: &BezPath, at: Affine) -> Option<Form> {
     let round = ((bounds.area() - area).max(0.0) / (1.0 - std::f64::consts::FRAC_PI_4)).sqrt();
     let inner = bounds.inset(-0.3 * round);
     Some(Form { all: at.transform_rect_bbox(bounds), inner: at.transform_rect_bbox(inner) })
+}
+
+/// Of what can hide something, or lets it through.
+fn form_of(c: &RenderCommand) -> Option<Form> {
+    match c {
+        RenderCommand::PushClipLayer(c) => form(&c.clip, c.transform),
+        RenderCommand::PushLayer(c) if c.alpha >= 0.998 && c.blend == Default::default() && c.filter.is_none() && c.backdrop_filter.is_none() => form(&c.clip, c.transform),
+        RenderCommand::Fill(c) if opaque(&c.brush) => form(&c.shape, c.transform),
+        _ => None,
+    }
 }
 
 /// Where one shape differs from another with the same kinds of parts, if one becomes the other: what its sides pass over. A
@@ -282,51 +528,240 @@ fn between(a: &RenderCommand, b: &RenderCommand) -> Option<Vec<Rect>> {
     }
 }
 
+/// A frame and the one before it.
+struct Pairs<'a> {
+    old: &'a Frame,
+    new: &'a Frame,
+    /// Of the new one, if of the old one there is no more.
+    digests: Vec<Digest>,
+}
+
+impl Pairs<'_> {
+    /// Whether a command of the old frame is still there. Of what has gone into the new one only the place is left.
+    fn there(&self, i: usize) -> bool {
+        self.old.kinds[i] == POP || !matches!(self.old.scene.commands[i], RenderCommand::PopLayer)
+    }
+
+    /// The same, apart from having gone so far.
+    fn same(&self, i: usize, j: usize, by: Vec2) -> bool {
+        if !self.digests.is_empty() {
+            return self.old.digests[i] == self.digests[j];
+        }
+        if self.old.kinds[i] == POP || self.new.kinds[j] == POP {
+            return self.old.kinds[i] == self.new.kinds[j];
+        }
+        let (from, way) = self.new.from[j];
+        if from != NEW {
+            return from as usize == i && (way == STAYS || self.new.moves[way as usize] == by);
+        }
+        if !self.there(i) {
+            return false;
+        }
+        let (a, b) = (&self.old.scene.commands[i], &self.new.scene.commands[j]);
+        a == b || by != Vec2::ZERO && !stays(a) && alike(a, b, by)
+    }
+
+    /// Where one differs from the other, if that is known and less than both.
+    fn between(&self, i: usize, j: usize) -> Option<Vec<Rect>> {
+        let b = &self.new.scene.commands[j];
+        if !self.digests.is_empty() {
+            // Of a small one that is another now all is drawn anew: what it was is not known any more. That is for one frame.
+            return between(self.old.large.get(&i)?, b);
+        }
+        self.there(i).then(|| between(&self.old.scene.commands[i], b)).flatten()
+    }
+
+    /// Marks where these commands look different from those, which have gone so far if nothing else has changed. Which command was which is
+    /// known of all that were taken over; what lies between two of them is compared.
+    fn compare(&self, a: Range<usize>, b: Range<usize>, by: Vec2, dirty: &mut Dirty) {
+        let (mut i, mut j) = (a.start, b.start);
+        for t in b.clone() {
+            let s = self.new.from[t].0;
+            if s == NEW || !(i..a.end).contains(&(s as usize)) {
+                continue;
+            }
+            self.gap(i..s as usize, j..t, by, dirty);
+            (i, j) = (s as usize, t);
+            if !self.same(i, j, by) {
+                dirty.mark(self.old.bounds[i] + by);
+                dirty.mark(self.new.bounds[j]);
+            }
+            (i, j) = (i + 1, j + 1);
+        }
+        self.gap(i..a.end, j..b.end, by, dirty);
+    }
+
+    fn gap(&self, a: Range<usize>, b: Range<usize>, by: Vec2, dirty: &mut Dirty) {
+        if a.is_empty() && b.is_empty() {
+            return;
+        }
+        let (old, new) = (&self.old.bounds, &self.new.bounds);
+        let same = |i: usize, j: usize| self.same(i, j, by);
+        // One command in the place of another: all of both, or only what lies between them.
+        let pair = |i: usize, j: usize, dirty: &mut Dirty| match if by == Vec2::ZERO { self.between(i, j) } else { None } {
+            Some(list) => {
+                let seen = old[i].union(new[j]);
+                list.iter().for_each(|r| dirty.mark(r.intersect(seen)));
+            }
+            None => {
+                dirty.mark(old[i] + by);
+                dirty.mark(new[j]);
+            }
+        };
+        // Alike at the beginning and at the end; what lies between is compared one by one.
+        let most = a.len().min(b.len());
+        let start = (0..most).take_while(|&k| same(a.start + k, b.start + k)).count();
+        let end = (1..=most - start).take_while(|&k| same(a.end - k, b.end - k)).count();
+        let (a_end, b_end) = (a.end - end, b.end - end);
+        let (mut i, mut j) = (a.start + start, b.start + start);
+        let as_many = a_end - i == b_end - j;
+        let mut plain: Vec<(&[Rect], &[Rect])> = Vec::new();
+        while i < a_end && j < b_end {
+            if same(i, j) {
+                (i, j) = (i + 1, j + 1);
+                continue;
+            }
+            if as_many {
+                pair(i, j, dirty);
+                (i, j) = (i + 1, j + 1);
+                continue;
+            }
+            // Something came or went: where both go on alike, if that is near; else where they go on with the same kinds.
+            const LOOK: usize = 48;
+            let near = |same: &dyn Fn(usize, usize) -> bool| (0..LOOK).find_map(|d| (0..=d).map(|x| (i + x, j + d - x)).find(|&(p, q)| same(p, q)));
+            let both = |p: usize, q: usize| p + 1 < a_end && q + 1 < b_end && same(p, q) && same(p + 1, q + 1);
+            let like = |p: usize, q: usize| p + 4 < a_end && q + 4 < b_end && self.old.kinds[p..p + 5] == self.new.kinds[q..q + 5];
+            let Some((p, q)) = near(&like).or_else(|| near(&both)) else { break };
+            plain.push((&old[i..p], &new[j..q]));
+            if !same(p, q) {
+                pair(p, q, dirty);
+            }
+            (i, j) = (p + 1, q + 1);
+        }
+        plain.push((&old[i..a_end], &new[j..b_end]));
+        for (gone, come) in plain {
+            gone.iter().for_each(|r| dirty.mark(*r + by));
+            come.iter().for_each(|r| dirty.mark(*r));
+        }
+    }
+}
+
 impl Frame {
     pub fn record(draw: impl FnOnce(&mut Scene)) -> Frame {
-        let mut scene = Scene::new();
-        draw(&mut scene);
-        // Kept until the next one: 0.3 MB less.
-        scene.commands.shrink_to_fit();
+        Frame::record_after(&mut Frame::default(), &mut Room::default(), |r| draw(&mut r.new.scene))
+    }
+
+    /// The commands that `draw` takes over from `old` are gone there; it can still be compared with.
+    pub fn record_after(old: &mut Frame, room: &mut Room, draw: impl FnOnce(&mut Recorder)) -> Frame {
+        let mut r = Recorder { new: room.0.take().map_or_else(Frame::default, |f| *f), old };
+        r.new.moves = vec![Vec2::ZERO];
+        draw(&mut r);
+        r.measure();
+        let mut f = r.new;
         // Nothing is seen outside the layers around it.
         let mut around: Vec<Rect> = Vec::new();
         let everywhere = Rect::new(-1e6, -1e6, 1e6, 1e6);
-        let bounds = scene
-            .commands
-            .iter()
-            .map(|c| {
-                let within = around.last().copied().unwrap_or(everywhere);
-                match c {
-                    RenderCommand::PopLayer => around.pop().unwrap_or(Rect::ZERO),
-                    RenderCommand::PushLayer(_) | RenderCommand::PushClipLayer(_) | RenderCommand::PushMaskLayer(_) => {
-                        let r = area(c).intersect(within);
+        f.bounds.extend(f.kinds.iter().zip(&f.areas).map(|(k, area)| {
+            let within = around.last().copied().unwrap_or(everywhere);
+            match *k {
+                POP => around.pop().unwrap_or(Rect::ZERO),
+                k => {
+                    let r = area.intersect(within);
+                    if k < POP {
                         around.push(r);
-                        r
                     }
-                    c => area(c).intersect(within),
+                    r
                 }
-            })
-            .collect();
-        let forms = scene.commands.iter().map(|c| match c {
-            RenderCommand::PushClipLayer(c) => form(&c.clip, c.transform),
-            RenderCommand::PushLayer(c) if c.alpha >= 0.998 && c.blend == Default::default() && c.filter.is_none() && c.backdrop_filter.is_none() => form(&c.clip, c.transform),
-            RenderCommand::Fill(c) if opaque(&c.brush) => form(&c.shape, c.transform),
-            _ => None,
-        }).collect();
-        let mut frame = Frame { scene, bounds, forms, lives: Vec::new(), all: false, digests: Vec::new(), large: Default::default() };
-        frame.lives = frame.scene.commands.iter().zip(&frame.bounds).enumerate().filter_map(|(at, (c, seen))| {
+            }
+        }));
+        thread_local!(static NUMBER: std::cell::Cell<u64> = const { std::cell::Cell::new(0) });
+        NUMBER.set(NUMBER.get() + 1);
+        f.number = NUMBER.get();
+        f.lives = f.scene.commands.iter().zip(&f.bounds).enumerate().filter_map(|(at, (c, seen))| {
             let RenderCommand::Fill(c) = c else { return None };
             let anyrender::Paint::Solid(colour) = &c.brush else { return None };
+            let slot = webish::canvas::marked(colour)?;
             let all = c.transform.transform_rect_bbox(c.shape.bounding_box());
             let hole = all.intersect(*seen);
             let hole = Rect::new(hole.x0.floor(), hole.y0.floor(), hole.x1.ceil(), hole.y1.ceil());
-            Some(Live { slot: webish::canvas::marked(colour)?, at, all, hole })
+            Some(Live { slot, at, all, hole })
         }).filter(|l| l.hole.width() > 0.0 && l.hole.height() > 0.0).collect();
-        frame
+        f.dig();
+        f
+    }
+
+    fn dig(&mut self) {
+        self.holes = self.lives.iter().map(Live::over).chain(self.slides.iter().map(Slide::over)).collect();
+        self.holes.sort_by_key(|h| h.begins);
+    }
+
+    /// These are scrolled, the last one first: they get layers of their own, where that is possible.
+    pub fn let_slide(&mut self, wanted: &[NodeId]) {
+        for node in wanted {
+            let Some(s) = self.scrolls.iter().find(|s| s.node == *node).copied() else { continue };
+            // One within another moves with that.
+            if self.slides.iter().any(|t| t.from <= s.to && s.from <= t.to) {
+                continue;
+            }
+            if let Some(hole) = self.plain(&s) {
+                self.slides.push(Slide { node: s.node, from: s.from, to: s.to, by: s.by, hole });
+            }
+        }
+        self.slides.sort_by_key(|s| s.from);
+        self.dig();
+    }
+
+    /// Where a scrolled area is seen, if that is a plain box on whole pixels, nothing around it changes how its content looks, and nothing
+    /// in it has layers of its own.
+    fn plain(&self, s: &Scroll) -> Option<Rect> {
+        /// Device pixels below which it is not worth it.
+        const LEAST: f64 = 10_000.0;
+        if self.lives.iter().any(|l| s.from < l.at && l.at < s.to) {
+            return None;
+        }
+        let mut open: Vec<usize> = Vec::new();
+        for i in 0..=s.from {
+            match self.kinds[i] {
+                POP => drop(open.pop()),
+                k if k < POP => open.push(i),
+                _ => {}
+            }
+        }
+        let mut hole = Rect::new(-1e6, -1e6, 1e6, 1e6);
+        for &i in &open {
+            hole = hole.intersect(self.forms[i]?.all);
+        }
+        let whole = hole.round();
+        let off = |a: f64, b: f64| (a - b).abs() > 1e-3;
+        if off(hole.x0, whole.x0) || off(hole.y0, whole.y0) || off(hole.x1, whole.x1) || off(hole.y1, whole.y1) || whole.area() < LEAST {
+            return None;
+        }
+        let inside = whole.inset(-0.01);
+        open.iter().all(|&i| match &self.scene.commands[i] {
+            RenderCommand::PushClipLayer(c) => self.holds(i, &c.clip, c.transform, inside),
+            RenderCommand::PushLayer(c) => self.holds(i, &c.clip, c.transform, inside),
+            _ => false,
+        }).then_some(whole)
+    }
+
+    /// How high the layers of a hole lie: above what comes before it. What lies on top of it is half a step higher.
+    pub fn height(&self, h: &Hole) -> f64 {
+        1.0 + 0.01 * self.holes.iter().filter(|o| o.begins < h.begins).count() as f64
     }
 
     pub fn len(&self) -> usize {
         self.bounds.len()
+    }
+
+    /// For checks: where this is not the same as `other`, which was recorded from nothing. Places may differ by what numbers are rounded.
+    pub fn differs(&self, other: &Frame) -> Option<String> {
+        let (a, b) = (&self.scene.commands, &other.scene.commands);
+        let at = (0..a.len().max(b.len())).find(|&i| !a.get(i).zip(b.get(i)).is_some_and(|(x, y)| alike(x, y, Vec2::ZERO)))?;
+        let tell = |c: Option<&RenderCommand>| c.map_or("nothing".into(), |c| {
+            let (r, mut c) = (area(c), c.clone());
+            format!("{} at {:.1},{:.1} {:.1}x{:.1} by {:?}: {}", ["layer", "clip", "mask", "end", "line", "fill", "text", "shadow"][kind(&c) as usize], r.x0, r.y0, r.width(), r.height(), place_of(&mut c).map(|t| t.as_coeffs()), format!("{c:?}").chars().take(260).collect::<String>())
+        });
+        Some(format!("command {at} of {}/{}: {} instead of {}", a.len(), b.len(), tell(a.get(at)), tell(b.get(at))))
     }
 
     /// The commands go, 2 MB. It cannot be drawn any more, only compared with.
@@ -346,7 +781,7 @@ impl Frame {
             let commands = std::mem::take(&mut self.scene).commands;
             self.large = commands.into_iter().zip(&self.bounds).enumerate().filter(|(_, (c, r))| r.area() > LARGE && few(c)).map(|(i, (c, _))| (i, c)).collect();
             self.large.shrink_to_fit();
-            self.forms = Vec::new();
+            (self.forms, self.areas, self.from, self.moves) = Default::default();
         }
     }
 
@@ -357,11 +792,10 @@ impl Frame {
 
     /// The first command that is seen in `area`, and the one before which it ends.
     pub fn range(&self, area: Rect, which: Which) -> (usize, usize) {
-        let until = if let Which::Before(at) = which { at } else { self.len() };
-        let from = match which {
-            Which::After(at) => at + 1,
-            _ if self.all => 0,
-            _ => self.seen_from(area, until),
+        let until = which.until.min(self.len());
+        let from = match which.from {
+            0 if !self.all => self.seen_from(area, until),
+            from => from,
         };
         (from, until)
     }
@@ -370,101 +804,74 @@ impl Frame {
         self.len() == 0
     }
 
-    /// Areas that look different after `old`, few and possibly larger than needed.
-    pub fn changed_from(&self, old: &Frame) -> Vec<Rect> {
-        if !old.digests.is_empty() {
-            let new: Vec<Digest> = self.scene.commands.iter().map(digest).collect();
-            // Of a small one that is another now all is drawn anew: what it was is not known any more. That is for one frame.
-            return self.changed(old, &old.digests, &new, |d| d.0, |i, j| between(old.large.get(&i)?, &self.scene.commands[j]));
-        }
-        self.changed(old, &old.scene.commands, &self.scene.commands, kind, |i, j| between(&old.scene.commands[i], &self.scene.commands[j]))
+    /// Its commands are gone (`rest`).
+    pub fn rests(&self) -> bool {
+        !self.digests.is_empty()
     }
 
-    fn changed<C: PartialEq>(&self, old: &Frame, a: &[C], b: &[C], kind: impl Fn(&C) -> u8, between: impl Fn(usize, usize) -> Option<Vec<Rect>>) -> Vec<Rect> {
-        let mut dirty: Vec<Rect> = Vec::new();
-        let mut mark = |r: Rect| {
-            if r.area() <= 0.0 {
-                return;
+    /// Areas that look different after `old`, few and possibly larger than needed.
+    pub fn changed_from(&self, old: &Frame) -> Vec<Rect> {
+        self.changes(old).page
+    }
+
+    /// The same, with what is scrolled by itself.
+    pub fn changes(&self, old: &Frame) -> Changes {
+        let digests: Vec<Digest> = if old.digests.is_empty() { Vec::new() } else { self.scene.commands.iter().map(digest).collect() };
+        let pairs = Pairs { old, new: self, digests };
+        let mut page = Dirty::default();
+        let was: Vec<Option<&Slide>> = self.slides.iter().map(|s| old.slides.iter().find(|o| o.goes_on(s))).collect();
+        // Where one begins or ends, all of its place.
+        self.slides.iter().zip(&was).filter(|(_, was)| was.is_none()).for_each(|(s, _)| page.mark(s.hole));
+        old.slides.iter().filter(|o| !self.slides.iter().any(|s| o.goes_on(s))).for_each(|o| page.mark(o.hole));
+        let (mut i, mut j) = (0, 0);
+        let slides = self.slides.iter().zip(was).map(|(s, was)| {
+            // In another order than before: all of it is drawn anew.
+            let o = was?;
+            if o.from + 1 < i || s.from + 1 < j {
+                return Some(vec![s.hole]);
             }
-            let mut r = r;
-            // Areas become one if that adds little, so that hardly anything is drawn twice.
-            while let Some(i) = dirty.iter().position(|d| d.overlaps(r) && d.union(r).area() <= 1.3 * (d.area() + r.area() - d.intersect(r).area())) {
-                r = r.union(dirty.swap_remove(i));
-            }
-            dirty.push(r);
-        };
-        // One command in the place of another: all of both, or only what lies between them.
-        let mut pair = |i: usize, j: usize| match between(i, j) {
-            Some(list) => {
-                let seen = old.bounds[i].union(self.bounds[j]);
-                list.iter().for_each(|r| mark(r.intersect(seen)));
-            }
-            None => {
-                mark(old.bounds[i]);
-                mark(self.bounds[j]);
-            }
-        };
-        // Alike at the beginning and at the end; what lies between is compared one by one.
-        let start = a.iter().zip(b).take_while(|(x, y)| x == y).count();
-        let rest = a.len().min(b.len()) - start;
-        let end = a.iter().rev().zip(b.iter().rev()).take(rest).take_while(|(x, y)| x == y).count();
-        let (a_end, b_end) = (a.len() - end, b.len() - end);
-        let (mut i, mut j) = (start, start);
-        let mut plain: Vec<&Rect> = Vec::new();
-        while i < a_end && j < b_end {
-            if a[i] == b[j] {
-                (i, j) = (i + 1, j + 1);
-                continue;
-            }
-            if a_end == b_end {
-                pair(i, j);
-                (i, j) = (i + 1, j + 1);
-                continue;
-            }
-            // Something came or went: where both go on alike, if that is near; else where they go on with the same kinds.
-            const LOOK: usize = 48;
-            let near = |same: &dyn Fn(usize, usize) -> bool| (0..LOOK).find_map(|d| (0..=d).map(|x| (i + x, j + d - x)).find(|&(p, q)| same(p, q)));
-            let same = |p: usize, q: usize| p + 1 < a_end && q + 1 < b_end && a[p] == b[q] && a[p + 1] == b[q + 1];
-            let like = |p: usize, q: usize| p + 4 < a_end && q + 4 < b_end && (0..5).all(|k| kind(&a[p + k]) == kind(&b[q + k]));
-            let Some((p, q)) = near(&like).or_else(|| near(&same)) else { break };
-            plain.extend(old.bounds[i..p].iter().chain(&self.bounds[j..q]));
-            if a[p] != b[q] {
-                pair(p, q);
-            }
-            (i, j) = (p + 1, q + 1);
-        }
-        plain.extend(old.bounds[i..a_end].iter().chain(&self.bounds[j..b_end]));
-        plain.into_iter().for_each(|r| mark(*r));
-        dirty
+            let mut own = Dirty::default();
+            pairs.compare(i..o.from + 1, j..s.from + 1, Vec2::ZERO, &mut page);
+            pairs.compare(o.from + 1..o.to, s.from + 1..s.to, o.by - s.by, &mut own);
+            (i, j) = (o.to, s.to);
+            Some(own.0)
+        }).collect();
+        pairs.compare(i..old.kinds.len(), j..self.kinds.len(), Vec2::ZERO, &mut page);
+        Changes { page: page.0, slides }
     }
 
     /// Draws what can be seen within `area`.
     pub fn draw(&self, screen: &mut Screen, area: Rect) {
-        self.draw_timed(screen, area, Which::All, None);
+        self.draw_timed(screen, area, Which::ALL, None);
     }
 
     /// `area` in parts, each with what the page's own picture shows there.
     pub fn parts(&self, area: Rect) -> Vec<(Rect, Which)> {
-        let mut out = vec![(area, Which::All)];
-        for l in &self.lives {
+        self.parts_from(area, 0)
+    }
+
+    /// The same for what comes from this command on, as it is on top of a hole that ends there: up to the next one above.
+    pub fn parts_from(&self, area: Rect, from: usize) -> Vec<(Rect, Which)> {
+        let mut out = vec![(area, Which { from, until: usize::MAX })];
+        for h in self.holes.iter().filter(|h| h.begins >= from) {
             out = out.into_iter().flat_map(|(r, which)| {
-                let i = r.intersect(l.hole);
-                if which != Which::All || i.width() <= 0.0 || i.height() <= 0.0 {
+                let i = r.intersect(h.area);
+                if which.until != usize::MAX || i.width() <= 0.0 || i.height() <= 0.0 {
                     return vec![(r, which)];
                 }
                 let around = [Rect::new(r.x0, r.y0, r.x1, i.y0), Rect::new(r.x0, i.y1, r.x1, r.y1), Rect::new(r.x0, i.y0, i.x0, i.y1), Rect::new(i.x1, i.y0, r.x1, i.y1)];
-                let mut all: Vec<_> = around.into_iter().filter(|r| r.width() > 0.0 && r.height() > 0.0).map(|r| (r, Which::All)).collect();
-                all.push((i, Which::Before(l.at)));
+                let mut all: Vec<_> = around.into_iter().filter(|r| r.width() > 0.0 && r.height() > 0.0).map(|r| (r, which)).collect();
+                all.push((i, Which { from, until: h.begins }));
                 all
             }).collect();
         }
         out
     }
 
-    /// Where something lies on top of a live canvas, on whole pixels; the areas do not overlap.
-    pub fn on_top(&self, l: &Live) -> Vec<Rect> {
+    /// Where something lies on top of a hole, on whole pixels; the areas do not overlap.
+    pub fn on_top(&self, h: &Hole) -> Vec<Rect> {
         let mut out: Vec<Rect> = Vec::new();
-        for (c, r) in self.scene.commands.iter().zip(&self.bounds).skip(l.at + 1) {
+        for (i, (c, r)) in self.scene.commands.iter().zip(&self.bounds).enumerate().skip(h.ends) {
             let nothing = match c {
                 RenderCommand::PushLayer(_) | RenderCommand::PushClipLayer(_) | RenderCommand::PushMaskLayer(_) | RenderCommand::PopLayer => true,
                 RenderCommand::Fill(c) => matches!(&c.brush, anyrender::Paint::Solid(c) if c.components[3] <= 0.0),
@@ -472,8 +879,9 @@ impl Frame {
                 RenderCommand::BoxShadow(c) => c.color.components[3] <= 0.0,
                 _ => false,
             };
-            let r = r.intersect(l.hole);
-            if nothing || r.width() <= 0.0 || r.height() <= 0.0 {
+            let r = r.intersect(h.area);
+            // What is scrolled has layers of its own.
+            if nothing || r.width() <= 0.0 || r.height() <= 0.0 || self.slides.iter().any(|s| s.from < i && i < s.to) {
                 continue;
             }
             let mut r = Rect::new(r.x0.floor(), r.y0.floor(), r.x1.ceil(), r.y1.ceil());
@@ -483,11 +891,6 @@ impl Frame {
             out.push(r);
         }
         out
-    }
-
-    /// What lies on top of a live canvas within `area`.
-    pub fn draw_on_top(&self, screen: &mut Screen, l: &Live, area: Rect) {
-        self.draw_timed(screen, area, Which::After(l.at), None);
     }
 
     /// The last command that hides all before it in `area`: a solid fill, in nothing but plain clips
@@ -614,18 +1017,86 @@ mod tests {
         assert_eq!((l.slot, l.all, l.hole), (2, rect(20.0, 20.0, 50.0, 90.0), rect(20.0, 20.0, 50.0, 61.0)));
         let (res, all) = (crate::screen::Resources::default(), rect(0.0, 0.0, 100.0, 100.0));
         let whole = crate::screen::picture(100, 100, &res, |s| f.draw(s, all));
-        let tops = f.on_top(&l);
+        let tops = f.on_top(&l.over());
         assert_eq!(tops.len(), 2);
         let parted = crate::screen::picture(100, 100, &res, |s| {
             for (r, which) in f.parts(all) {
                 s.within(r, |s| f.draw_timed(s, r, which, None));
             }
-            for r in tops {
-                s.within(r, |s| f.draw_on_top(s, &l, r));
+            for (r, which) in tops.into_iter().flat_map(|r| f.parts_from(r, l.over().ends)) {
+                s.within(r, |s| f.draw_timed(s, r, which, None));
             }
         });
         let far = whole.iter().zip(&parted).map(|(a, b)| a.abs_diff(*b)).max();
         assert!(far <= Some(1), "{far:?}");
+    }
+
+    /// A list that is scrolled: what has only moved with it is not dirty, what is another one is, and the page around it stays. All of its
+    /// parts together are what is drawn at once.
+    #[test]
+    fn what_is_scrolled_has_only_moved() {
+        let list = NodeId::from_u64(7);
+        let all = Rect::new(0.0, 0.0, 300.0, 400.0);
+        let row = |s: &mut Scene, y: f64, c: u8| {
+            s.fill(Fill::NonZero, Affine::translate((40.0, y)), Color::new([0.1, c as f32 / 20.0, 0.5, 0.6]), None, &Rect::new(0.0, 0.0, 200.0, 24.0), AntiAliasing::Enabled);
+            s.fill(Fill::NonZero, Affine::translate((50.0, y + 6.0)), Color::from_rgb8(200, 10 * c, 9), None, &kurbo::Circle::new((6.0, 6.0), 6.0), AntiAliasing::Enabled);
+        };
+        // `marked`: a row that looks different. `old`: takes its rows from there.
+        let record = |old: &mut Frame, was: f64, by: f64, marked: Option<u8>| {
+            let taken = !old.is_empty();
+            let mut room = Room::default();
+            let rows = move |by: f64| (0..30u8).filter(move |i| (*i as f64 * 30.0 - by + 24.0) > 0.0 && (*i as f64 * 30.0 - by) < 300.0);
+            Frame::record_after(old, &mut room, |r| {
+                r.fill(Fill::NonZero, Affine::IDENTITY, Color::from_rgb8(20, 30, 60), None, &all, AntiAliasing::Enabled);
+                let from = r.count();
+                r.push_clip_layer(Fill::NonZero, Affine::IDENTITY, &Rect::new(20.0, 50.0, 280.0, 350.0));
+                for i in rows(by) {
+                    let known = rows(was).position(|k| k == i).filter(|_| taken && marked != Some(i));
+                    match known {
+                        // Two commands a row, after the ground and the clip.
+                        Some(k) => r.again(2 + 2 * k..4 + 2 * k, Vec2::new(0.0, was - by)),
+                        None => row(&mut r.new.scene, 50.0 + i as f64 * 30.0 - by, if marked == Some(i) { 19 } else { i % 13 }),
+                    }
+                }
+                let to = r.count();
+                r.pop_layer();
+                r.scrolled(list, from..to, Vec2::new(0.0, by));
+                // Something lies over its corner.
+                r.fill(Fill::NonZero, Affine::IDENTITY, Color::new([1.0, 1.0, 1.0, 0.5]), None, &Rect::new(200.0, 300.0, 300.0, 400.0), AntiAliasing::Enabled);
+            })
+        };
+        let mut a = record(&mut Frame::default(), 0.0, 100.0, None);
+        a.let_slide(&[list]);
+        assert_eq!(a.slides.len(), 1);
+        assert_eq!(a.slides[0].hole, Rect::new(20.0, 50.0, 280.0, 350.0));
+        let mut b = record(&mut a, 100.0, 112.0, None);
+        b.let_slide(&[list]);
+        let c = b.changes(&a);
+        assert!(c.page.is_empty(), "{:?}", c.page);
+        // A row has come in at the end: only there something is new.
+        let own = c.slides[0].as_ref().expect("it goes on");
+        assert!(own.iter().all(|r| r.y0 >= 330.0), "{own:?}");
+        let mut d = record(&mut b, 112.0, 124.0, Some(8));
+        d.let_slide(&[list]);
+        let c = d.changes(&b);
+        let own = c.slides[0].as_ref().expect("it goes on");
+        let place = Rect::new(40.0, 50.0 + 240.0 - 124.0, 240.0, 50.0 + 264.0 - 124.0);
+        assert!(c.page.is_empty() && own.iter().any(|r| r.contains_rect(place)) && own.iter().all(|r| r.y0 >= 330.0 || r.height() < 40.0), "{own:?}");
+        // The page with its hole, the list, and what lies on top, one over the other.
+        let res = crate::screen::Resources::default();
+        let whole = crate::screen::picture(300, 400, &res, |s| d.draw(s, all));
+        let s0 = d.slides[0];
+        let parted = crate::screen::picture(300, 400, &res, |s| {
+            for (r, which) in d.parts(all).into_iter().chain([(s0.hole, s0.content())]).chain(d.on_top(&s0.over()).into_iter().flat_map(|r| d.parts_from(r, s0.over().ends))) {
+                s.within(r, |s| d.draw_timed(s, r, which, None));
+            }
+        });
+        let far = whole.iter().zip(&parted).map(|(a, b)| a.abs_diff(*b)).max();
+        assert!(far <= Some(1), "{far:?}");
+        // Come to rest: all of its place is drawn into the page again.
+        let e = record(&mut d, 124.0, 124.0, Some(8));
+        let c = e.changes(&d);
+        assert!(c.slides.is_empty() && c.page.iter().any(|r| r.contains_rect(s0.hole)), "{:?}", c.page);
     }
 
     /// Boxes, clips, borders and shadows that change their size: outside of what is said to have changed, nothing has.

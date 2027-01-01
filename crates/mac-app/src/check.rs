@@ -1188,6 +1188,8 @@ fn drawn(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated, che
         real(view, E::MouseMoved, (x, y));
         wait(app, 0.1);
         let mut most = 0f64;
+        // On the way, while the list has layers of its own, all of them together look like one drawing.
+        let (mut looks, mut slid, mut wrong) = (0, 0, Vec::new());
         for i in 0..rounds {
             // There, and part of the way back, at changing speeds.
             let way = if i % 50 < 32 { -1.0 } else { 1.0 };
@@ -1196,9 +1198,24 @@ fn drawn(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated, che
             if i % 30 == 29 {
                 shot(view, &format!("{dir}/moving-scroll-{}.png", i / 30));
             }
+            if i % 6 == 5 {
+                while !crate::metal::idle() {
+                    wait(app, 0.001);
+                }
+                match view.as_one() {
+                    Ok((off, far, at, slides)) => {
+                        (looks, slid) = (looks + 1, slid + slides);
+                        if off > 0 {
+                            wrong.push(format!("{off} values, up to {far}, at {at:?}"));
+                        }
+                    }
+                    Err(e) => wrong.push(e),
+                }
+            }
             most = most.max((place(view, name, 0.5, 0.0).1 - top).abs());
         }
         check(most > 200.0, format!("scrolled by up to {most:.0}"));
+        check(wrong.is_empty() && slid * 2 > looks, format!("on the way it looks as if drawn at once, {looks} times, {slid} of them in layers of its own: {:?}", wrong.iter().take(3).collect::<Vec<_>>()));
         // Cards that are seen have their rows.
         wait(app, 0.3);
         let bare = page(view, || {
@@ -1311,9 +1328,18 @@ pub fn pointer(view: &PageView, x: f64, y: f64, kind: fn(BlitzPointerEvent) -> U
 }
 
 pub fn wheel(view: &PageView, x: f64, y: f64, dy: f64) {
+    turned(view, x, y, BlitzWheelDelta::Pixels(0.0, dy), Default::default());
+}
+
+/// A mouse wheel that clicks, by so many lines.
+pub fn clicks(view: &PageView, x: f64, y: f64, lines: f64) {
+    turned(view, x, y, BlitzWheelDelta::Lines(0.0, lines), BlitzWheelSource::Wheel);
+}
+
+fn turned(view: &PageView, x: f64, y: f64, delta: BlitzWheelDelta, source: BlitzWheelSource) {
     let (x, y) = (x as f32, y as f32);
     view.send(UiEventData::Wheel(BlitzWheelEvent {
-        delta: BlitzWheelDelta::Pixels(0.0, dy), phase: Default::default(), source: Default::default(),
+        delta, phase: Default::default(), source,
         coords: PointerCoords { page_x: x, page_y: y, screen_x: x, screen_y: y, client_x: x, client_y: y }, buttons: MouseEventButtons::None, mods: Default::default(), element: Default::default(),
     }));
 }

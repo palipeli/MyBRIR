@@ -22,6 +22,8 @@ pub struct Stage {
     pub ground: (Retained<CALayer>, Retained<CALayer>),
     /// Device pixels to a point.
     pub scale: f64,
+    /// A menu under the pointer: nobody is to wait for it.
+    pub quick: bool,
 }
 
 fn points(r: Rect, k: f64) -> CGRect {
@@ -85,11 +87,12 @@ impl Stage {
             self.parent.addSublayer(&l);
             all.push(l);
         };
+        let (fade, slide) = if self.quick { (0.5 * FADE, 0.55 * SLIDE) } else { (FADE, SLIDE) };
         const OUT: [f32; 4] = [0.25, 0.1, 0.25, 1.0];
         // As a drawer that is pushed: fast at first, and softly to its place.
         const SOFT: [f32; 4] = [0.22, 1.0, 0.36, 1.0];
         let (old, _) = self.part(window, 10.0, &before);
-        animate(&old, ns_string!("opacity"), 1.0, 0.0, FADE, OUT);
+        animate(&old, ns_string!("opacity"), 1.0, 0.0, fade, OUT);
         add(old);
         for &(area, dx, dy) in moves {
             let area = area.intersect(window);
@@ -98,20 +101,20 @@ impl Stage {
             }
             // Under it, as long as it is on its way, what was there before.
             let (under, _) = self.part(area, 11.0, &before);
-            animate(&under, ns_string!("opacity"), 1.0, 0.0, SLIDE, [0.6, 0.0, 0.8, 0.4]);
+            animate(&under, ns_string!("opacity"), 1.0, 0.0, slide, [0.6, 0.0, 0.8, 0.4]);
             add(under);
             let (over, inner) = self.part(area, 12.0, after);
-            animate(&over, ns_string!("opacity"), 0.0, 1.0, FADE, OUT);
+            animate(&over, ns_string!("opacity"), 0.0, 1.0, fade, OUT);
             if dx != 0.0 {
-                animate(&inner, ns_string!("transform.translation.x"), dx / self.scale, 0.0, SLIDE, SOFT);
+                animate(&inner, ns_string!("transform.translation.x"), dx / self.scale, 0.0, slide, SOFT);
             }
             if dy != 0.0 {
-                animate(&inner, ns_string!("transform.translation.y"), dy / self.scale, 0.0, SLIDE, SOFT);
+                animate(&inner, ns_string!("transform.translation.y"), dy / self.scale, 0.0, slide, SOFT);
             }
             add(over);
         }
         CATransaction::commit();
-        let Ok(at) = dispatch2::DispatchTime::try_from(std::time::Duration::from_secs_f64(SLIDE + 0.02)) else { return };
+        let Ok(at) = dispatch2::DispatchTime::try_from(std::time::Duration::from_secs_f64(slide + 0.02)) else { return };
         let all = MainOnly(all);
         let _ = dispatch2::DispatchQueue::main().after(at, move || {
             let all = all;

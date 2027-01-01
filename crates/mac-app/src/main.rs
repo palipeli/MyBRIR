@@ -55,6 +55,9 @@ fn main() {
     if let Some(dir) = checked {
         window.orderBack(None);
         mac_app::check::run(&app, &view, &dir, &simulated.expect("made for checks"));
+        if let Some((n, off)) = mac_app::window::PROOF.get() {
+            println!("{} {n} frames compared with the same from nothing, {off} of them differ", if off == 0 { "ok  " } else { "FAIL" });
+        }
         ::page::end();
         return;
     }

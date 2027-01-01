@@ -511,7 +511,12 @@ pub fn smooth(app: &NSApplication, view: &PageView, _: &str, check: Check) {
     // `SECONDS`: longer, for a profile.
     let long = std::env::var("SECONDS").ok().and_then(|s| s.parse::<f64>().ok()).unwrap_or(2.0);
     let scroll = |name: &str, over: &str| {
-        let (x, y) = page(view, || centre(&first(over)));
+        // The middle of what is seen of it.
+        let (x, y) = page(view, || {
+            let (r, high) = (first(over).call("getBoundingClientRect", &[]).unwrap_or_default(), window().get("innerHeight").number());
+            let (top, end) = (r.get("top").number().max(0.0), r.get("bottom").number().min(high));
+            (r.get("left").number() + r.get("width").number() / 2.0, (top + end) / 2.0)
+        });
         real(view, E::MouseMoved, (x, y));
         wait(app, 0.5);
         // Whatever it is that can be scrolled there.
@@ -550,6 +555,8 @@ pub fn smooth(app: &NSApplication, view: &PageView, _: &str, check: Check) {
         let mean = steps.iter().sum::<f64>() / steps.len().max(1) as f64;
         let uneven = (steps.iter().map(|s| (s - mean).powi(2)).sum::<f64>() / steps.len().max(1) as f64).sqrt() / mean.max(1e-9);
         let far = places.iter().fold(0f64, |m, p| m.max((p.1 - from).abs()));
+        let (anew, over) = crate::window::DRAWN.get();
+        println!("     {name}: {anew} elements drawn anew in the last frame, {over} taken over");
         println!("     {name}: {:.0} frames a second, {late} gaps; {:.1} ms in the middle, {:.1} for nine of ten, {:.1} at most; steps of {mean:.1} px, uneven by {:.0}%; {cost}",
             frames.len() as f64 / long, middle(&mut took, 0.5), middle(&mut took, 0.9), middle(&mut took, 1.0), 100.0 * uneven);
         check(far > 200.0, format!("{name} went {far:.0} px"));
@@ -560,10 +567,57 @@ pub fn smooth(app: &NSApplication, view: &PageView, _: &str, check: Check) {
     scroll("the headphones", "#hpList");
     click(app, view, "#settingsBtn");
     wait(app, 0.8);
+    page(view, || first("#settingsPages [data-value=data]").call("click", &[])).ok();
+    view.run();
+    wait(app, 0.5);
     scroll("the settings", ".set-body");
+    // A text that is scrolled by itself goes as far as it says.
+    page(view, || first("#settingsPages [data-value=about]").call("click", &[])).ok();
+    page(view, || id("settingsLicence").call("click", &[])).ok();
+    view.run();
+    wait(app, 1.0);
+    page(view, || id("settingsLicenceText").call("scrollIntoView", &[])).ok();
+    wait(app, 0.5);
+    let (x, y) = page(view, || centre(&id("settingsLicenceText")));
+    let scale = view.state().size.get().scale;
+    real(view, E::MouseMoved, (x, y));
+    wait(app, 0.3);
+    let words = || {
+        let inner = kurbo::Rect::new(x - 60.0, y - 100.0, x + 60.0, y + 100.0).scale_from_origin(scale);
+        view.state().frame.borrow().list().find_map(|(c, r)| match c {
+            anyrender::recording::RenderCommand::GlyphRun(g) if r.overlaps(inner) && g.glyphs.len() > 20 => Some(g.transform.as_coeffs()[5]),
+            _ => None,
+        })
+    };
+    let at = || page(view, || id("settingsLicenceText").get("scrollTop").number());
+    // Once, so that it is known; then a little further.
+    wheel(view, x, y, -30.0);
+    wait(app, 0.7);
+    let (place, from) = (words(), at());
+    wheel(view, x, y, -50.0);
+    wait(app, 0.7);
+    let (gone, way) = (place.zip(words()).map(|(a, b)| a - b), at() - from);
+    check(way > 40.0 && gone.is_some_and(|g| (g - way * scale).abs() < 1.5), format!("the licence: scrolled by {way} px, its text went {gone:?} for {}", way * scale));
     click(app, view, "#settingsClose");
     wait(app, 0.6);
-    // ---- A mouse: a few lines at once, then nothing. It is to go there, not to jump.
+    // ---- A mouse: a few lines at once, then nothing. It is to go there, not to jump; and as far as before.
+    let (x, y) = page(view, || centre(&id("hpList")));
+    real(view, E::MouseMoved, (x, y));
+    wait(app, 0.5);
+    let at = || page(view, || id("hpList").get("scrollTop").number());
+    let (from, mut places) = (at(), vec![]);
+    for _ in 0..3 {
+        crate::check::clicks(view, x, y, -5.0);
+        let begun = Instant::now();
+        while begun.elapsed().as_secs_f64() < 0.06 {
+            wait(app, 0.002);
+            places.push(at());
+        }
+    }
+    wait(app, 0.4);
+    let (way, mut steps) = (at() - from, places.windows(2).map(|w| w[1] - w[0]).filter(|s| *s > 0.0).collect::<Vec<_>>());
+    let largest = middle(&mut steps, 1.0);
+    check((way - 300.0).abs() < 1.0 && steps.len() > 6 && largest < 60.0, format!("three clicks of a wheel: {way:.0} px in {} steps, the largest {largest:.0}", steps.len()));
     // ---- The menus: from the pointer's arrival to all of it on the screen, and from one to the next.
     let shown = |name: &str| page(view, || !id(name).get("classList").call("contains", &["hidden".into()]).unwrap_or_default().is_truthy());
     let hover = |button: &str, pop: &str, what: &str| {

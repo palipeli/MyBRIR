@@ -143,6 +143,8 @@ impl BaseDocument {
         // If the node or any of it's children have been mutated or their layout styles
         // have changed, then we should clear it's layout cache.
         let mut invalidate_anonymous_ancestors = false;
+        self.rebuild |= damage.intersects(CONSTRUCT_BOX | CONSTRUCT_FC | CONSTRUCT_DESCENDENT);
+        self.relayout |= damage.intersects(ONLY_RELAYOUT | CONSTRUCT_BOX | CONSTRUCT_FC);
         if damage.intersects(ONLY_RELAYOUT | CONSTRUCT_BOX) {
             node.invalidate_layout_cache();
             invalidate_anonymous_ancestors = true;
@@ -257,6 +259,8 @@ impl BaseDocument {
             damage_for_parent |= damage;
 
             // Invalidate cached layout and consume only the relayout bit.
+            self.rebuild |= damage.intersects(CONSTRUCT_BOX | CONSTRUCT_FC | CONSTRUCT_DESCENDENT);
+            self.relayout |= damage.intersects(ONLY_RELAYOUT | CONSTRUCT_BOX | CONSTRUCT_FC);
             let node = &mut self.nodes[anonymous_id];
             if damage.intersects(ONLY_RELAYOUT | CONSTRUCT_BOX) {
                 node.invalidate_layout_cache();

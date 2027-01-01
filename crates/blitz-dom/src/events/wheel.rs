@@ -143,6 +143,10 @@ pub(crate) fn handle_wheel(
         WheelAxes::Vertical => (0.0, scroll_y),
     };
 
+    // MyBRIR: clicks of a wheel, not a movement of their own.
+    if event.source == BlitzWheelSource::Wheel && doc.glides {
+        return doc.glide_by(doc.get_hover_node_id(), scroll_x, scroll_y, timestamp);
+    }
     let has_changed = doc.scroll_chain_by(doc.get_hover_node_id(), scroll_x, scroll_y, timestamp);
     if has_changed {
         doc.shell_provider.request_redraw();

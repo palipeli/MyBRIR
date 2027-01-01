@@ -16,6 +16,7 @@ use crate::color::{Color, ToColorColor};
 use crate::debug_overlay::render_debug_overlay;
 use crate::filters::convert_filters;
 use crate::kurbo_css::NonUniformRoundedRectRadii;
+use crate::keep::{Again, Kept, Own};
 use crate::layers::LayerManager;
 use crate::sizing::compute_object_fit;
 use crate::text::{DrawTextContext, TextPaintOptions};
@@ -141,6 +142,9 @@ pub struct BlitzDomPainter<'dom, 'a> {
 
     // Pre-computed `Scene`s for each CustomWidget
     pub(crate) custom_widget_scenes: &'a CustomWidgetSceneMap,
+
+    /// MyBRIR: what the last frame had of each element.
+    pub(crate) kept: Option<RefCell<&'a mut Kept>>,
 }
 
 impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
@@ -199,6 +203,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
             draw_text_context: RefCell::new(DrawTextContext::default()),
             selection_ranges,
             custom_widget_scenes,
+            kept: None,
         }
     }
 
@@ -207,7 +212,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
     ///
     /// This assumes styles are resolved and layout is complete.
     /// Make sure you do those before trying to render
-    pub fn paint_scene(&self, scene: &mut impl PaintScene) {
+    pub fn paint_scene(&self, scene: &mut impl Again) {
         if self.dom.has_pending_critical_resources() {
             return;
         }
@@ -314,10 +319,15 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
     }
 
     fn scrolled_transform(&self, node: &Node, transform: Affine) -> Affine {
-        transform.pre_translate(Vec2 {
-            x: -node.scroll_offset().x * self.scale,
-            y: -node.scroll_offset().y * self.scale,
-        })
+        transform.pre_translate(-self.scrolled_by(node))
+    }
+
+    /// MyBRIR: by whole device pixels. Lines and letters stay sharp on their way, and are the same pictures at each place.
+    fn scrolled_by(&self, node: &Node) -> Vec2 {
+        Vec2 {
+            x: (node.scroll_offset().x * self.scale).round(),
+            y: (node.scroll_offset().y * self.scale).round(),
+        }
     }
 
     /// Paint an SVG image as its own isolated group, so blend modes inside the image
@@ -418,10 +428,8 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
         if node.flags.is_inline_root() {
             if let Some(layout) = &cx.element.inline_layout_data {
                 let layout_box = node.final_layout();
-                let x = (layout_box.padding.left + layout_box.border.left) as f64
-                    - node.scroll_offset().x;
+                let x = (layout_box.padding.left + layout_box.border.left) as f64;
                 let y = (layout_box.padding.top + layout_box.border.top) as f64
-                    - node.scroll_offset().y
                     + layout.block_offset as f64;
                 let text_transform =
                     transform * Affine::translate((x * self.scale, y * self.scale));
@@ -465,7 +473,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
     /// to traverse back to the parent for its styles, or needing to pass down styles
     fn render_element(
         &self,
-        scene: &mut impl PaintScene,
+        scene: &mut impl Again,
         node_id: NodeId,
         parent_style_transform: Affine,
         clip_rect: Rect,
@@ -576,6 +584,34 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
             return;
         }
 
+        let scrolls = should_clip && !is_text_input && (node.final_layout().scroll_width() > 0.0 || node.final_layout().scroll_height() > 0.0);
+        // MyBRIR: drawn from the same as in the last frame, it is drawn already.
+        let own = match &self.kept {
+            Some(_) if self.canvas_background_node_id != Some(node_id) && self.root_element_id != Some(node_id) && !self.selection_ranges.contains_key(&node_id) => {
+                node.element_data().and_then(|e| Own::of(self.dom, node, e, &styles))
+            }
+            _ => None,
+        };
+        if let (Some(kept), Some(own)) = (&self.kept, &own) {
+            let found = kept.borrow_mut().find(node_id, own, transform);
+            if let Some((known, by)) = found {
+                let clip = known.clip.map_or(clip_rect, |c| clip_rect.intersect(screen_transform.transform_rect_bbox(c)));
+                let begin = scene.count();
+                scene.again(known.before.clone(), by);
+                let from = scene.count();
+                self.paint_children(scene, node, self.scrolled_transform(node, transform), clip);
+                let to = scene.count();
+                scene.again(known.after.clone(), by);
+                let end = scene.count();
+                if let Some(at) = known.clip_at.filter(|_| scrolls) {
+                    scene.scrolled(node_id, begin + at..to, self.scrolled_by(node));
+                }
+                kept.borrow_mut().again(node_id, known, transform, begin..from, to..end);
+                return;
+            }
+        }
+        let (begin, children, clip_at) = (scene.count(), std::cell::Cell::new((0, 0)), std::cell::Cell::new(None));
+
         #[cfg(feature = "custom-widget")]
         let custom_widget_scene = self.custom_widget_scenes.get(&(self.dom.id(), node_id));
         #[cfg(not(feature = "custom-widget"))]
@@ -589,16 +625,17 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
         // rectangle passed to descendants to the visible (clipped) region so that content
         // scrolled out of view is culled rather than drawn and clipped away. The box used
         // here matches the clip applied to the content below.
-        let child_clip_rect = if should_clip {
+        let clip_box = should_clip.then(|| {
             let clip_box = if is_text_input {
                 cx.frame.text_input_clip_shape()
             } else {
                 overflow_clip_shape(&cx.frame, clipped_axes)
             };
-            clip_rect.intersect(screen_transform.transform_rect_bbox(clip_box.bounding_box()))
-        } else {
-            clip_rect
-        };
+            clip_box.bounding_box()
+        });
+        let child_clip_rect = clip_box.map_or(clip_rect, |c| {
+            clip_rect.intersect(screen_transform.transform_rect_bbox(c))
+        });
 
         // Compute clip-path (if any) and wrap all rendering in a clip layer
         let clip_path_shape = cx.clip_path_shape();
@@ -724,6 +761,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                         };
 
                         // Clip layer if box requires clipping. Opacity set to 1.0
+                        let before_clip = scene.count();
                         self.layer_manager.maybe_with_layer(
                             scene,
                             should_clip,
@@ -734,12 +772,11 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                             None,
                             None,
                             |scene| {
-                                // Now that background has been drawn, offset pos and cx in order to draw our contents scrolled
-                                let content_position = Point {
-                                    x: content_position.x - node.scroll_offset().x,
-                                    y: content_position.y - node.scroll_offset().y,
-                                };
-
+                                if scene.count() > before_clip {
+                                    clip_at.set(Some(before_clip));
+                                }
+                                // Now that background has been drawn, offset cx in order to draw our contents scrolled.
+                                // MyBRIR: not the position as well, or text that scrolls by itself goes twice as far.
                                 cx.transform = self.scrolled_transform(node, cx.transform);
                                 cx.draw_image(scene);
                                 #[cfg(feature = "svg")]
@@ -751,7 +788,9 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                                 cx.draw_text_input_text(scene, content_position);
                                 cx.draw_inline_layout(scene, content_position);
                                 cx.draw_marker(scene, content_position);
-                                cx.draw_children(scene, cx.transform, child_clip_rect);
+                                let from = scene.count();
+                                self.paint_children(scene, node, cx.transform, child_clip_rect);
+                                children.set((from, scene.count()));
                             },
                         );
 
@@ -775,11 +814,18 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
             .maybe_pop_layer(scene, blend_layer_pushed);
         self.layer_manager
             .maybe_pop_layer(scene, css_clip_layer_pushed);
+        let (from, to) = children.get();
+        if let Some(at) = clip_at.get().filter(|_| scrolls) {
+            scene.scrolled(node_id, at..to, self.scrolled_by(node));
+        }
+        if let (Some(kept), Some(own)) = (&self.kept, own) {
+            kept.borrow_mut().put(node_id, own, transform, begin..from, to..scene.count(), (clip_box, clip_at.get().map(|at| at - begin)));
+        }
     }
 
     fn render_node(
         &self,
-        scene: &mut impl PaintScene,
+        scene: &mut impl Again,
         node_id: NodeId,
         parent_style_transform: Affine,
         clip_rect: Rect,
@@ -798,6 +844,78 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
             NodeData::Document(_) => {}
             // NodeData::Doctype => {}
             NodeData::Comment { .. } => {} // NodeData::ProcessingInstruction { .. } => {}
+        }
+    }
+
+    /// The children of an element, and what lies in its stacking context.
+    fn paint_children(
+        &self,
+        scene: &mut impl Again,
+        of: &Node,
+        parent_style_transform: Affine,
+        clip_rect: Rect,
+    ) {
+        // Negative z_index hoisted nodes
+
+        if let Some(hoisted) = &of.stacking_context {
+            for hoisted_child in hoisted.neg_z_hoisted_children() {
+                let position = hoisted_child.position(of.tree(), of.id);
+                let pos = kurbo::Vec2 {
+                    x: position.x as f64 * self.scale,
+                    y: position.y as f64 * self.scale,
+                };
+                self.render_node(
+                    scene,
+                    hoisted_child.node_id,
+                    parent_style_transform.pre_translate(pos),
+                    clip_rect,
+                );
+            }
+        }
+
+        // Regular children
+        if let Some(children) = &*of.paint_children.borrow() {
+            for child_id in children {
+                // Fixed-position children of the root element are positioned against
+                // the viewport and do not scroll with it, so cancel out the viewport
+                // scroll (applied in `paint_scene`). A fixed box contained by a
+                // transformed ancestor scrolls with it like any out-of-flow box.
+                let child = &self.dom.as_ref().tree()[*child_id];
+                let child_transform = if child.position() == Position::Fixed
+                    && Some(of.id) == self.root_element_id
+                {
+                    let scroll = self.dom.as_ref().viewport_scroll();
+                    parent_style_transform.pre_translate(kurbo::Vec2 {
+                        x: scroll.x * self.scale,
+                        y: scroll.y * self.scale,
+                    })
+                } else if let Some(offset) = child.lifted_paint_offset(of.id) {
+                    parent_style_transform.pre_translate(kurbo::Vec2 {
+                        x: offset.x as f64 * self.scale,
+                        y: offset.y as f64 * self.scale,
+                    })
+                } else {
+                    parent_style_transform
+                };
+                self.render_node(scene, *child_id, child_transform, clip_rect);
+            }
+        }
+
+        // Positive z_index hoisted nodes
+        if let Some(hoisted) = &of.stacking_context {
+            for hoisted_child in hoisted.pos_z_hoisted_children() {
+                let position = hoisted_child.position(of.tree(), of.id);
+                let pos = kurbo::Vec2 {
+                    x: position.x as f64 * self.scale,
+                    y: position.y as f64 * self.scale,
+                };
+                self.render_node(
+                    scene,
+                    hoisted_child.node_id,
+                    parent_style_transform.pre_translate(pos),
+                    clip_rect,
+                );
+            }
         }
     }
 
@@ -1225,76 +1343,6 @@ impl ElementCx<'_, '_> {
         }
     }
 
-    fn draw_children(
-        &self,
-        scene: &mut impl PaintScene,
-        parent_style_transform: Affine,
-        clip_rect: Rect,
-    ) {
-        // Negative z_index hoisted nodes
-
-        if let Some(hoisted) = &self.node.stacking_context {
-            for hoisted_child in hoisted.neg_z_hoisted_children() {
-                let position = hoisted_child.position(self.node.tree(), self.node.id);
-                let pos = kurbo::Vec2 {
-                    x: position.x as f64 * self.scale,
-                    y: position.y as f64 * self.scale,
-                };
-                self.render_node(
-                    scene,
-                    hoisted_child.node_id,
-                    parent_style_transform.pre_translate(pos),
-                    clip_rect,
-                );
-            }
-        }
-
-        // Regular children
-        if let Some(children) = &*self.node.paint_children.borrow() {
-            for child_id in children {
-                // Fixed-position children of the root element are positioned against
-                // the viewport and do not scroll with it, so cancel out the viewport
-                // scroll (applied in `paint_scene`). A fixed box contained by a
-                // transformed ancestor scrolls with it like any out-of-flow box.
-                let child = &self.context.dom.as_ref().tree()[*child_id];
-                let child_transform = if child.position() == Position::Fixed
-                    && Some(self.node.id) == self.context.root_element_id
-                {
-                    let scroll = self.context.dom.as_ref().viewport_scroll();
-                    parent_style_transform.pre_translate(kurbo::Vec2 {
-                        x: scroll.x * self.scale,
-                        y: scroll.y * self.scale,
-                    })
-                } else if let Some(offset) = child.lifted_paint_offset(self.node.id) {
-                    parent_style_transform.pre_translate(kurbo::Vec2 {
-                        x: offset.x as f64 * self.scale,
-                        y: offset.y as f64 * self.scale,
-                    })
-                } else {
-                    parent_style_transform
-                };
-                self.render_node(scene, *child_id, child_transform, clip_rect);
-            }
-        }
-
-        // Positive z_index hoisted nodes
-        if let Some(hoisted) = &self.node.stacking_context {
-            for hoisted_child in hoisted.pos_z_hoisted_children() {
-                let position = hoisted_child.position(self.node.tree(), self.node.id);
-                let pos = kurbo::Vec2 {
-                    x: position.x as f64 * self.scale,
-                    y: position.y as f64 * self.scale,
-                };
-                self.render_node(
-                    scene,
-                    hoisted_child.node_id,
-                    parent_style_transform.pre_translate(pos),
-                    clip_rect,
-                );
-            }
-        }
-    }
-
     #[cfg(feature = "svg")]
     fn draw_svg(&self, scene: &mut impl PaintScene) {
         use style::properties::generated::longhands::object_fit::computed_value::T as ObjectFit;
@@ -1472,16 +1520,22 @@ impl ElementCx<'_, '_> {
 
     #[cfg(feature = "custom-widget")]
     fn draw_custom_widget(&self, scene: &mut impl PaintScene) {
+        let Point { x, y } = self.frame.content_box().origin();
+        let transform = self.transform.pre_translate(Vec2 { x, y });
         if let Some(widget_scene) = self.custom_widget_scene {
-            let Point { x, y } = self.frame.content_box().origin();
-            let transform = self.transform.pre_translate(Vec2 { x, y });
-
             // TODO: eliminate clone
             scene.append_scene(widget_scene.clone(), transform);
+        } else if let Some(w) = self.element.custom_widget_data().filter(|w| w.widget.version().is_some()) {
+            // MyBRIR: one that knows when it is another one is painted only then.
+            let size = self.node.final_layout().size;
+            let (width, height) = ((size.width as f64 * self.scale) as u32, (size.height as f64 * self.scale) as u32);
+            if width > 0 && height > 0 {
+                scene.append_scene(w.widget.paint_still(width, height), transform);
+            }
         }
     }
 
-    fn draw_sub_document(&self, scene: &mut impl PaintScene) {
+    fn draw_sub_document(&self, scene: &mut impl Again) {
         if let Some(sub_doc) = self.element.sub_doc_data().map(|doc| doc.inner()) {
             let content_box = self.frame.content_box();
             let width = (content_box.width() * self.visual_zoom) as u32;

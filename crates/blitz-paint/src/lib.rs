@@ -8,6 +8,7 @@ mod color;
 mod debug_overlay;
 mod filters;
 mod gradient;
+mod keep;
 mod kurbo_css;
 mod layers;
 mod render;
@@ -17,9 +18,13 @@ mod text_decorations;
 
 use std::collections::HashMap;
 
-use anyrender::{PaintScene, Scene};
+#[cfg(feature = "custom-widget")]
+use anyrender::PaintScene;
+use anyrender::Scene;
 use blitz_dom::{BaseDocument, NodeId, util::Color};
 use render::BlitzDomPainter;
+
+pub use keep::{Again, Kept};
 
 const FONT_EMBOLDEN_ENABLED: bool = cfg!(any(
     feature = "font-embolden",
@@ -46,7 +51,7 @@ type CustomWidgetSceneMap = HashMap<(usize, NodeId), Scene>;
 /// (`doc.viewport().scale_f64()`). Pass `1.0` to paint at the layout scale without an extra
 /// transform, or another positive value to zoom without re-running layout.
 pub fn paint_scene(
-    scene: &mut impl PaintScene,
+    scene: &mut impl Again,
     doc: &mut BaseDocument,
     visual_zoom: f64,
     width: u32,
@@ -54,8 +59,34 @@ pub fn paint_scene(
     x_offset: u32,
     y_offset: u32,
 ) {
+    paint(scene, doc, visual_zoom, width, height, x_offset, y_offset, None);
+}
+
+/// MyBRIR: the same, and `scene` takes over from its last frame what has not changed. `kept` belongs to that frame.
+pub fn paint_scene_again(scene: &mut impl Again, doc: &mut BaseDocument, width: u32, height: u32, kept: &mut Kept) {
+    paint(scene, doc, 1.0, width, height, 0, 0, Some(kept));
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint(
+    scene: &mut impl Again,
+    doc: &mut BaseDocument,
+    visual_zoom: f64,
+    width: u32,
+    height: u32,
+    x_offset: u32,
+    y_offset: u32,
+    mut kept: Option<&mut Kept>,
+) {
     if visual_zoom <= 0.0 || !visual_zoom.is_finite() {
         return;
+    }
+    if let Some(k) = &mut kept {
+        // Check marks and sliders ask the root for the theme.
+        let mut theme = keep::Sum::default();
+        let root = doc.try_root_element();
+        root.and_then(|e| e.attr(blitz_dom::LocalName::from("data-theme"))).unwrap_or_default().bytes().for_each(|b| theme.add(b as u64));
+        k.begin((doc.viewport().scale_f64().to_bits(), width, height, std::hash::Hasher::finish(&theme)));
     }
 
     // Run `.paint()` on every custom widget in the document (and all subdocuments) ahead of time.
@@ -67,7 +98,7 @@ pub fn paint_scene(
     #[cfg(feature = "custom-widget")]
     build_custom_widget_scenes(&mut custom_widget_scenes, doc, scene);
 
-    let generator = BlitzDomPainter::new(
+    let mut generator = BlitzDomPainter::new(
         doc,
         visual_zoom,
         width,
@@ -76,7 +107,11 @@ pub fn paint_scene(
         y_offset as f64,
         &custom_widget_scenes,
     );
+    generator.kept = kept.map(std::cell::RefCell::new);
     generator.paint_scene(scene);
+    if let Some(k) = generator.kept.take() {
+        k.into_inner().end();
+    }
 
     // println!(
     //     "Rendered using {} clips (depth: {}) (wanted: {})",
@@ -133,6 +168,10 @@ fn process_custom_widget_node(
     let style = (*node.stylo_element_data().primary_styles()?).clone();
     let element = node.data.downcast_element_mut()?;
     let widget_data = element.custom_widget_data_mut()?;
+    // MyBRIR: painted when it is drawn.
+    if widget_data.widget.version().is_some() {
+        return None;
+    }
 
     let mut render_ctx = ProxyRenderContext {
         inner: render_ctx,

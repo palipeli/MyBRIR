@@ -149,14 +149,21 @@ fn channel_badge(ch: &str) -> (&'static str, &'static str) {
     }
 }
 
-thread_local!(static NEAR: RefCell<BTreeSet<usize>> = const { RefCell::new(BTreeSet::new()) });
+thread_local! {
+    static NEAR: RefCell<BTreeSet<usize>> = const { RefCell::new(BTreeSet::new()) };
+    /// Some card may still be without its rows. To look for them in each frame cost more than to scroll the list.
+    static BARE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 
 /// How far from the visible part a card gets its rows: they are 420 elements a card.
 const REACH: f64 = 400.0;
 
 /// The table, with the bands as they are now, or a place of its height.
 fn table(rows: Option<String>) -> String {
-    let Some(rows) = rows else { return r#"<div class="overflow-x-auto" data-rows style="min-height:621px"></div>"#.into() };
+    let Some(rows) = rows else {
+        BARE.set(true);
+        return r#"<div class="overflow-x-auto" data-rows style="min-height:621px"></div>"#.into();
+    };
     let heads: String = [("px-3", "Band"), ("px-2", "On"), ("px-2", "Filter Type"), ("px-2", "Frequency"), ("px-2", "Gain (dB)"), ("px-2", "Q Factor"), ("px-3 text-right", "Action")]
         .iter().map(|(c, t)| format!(r#"<th class="py-2.5 {c}">{t}</th>"#)).collect();
     format!(r#"<div class="overflow-x-auto"><table class="eq-rows w-full text-left border-collapse text-xs"><thead><tr class="bg-black/20 text-slate-300/80 border-b border-white/10 text-[11px] font-mono">{heads}</tr></thead><tbody class="divide-y divide-white/[0.06]">{rows}</tbody></table></div>"#)
@@ -206,9 +213,13 @@ fn cards(preset: Option<&Value>) -> String {
 
 /// After a layout: cards that have come near the visible part get their rows. True if any did.
 pub fn fill_near() -> bool {
+    if !BARE.get() {
+        return false;
+    }
     let panel = id("effeTuneWorkbenchContainer");
     let places = panel.all("[data-rows]");
     if places.is_empty() {
+        BARE.set(false);
         return false;
     }
     let edges = |e: &J| {

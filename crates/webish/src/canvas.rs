@@ -64,6 +64,8 @@ struct Board {
     /// Then, whether it is shown as one picture: see `as_picture`.
     picture: bool,
     row: Option<Row>,
+    /// Another one with each change, and never one that any canvas had before.
+    version: std::cell::Cell<u64>,
 }
 
 /// Bars that go by behind a live canvas's edges, from right to left: each is drawn once, before it comes into view, and the window server
@@ -102,7 +104,10 @@ thread_local! {
 impl Board {
     /// The window has something to show anew: the page, or only this.
     fn touch(&self) {
-        if self.live.is_some() { LIVE_TOUCHED.set(true) } else { dom::touch() }
+        thread_local!(static LAST: std::cell::Cell<u64> = const { std::cell::Cell::new(0) });
+        LAST.set(LAST.get() + 1);
+        self.version.set(LAST.get());
+        if self.live.is_some() { LIVE_TOUCHED.set(true) } else { dom::drawn() }
     }
 }
 
@@ -187,6 +192,14 @@ impl Widget for Shown {
         false
     }
     fn paint(&mut self, _: &mut dyn RenderContext, _: &style::properties::ComputedValues, width: u32, height: u32, _: f64) -> Scene {
+        self.paint_still(width, height)
+    }
+    /// On the page a live one is only its mark, whatever is drawn on it.
+    fn version(&self) -> Option<u64> {
+        let b = self.0.borrow();
+        Some(b.live.map_or(b.version.get(), |slot| u64::MAX - slot as u64))
+    }
+    fn paint_still(&self, width: u32, height: u32) -> Scene {
         let b = self.0.borrow();
         let mut out = Scene::new();
         if let Some(slot) = b.live {

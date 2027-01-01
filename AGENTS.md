@@ -73,13 +73,25 @@ possible, below the targets. Simulated sound only, as before.
   - **Needs the owner**: opened by a real click
 - [x] **H7. Icons** (owner, 2027-01-01): on buttons in the accent's colour outlined icons were missing (repeat, shuffle, the upload of the blind test) and filled ones black (play). Their text colour is a `color-mix()`,
   which went into the SVG as `color(srgb ...)`, and `usvg` knows `rgb()` only: `blitz-dom/src/node/serialize.rs`. Check `MYBRIR_PART=icons`: every icon in sight on every page, both themes, two accents
+- [x] **H8. Scrolling and menus** (check `MYBRIR_PART=smooth`; `MYBRIR_PROOF=1` with any part compares every frame with the same recorded from nothing). **The owner wants no more work on scrolling**
+  (2027-01-01): it stays as it is here
+  - **A list that is scrolled has layers of its own** (`slide.rs`), which the window server moves. A frame draws only the strip that comes into view, into the picture that is shown already, where nobody
+    sees it yet. 0.4 s after the last movement the list is drawn into the page's picture again and the layers go: at rest nothing of it is there. Not for lists with a live canvas in them, or within
+    something that is half transparent or has a round corner there (`Frame::plain`): they are drawn as before
+  - **What has not changed is not recorded anew** (`blitz-paint/src/keep.rs`): each element's own commands go from one frame into the next, moved if it has moved. Compared is what it is drawn from, never
+    a note that something had changed. This is most of N1
+  - Left out now while nothing of it has changed: the layout of the whole page, the texts of all menus, the search for filter cards without rows, the display's clock made anew for each frame
+  - Instructions a frame, in millions, the test's own share included: filters 33 -> 10, headphones 55 -> 9, settings 65 -> 11; 60 a second without a gap. A mouse wheel glides instead of jumping,
+    a swipe keeps its direction, rows do not light up while they pass under the pointer (a click looks anew)
+  - Menus: open 2-7 ms after the pointer has come from another one, before 121-126, the first one after 44; all drawn after 230 ms, before 920-1,000; closed after 180, before 300
+  - Found on the way: a text that scrolls by itself went twice as far as it was scrolled, so that the licence's second half could not be read (`blitz-paint`)
 
 ## Next, after 0.3.1b (written down at the owner's wish, 2027-01-01; not begun)
 
 0.3.1b is published as the latest release. All four CPU and memory targets below are still missed: see "Targets". What to do next comes from the usability test
 (`MYBRIR_PART=usability`, 1.11): in this order, one at a time, by the rules of "Current work". Figures: `quick` build, simulated sound, M1. What counts as done is a proposal, not the owner's.
 
-- [ ] **N1. Record only what has changed.** The whole page is recorded again for each frame, also if a button of 50 x 40 pixels fades. Instructions of a frame in millions, in the Effects menu:
+- [ ] **N1. Record only what has changed.** (Since H8 elements that are the same are taken over; the figures here are from before that.) The whole page is recorded again for each frame, also if a button of 50 x 40 pixels fades. Instructions of a frame in millions, in the Effects menu:
 
       | | Record | Draw | Layout, styles | Fill in menus (`dom::show_menus`) | Compare |
       |---|---|---|---|---|---|

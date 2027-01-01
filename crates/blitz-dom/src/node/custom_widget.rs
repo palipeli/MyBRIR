@@ -151,6 +151,17 @@ pub trait Widget {
         Scene::new()
     }
 
+    /// MyBRIR: another number whenever `paint_still` would give something else. `None`: nobody knows, and it is painted for each frame.
+    fn version(&self) -> Option<u64> {
+        None
+    }
+
+    /// MyBRIR: what `paint` gives, for a widget with a `version`: asked for only when it is drawn anew.
+    fn paint_still(&self, width: u32, height: u32) -> Scene {
+        let _ = (width, height);
+        Scene::new()
+    }
+
     // TODO: allow for multiple nodes per widget
     // fn accessibility_tree(&mut self) -> AccessKitNode;
 

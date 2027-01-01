@@ -111,8 +111,12 @@ pub struct Metal {
     patches: HashMap<usize, (Texture, u32)>,
     pictures: HashMap<u64, (Texture, u32)>,
     frame: u32,
+    /// Pictures that are drawn on more than once, with the frame they were last used in. It has to be one and the same object each time, or
+    /// Metal does not know that one drawing comes after the other.
+    targets: HashMap<usize, (Texture, u32)>,
     /// Their memory, for the next frame.
     lists: Lists,
+    steps: Vec<Step>,
 }
 
 /// A frame made ready for the GPU: may be drawn in any number of parts.
@@ -122,6 +126,17 @@ pub struct Ready {
     edges: Option<Buffer>,
     stops: Option<Buffer>,
     letters: Option<Buffer>,
+    /// The draw that empties a part.
+    wipe: u32,
+}
+
+/// What to fill: a surface, the place of its first pixel in the frame, and the parts to draw there.
+pub struct To<'a> {
+    pub surface: &'a IOSurfaceRef,
+    pub area: Rect,
+    pub parts: &'a [(Rect, Which)],
+    /// The rest of it stays as it is.
+    pub onto: bool,
 }
 
 #[derive(Default)]
@@ -362,7 +377,7 @@ impl Metal {
         };
         let (edge, cover, letter) = (pipeline("edge", "edge_area", Some([3, 3]))?, pipeline("corner_of", "cover", None)?, pipeline("letter", "letter_cover", None)?);
         let plain = pipeline("corner_of", "cover_plain", Some([0, 3]))?;
-        Ok(Metal { device, queue, edge, cover, plain, letter, sheet: None, patches: HashMap::new(), pictures: HashMap::new(), frame: 0, lists: Lists::default() })
+        Ok(Metal { device, queue, edge, cover, plain, letter, sheet: None, patches: HashMap::new(), pictures: HashMap::new(), frame: 0, targets: HashMap::new(), lists: Lists::default(), steps: Vec::new() })
     }
 
     fn texture(&self, format: MTLPixelFormat, w: usize, h: usize, levels: bool, bytes: Option<(&[u8], usize)>) -> Option<Texture> {
@@ -453,15 +468,24 @@ impl Metal {
         let now = self.frame;
         self.patches.retain(|_, (_, used)| now.wrapping_sub(*used) < 600);
         self.pictures.retain(|_, (_, used)| now.wrapping_sub(*used) < 600);
+        self.targets.retain(|_, (_, used)| now.wrapping_sub(*used) < 30);
         // More letters at once than a sheet holds: none, and it is said.
-        let (steps, l) = ready.unwrap_or_else(|()| {
+        let (steps, mut l) = ready.unwrap_or_else(|()| {
             eprintln!("Metal: too many different letters for one picture");
             Default::default()
         });
+        let wipe = l.draws.len() as u32;
+        l.draws.push(Draw { bounds: [-1e6, -1e6, 1e6, 1e6], what: [OPEN, ALL, 0, 0], ..Default::default() });
         let buffer = |bytes: &[u8]| self.buffer(bytes);
-        let ready = Ready { steps, draws: buffer(bytes(&l.draws)), edges: buffer(bytes(&l.edges)), stops: buffer(bytes(&l.stops)), letters: buffer(bytes(&l.letters)) };
+        let ready = Ready { steps, draws: buffer(bytes(&l.draws)), edges: buffer(bytes(&l.edges)), stops: buffer(bytes(&l.stops)), letters: buffer(bytes(&l.letters)), wipe };
         self.lists = l;
         ready
+    }
+
+    /// Nothing more is drawn of it: its memory is for the next one.
+    fn over(&mut self, ready: Ready) {
+        self.steps = ready.steps;
+        self.steps.clear();
     }
 
     fn buffer(&self, b: &[u8]) -> Option<Buffer> {
@@ -478,11 +502,22 @@ impl Metal {
         l.edges.clear();
         l.stops.clear();
         l.letters.clear();
-        let mut steps: Vec<Step> = Vec::with_capacity(frame.len());
+        let mut steps = std::mem::take(&mut self.steps);
+        steps.clear();
+        steps.reserve(frame.len());
         let everywhere = Rect::new(-1e6, -1e6, 1e6, 1e6);
         // Of the open layers: the straight clip, the curved ones, the level.
         let mut open: Vec<(Rect, Vec<u32>, u32, Kind)> = Vec::new();
+        // Layers in which nothing is to be drawn, one in the other.
+        let mut skipped = 0usize;
         for (c, seen) in frame.list() {
+            let opens = matches!(c, RenderCommand::PushLayer(_) | RenderCommand::PushClipLayer(_) | RenderCommand::PushMaskLayer(_));
+            let closes = matches!(c, RenderCommand::PopLayer);
+            if skipped > 0 || !closes && !areas.iter().any(|a| a.overlaps(*seen)) {
+                skipped = skipped + opens as usize - (closes && skipped > 0) as usize;
+                steps.push(Step::default());
+                continue;
+            }
             let (within, clips, level) = open.last().map_or((everywhere, Vec::new(), 0), |o| (o.0, o.1.clone(), o.2));
             let mut d = Draw { within: f(within), what: [PAINT, 0, 0, level], more: [1.0, 0.0, 0.0, 0.0], ..Default::default() };
             let mut step = Step { clips, kind: Kind::Draw, page: level == 0, ..Default::default() };
@@ -527,9 +562,8 @@ impl Metal {
                 steps.push(step);
                 continue;
             }
-            let mut wanted = matches!(c, RenderCommand::PopLayer) || areas.iter().any(|a| a.overlaps(*seen));
+            let mut wanted = true;
             match c {
-                _ if !wanted => {}
                 RenderCommand::PopLayer => {
                     let was = open.pop();
                     step.kind = Kind::Nothing;
@@ -668,24 +702,40 @@ impl Metal {
 
     /// Draws into surfaces, each with the place of its first pixel and the parts to draw there; what they
     /// had before is gone. Returns when all is there. `Err`: why the GPU could not.
-    pub fn draw(&self, frame: &Frame, ready: &Ready, to: &[(&IOSurfaceRef, Rect, Vec<(Rect, Which)>)]) -> Result<(), String> {
+    pub fn draw(&mut self, frame: &Frame, ready: &Ready, to: &[To]) -> Result<(), String> {
         finished(&*self.commands(frame, ready, to)?)
     }
 
     /// The same, only written down.
-    fn commands(&self, frame: &Frame, ready: &Ready, to: &[(&IOSurfaceRef, Rect, Vec<(Rect, Which)>)]) -> Result<Retained<ProtocolObject<dyn MTLCommandBuffer>>, String> {
+    fn commands(&mut self, frame: &Frame, ready: &Ready, to: &[To]) -> Result<Retained<ProtocolObject<dyn MTLCommandBuffer>>, String> {
         let commands = self.queue.commandBuffer().ok_or("Metal: no command buffer")?;
-        for (surface, area, parts) in to {
-            // SAFETY: plain numbers.
-            let d = unsafe { MTLTextureDescriptor::texture2DDescriptorWithPixelFormat_width_height_mipmapped(PAGE, surface.width(), surface.height(), false) };
-            d.setUsage(MTLTextureUsage::RenderTarget);
-            let target = self.device.newTextureWithDescriptor_iosurface_plane(&d, surface, 0).ok_or("Metal: no picture over the surface")?;
-            self.pass(&commands, &target, frame, ready, *area, parts)?;
+        for t in to {
+            let (key, now) = (t.surface as *const _ as usize, self.frame);
+            let known = self.targets.get_mut(&key).filter(|_| t.onto).map(|k| {
+                k.1 = now;
+                k.0.clone()
+            });
+            let target = match known {
+                Some(k) => k,
+                None => {
+                    // SAFETY: plain numbers.
+                    let d = unsafe { MTLTextureDescriptor::texture2DDescriptorWithPixelFormat_width_height_mipmapped(PAGE, t.surface.width(), t.surface.height(), false) };
+                    d.setUsage(MTLTextureUsage::RenderTarget);
+                    let target = self.device.newTextureWithDescriptor_iosurface_plane(&d, t.surface, 0).ok_or("Metal: no picture over the surface")?;
+                    if t.onto {
+                        // It holds on to the surface, so no other one can have this address meanwhile.
+                        self.targets.insert(key, (target.clone(), now));
+                    }
+                    target
+                }
+            };
+            self.pass(&commands, &target, frame, ready, t.area, t.parts, t.onto)?;
         }
         Ok(commands)
     }
 
-    fn pass(&self, commands: &ProtocolObject<dyn MTLCommandBuffer>, target: &ProtocolObject<dyn MTLTexture>, frame: &Frame, ready: &Ready, area: Rect, parts: &[(Rect, Which)]) -> Result<(), String> {
+    #[allow(clippy::too_many_arguments)]
+    fn pass(&self, commands: &ProtocolObject<dyn MTLCommandBuffer>, target: &ProtocolObject<dyn MTLTexture>, frame: &Frame, ready: &Ready, area: Rect, parts: &[(Rect, Which)], onto: bool) -> Result<(), String> {
         let (w, h) = (target.width(), target.height());
         let pass = MTLRenderPassDescriptor::new();
         for i in 0..5 {
@@ -696,6 +746,9 @@ impl Metal {
             if i == 0 {
                 a.setTexture(Some(target));
                 a.setStoreAction(MTLStoreAction::Store);
+                if onto {
+                    a.setLoadAction(MTLLoadAction::Load);
+                }
             } else {
                 // SAFETY: plain numbers.
                 let d = unsafe { MTLTextureDescriptor::texture2DDescriptorWithPixelFormat_width_height_mipmapped(if i < 3 { PAGE } else { SUMS }, w, h, false) };
@@ -722,6 +775,9 @@ impl Metal {
                 continue;
             }
             e.setScissorRect(MTLScissorRect { x: (r.x0 - area.x0) as usize, y: (r.y0 - area.y0) as usize, width: r.width() as usize, height: r.height() as usize });
+            if onto {
+                self.quad(&e, ready, ready.wipe, (0, 0), None);
+            }
             self.part(&e, frame, ready, r, *which);
         }
         e.endEncoding();
@@ -846,7 +902,10 @@ struct Job {
     /// The place of its first pixel in the frame, and which part of that goes where.
     area: Rect,
     parts: Vec<(Rect, Which)>,
-    layer: Retained<CALayer>,
+    /// The rest of the surface stays as it is.
+    onto: bool,
+    /// `None`: it is shown already, where nobody sees this part of it yet.
+    layer: Option<Retained<CALayer>>,
     /// The layer gets this place with it.
     place: Option<CGRect>,
     /// What it takes the place of, and where that goes then.
@@ -877,6 +936,8 @@ struct Batch {
     jobs: Vec<Job>,
     gone: Vec<Retained<CALayer>>,
     moved: Vec<(Retained<CALayer>, CGRect)>,
+    /// Pictures that were only in what goes, and where they can be used again.
+    back: Vec<(CFRetained<IOSurfaceRef>, Pool)>,
     /// What begins in the moment it is shown.
     then: Option<Box<dyn FnOnce()>>,
 }
@@ -968,6 +1029,7 @@ pub struct Painter {
     /// Layers that go when those are shown.
     gone: Vec<Retained<CALayer>>,
     moved: Vec<(Retained<CALayer>, CGRect)>,
+    back: Vec<(CFRetained<IOSurfaceRef>, Pool)>,
     /// For the next `flush`: begins with its picture.
     pub then: Option<Box<dyn FnOnce()>>,
     number: u64,
@@ -979,7 +1041,7 @@ impl Default for Painter {
     fn default() -> Painter {
         let wanted = std::env::var_os("MYBRIR_CPU").is_none();
         let gpu = wanted.then(|| Metal::new().map_err(|e| eprintln!("{e}; the window is drawn without the GPU")).ok()).flatten();
-        Painter { wanted: gpu.is_some(), used: None, gpu, jobs: Vec::new(), gone: Vec::new(), moved: Vec::new(), then: None, number: 0, failed: Arc::default() }
+        Painter { wanted: gpu.is_some(), used: None, gpu, jobs: Vec::new(), gone: Vec::new(), moved: Vec::new(), back: Vec::new(), then: None, number: 0, failed: Arc::default() }
     }
 }
 
@@ -990,15 +1052,18 @@ fn shown(b: Batch) {
     b.gone.iter().for_each(|l| l.removeFromSuperlayer());
     b.moved.iter().for_each(|(l, to)| l.setFrame(*to));
     for j in b.jobs {
-        if let Some(r) = j.place {
-            j.layer.setFrame(r);
+        if let Some(layer) = j.layer {
+            if let Some(r) = j.place {
+                layer.setFrame(r);
+            }
+            // SAFETY: a layer takes a surface as its contents.
+            unsafe { layer.setContents(Some(&*(CFRetained::as_ptr(&j.surface).as_ptr() as *const AnyObject))) };
         }
-        // SAFETY: a layer takes a surface as its contents.
-        unsafe { j.layer.setContents(Some(&*(CFRetained::as_ptr(&j.surface).as_ptr() as *const AnyObject))) };
         if let Some((old, pool)) = j.old {
             pool.put(old);
         }
     }
+    b.back.into_iter().for_each(|(s, pool)| pool.put(s));
     if let Some(then) = b.then {
         then();
     }
@@ -1010,7 +1075,18 @@ impl Painter {
     pub fn add(&mut self, surface: &CFRetained<IOSurfaceRef>, area: Rect, parts: Vec<(Rect, Which)>, layer: &Retained<CALayer>, place: Option<CGRect>, old: Option<(CFRetained<IOSurfaceRef>, Pool)>) {
         let waits = BATCHES.with_borrow(|b| b.iter().flat_map(|b| &b.jobs).chain(&self.jobs).any(|j| j.surface == *surface));
         CLASHES.set(CLASHES.get() + waits as u32);
-        self.jobs.push(Job { surface: surface.clone(), area, parts, layer: layer.clone(), place, old, patch: None });
+        self.jobs.push(Job { surface: surface.clone(), area, parts, onto: false, layer: Some(layer.clone()), place, old, patch: None });
+    }
+
+    /// Only these parts of a surface are drawn, over what it has there, and the rest stays. Nobody may see them before the next `flush` is
+    /// shown. `layer`: one that is to show it then, if it is not shown yet.
+    pub fn add_onto(&mut self, surface: &CFRetained<IOSurfaceRef>, area: Rect, parts: Vec<(Rect, Which)>, layer: Option<&Retained<CALayer>>) {
+        self.jobs.push(Job { surface: surface.clone(), area, parts, onto: true, layer: layer.cloned(), place: None, old: None, patch: None });
+    }
+
+    /// A picture that nothing shows any more after the next `flush`.
+    pub fn give_back(&mut self, surface: CFRetained<IOSurfaceRef>, to: Pool) {
+        self.back.push((surface, to));
     }
 
     /// Whether changes as little as these should not wake the GPU: it has gone, or nothing has used it for a second. A clock that goes
@@ -1060,11 +1136,12 @@ impl Painter {
     }
 
     fn fill(&mut self, frame: &Frame, res: &Resources, until: Option<Instant>, by_hand: bool) {
-        let (jobs, gone, moved) = (std::mem::take(&mut self.jobs), std::mem::take(&mut self.gone), std::mem::take(&mut self.moved));
+        let (jobs, gone, moved, back) = (std::mem::take(&mut self.jobs), std::mem::take(&mut self.gone), std::mem::take(&mut self.moved), std::mem::take(&mut self.back));
         self.number += 1;
         let number = self.number;
-        let list: Vec<_> = jobs.iter().map(|j| (j.surface.clone(), j.area, j.parts.clone(), j.patch.clone())).collect();
-        BATCHES.with_borrow_mut(|b| b.push_back(Batch { number, done: false, jobs, gone, moved, then: self.then.take() }));
+        struct One { surface: CFRetained<IOSurfaceRef>, area: Rect, parts: Vec<(Rect, Which)>, onto: bool, patch: Option<Patch> }
+        let list: Vec<One> = jobs.iter().map(|j| One { surface: j.surface.clone(), area: j.area, parts: j.parts.clone(), onto: j.onto, patch: j.patch.clone() }).collect();
+        BATCHES.with_borrow_mut(|b| b.push_back(Batch { number, done: false, jobs, gone, moved, back, then: self.then.take() }));
         if list.is_empty() {
             return ready(number);
         }
@@ -1076,7 +1153,13 @@ impl Painter {
             self.wanted = false;
         }
         // A few numbers are not worth waking the GPU for.
-        let small = by_hand || list.iter().map(|j| j.3.as_ref().map_or(j.1.area(), Patch::area)).sum::<f64>() < 40_000.0;
+        let drawn = |j: &One| match &j.patch {
+            Some(p) => p.area(),
+            None if j.onto => j.parts.iter().map(|p| p.0.area()).sum(),
+            None => j.area.area(),
+        };
+        // What is drawn on again and again is drawn by one of them: letters differ by parts of a pixel, and a line of them comes in strips.
+        let small = by_hand || !list.iter().any(|j| j.onto) && list.iter().map(drawn).sum::<f64>() < 40_000.0;
         if self.wanted && !small && self.gpu.is_none() {
             let t = Instant::now();
             match Metal::new() {
@@ -1092,13 +1175,15 @@ impl Painter {
         }
         if let Some(gpu) = self.gpu.as_mut().filter(|_| !small) {
             self.used = Some(Instant::now());
-            let areas: Vec<Rect> = list.iter().map(|j| j.1).collect();
+            let areas: Vec<Rect> = list.iter().flat_map(|j| j.parts.iter().map(|p| p.0)).collect();
             let prepared = gpu.prepare(frame, res, &areas);
-            let to: Vec<_> = list.iter().map(|j| (&*j.0, j.1, j.2.clone())).collect();
+            let to: Vec<To> = list.iter().map(|j| To { surface: &j.surface, area: j.area, parts: &j.parts, onto: j.onto }).collect();
             // The GPU begins with the first half while the second is written down.
             let half = if to.len() > 7 { to.len() / 2 } else { 0 };
             let made = if half == 0 { Ok(()) } else { gpu.commands(frame, &prepared, &to[..half]).map(|c| watch(&self.failed, &c, None)) };
-            match made.and_then(|()| gpu.commands(frame, &prepared, &to[half..])) {
+            let made = made.and_then(|()| gpu.commands(frame, &prepared, &to[half..]));
+            gpu.over(prepared);
+            match made {
                 Ok(commands) => {
                     let there = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
                     watch(&self.failed, &commands, Some((number, there.clone())));
@@ -1124,9 +1209,14 @@ impl Painter {
                 }
             }
         }
-        for (surface, area, parts, patch) in &list {
+        for One { surface, area, parts, onto, patch } in &list {
+            let paint = |s: &mut crate::screen::Screen, r: Rect, which: Which| frame.draw_timed(s, r, which, None);
             if let Some(p) = patch {
-                crate::tiles::patch(surface, &p.base, *area, &p.parts, |s, r, which| frame.draw_timed(s, r, which, None), res);
+                crate::tiles::patch(surface, Some(&p.base), *area, &p.parts, paint, res);
+                continue;
+            }
+            if *onto {
+                crate::tiles::patch(surface, None, *area, parts, paint, res);
                 continue;
             }
             crate::tiles::draw(surface, *area, |s| {
@@ -1236,7 +1326,7 @@ mod tests {
         let mut gpu = Metal::new().unwrap();
         let to = crate::tiles::surface(400, 300).unwrap();
         let ready = gpu.prepare(&frame, &res, &[all]);
-        gpu.draw(&frame, &ready, &[(&to, all, vec![(all, Which::All)])]).unwrap();
+        gpu.draw(&frame, &ready, &[To { surface: &to, area: all, parts: &[(all, Which::ALL)], onto: false }]).unwrap();
         let (mut far, mut off) = (0, 0);
         // SAFETY: read between lock and unlock, within the surface.
         unsafe {

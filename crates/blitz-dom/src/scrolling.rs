@@ -158,7 +158,26 @@ pub(crate) enum ScrollAnimationState {
     Fling(FlingState),
     /// A smooth scroll of the viewport towards a target offset.
     ScrollTo(ScrollToState),
+    /// MyBRIR: what a mouse wheel has still to go.
+    Glide(GlideState),
 }
+
+/// A wheel's click is some lines at once. It sets out at full speed and comes to rest softly; the next click adds its own way.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct GlideState {
+    /// What was under the pointer at the first click.
+    pub anchor: Option<NodeId>,
+    /// User-facing, as the wheel's delta.
+    pub left: Point<f64>,
+    pub last_seen_time: Timestamp,
+}
+
+/// Seconds in which two thirds of the way are done; after three times that it is there.
+const GLIDES: f64 = 0.045;
+
+/// MyBRIR: how long after a list has moved under the pointer that is not looked at again: until then what was under it stays marked. Rows
+/// that light up and go out while they pass cost more than to scroll them, and a click or a movement of the pointer looks at once.
+pub(crate) const HOVER_WAITS: Duration = Duration::from_millis(100);
 
 /// Cubic ease-in-out easing function, mapping a normalised time `t` in `[0, 1]`
 /// to an eased progress value in `[0, 1]`. Used to give smooth scrolls a natural
@@ -254,7 +273,7 @@ impl BaseDocument {
     /// ([`BaseDocument::scroll_to`]) differ only in the [`ScrollRequest`] they build.
     pub(crate) fn scroll(&mut self, request: ScrollRequest) -> bool {
         if request.interrupt_animation
-            && matches!(self.scroll_animation, ScrollAnimationState::ScrollTo(_))
+            && matches!(self.scroll_animation, ScrollAnimationState::ScrollTo(_) | ScrollAnimationState::Glide(_))
         {
             self.scroll_animation = ScrollAnimationState::None;
         }
@@ -458,6 +477,7 @@ impl BaseDocument {
 
                 self.nodes.bump_geometry_generation();
                 self.queue_scroll_event(ScrollTarget::Node(node_id), timestamp);
+                self.hover_waits = Some(timestamp + HOVER_WAITS);
 
                 self.show_scrollbars(node_id);
                 self.shell_provider.request_redraw();
@@ -513,7 +533,23 @@ impl BaseDocument {
     /// embedder should schedule a frame for then, checking this after handling input and
     /// after each resolve.
     pub fn needs_wakeup_at(&self) -> Option<Timestamp> {
-        self.wheel_gesture.ends_at()
+        // MyBRIR: or when what is under the pointer is to be looked at again.
+        match (self.wheel_gesture.ends_at(), self.hover_waits) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
+    }
+
+    /// MyBRIR: a mouse wheel has turned so far.
+    pub(crate) fn glide_by(&mut self, anchor: Option<NodeId>, x: f64, y: f64, timestamp: Timestamp) {
+        match &mut self.scroll_animation {
+            ScrollAnimationState::Glide(g) if g.anchor == anchor => (g.left.x, g.left.y) = (g.left.x + x, g.left.y + y),
+            _ => {
+                let left = Point { x, y };
+                self.scroll_animation = ScrollAnimationState::Glide(GlideState { anchor, left, last_seen_time: timestamp });
+            }
+        }
+        self.shell_provider.request_redraw();
     }
 
     /// Record that a scroller moved, so that it gets a `scrollend` event once it settles
@@ -531,7 +567,7 @@ impl BaseDocument {
             return;
         }
         let animating = match &self.scroll_animation {
-            ScrollAnimationState::Fling(_) => return,
+            ScrollAnimationState::Fling(_) | ScrollAnimationState::Glide(_) => return,
             ScrollAnimationState::ScrollTo(state) => {
                 Some(self.canonical_scroll_target(state.target))
             }
@@ -924,6 +960,31 @@ impl BaseDocument {
 
                 self.scroll_chain_by(Some(fling_state.target), dx, dy, now);
                 if fling_state.x_velocity.abs() < 0.1 && fling_state.y_velocity.abs() < 0.1 {
+                    self.scroll_animation = ScrollAnimationState::None;
+                }
+            }
+            ScrollAnimationState::Glide(g) => {
+                let seconds = (now - g.last_seen_time).as_secs_f64();
+                if seconds <= 0.0 {
+                    return;
+                }
+                let share = 1.0 - (-seconds / GLIDES).exp();
+                let step = |left: f64| if left.abs() < 0.5 { left } else { left * share };
+                let (x, y) = (step(g.left.x), step(g.left.y));
+                g.last_seen_time = now;
+                (g.left.x, g.left.y) = (g.left.x - x, g.left.y - y);
+                let (anchor, there) = (g.anchor, g.left == Point::ZERO);
+                let moved = self.scroll(ScrollRequest {
+                    target: anchor.map_or(ScrollTarget::Viewport, ScrollTarget::Node),
+                    amount: ScrollAmount::By(Point { x: -x, y: -y }),
+                    overflow: ScrollOverflow::Chain,
+                    source: ScrollSource::User,
+                    behavior: ScrollBehavior::Instant,
+                    interrupt_animation: false,
+                    timestamp: now,
+                });
+                // At the end of the list nothing is left to do, however far the wheel was turned.
+                if there || !moved {
                     self.scroll_animation = ScrollAnimationState::None;
                 }
             }

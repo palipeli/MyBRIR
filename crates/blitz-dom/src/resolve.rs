@@ -119,7 +119,11 @@ impl BaseDocument {
         timer.record_time("damage");
 
         // Fix up tree for layout (insert anonymous blocks as necessary, etc)
-        self.resolve_layout_children();
+        // MyBRIR: only if something of it has changed.
+        let rebuild = std::mem::take(&mut self.rebuild);
+        if rebuild {
+            self.resolve_layout_children();
+        }
         #[cfg(debug_assertions)]
         self.assert_layout_parents_consistent();
         timer.record_time("construct");
@@ -132,7 +136,9 @@ impl BaseDocument {
         timer.record_time("pconstruct");
 
         // Next we resolve layout with the data resolved by stlist
-        self.resolve_layout();
+        if std::mem::take(&mut self.relayout) | rebuild {
+            self.resolve_layout();
+        }
         self.clamp_viewport_scroll();
         self.clamp_scroll_animation();
         self.queue_scrollend_events();
@@ -168,7 +174,11 @@ impl BaseDocument {
         // pass (the clearing loop would otherwise wipe them). Any resulting
         // restyle is picked up on the next resolve pass; a redraw is requested
         // if the hovered node actually changes.
-        self.refresh_hover();
+        // MyBRIR: not while something is scrolled under the pointer.
+        if self.hover_waits.is_none_or(|t| self.frame_time >= t) {
+            self.hover_waits = None;
+            self.refresh_hover();
+        }
 
         let mut subdoc_is_animating = false;
         for &node_id in &self.sub_document_nodes {
@@ -491,7 +501,7 @@ impl BaseDocument {
                     self.nodes[result.node_id]
                         .element_data_mut()
                         .unwrap()
-                        .inline_layout_data = Some(layout);
+                        .inline_layout_data = Some(layout.stamped());
                 }
             }
         }

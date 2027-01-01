@@ -15,7 +15,7 @@ use objc2_io_surface::{IOSurfaceLockOptions, IOSurfaceRef};
 use objc2_quartz_core::*;
 use peniko::{color::Srgb, Color, GradientKind};
 
-use crate::{frame::{Frame, Live, Which}, screen::Resources, metal::{Painter, Pool}, tiles::{Picture, Tile, SIDE}};
+use crate::{frame::{Frame, Hole, Live, Which}, screen::Resources, metal::{Painter, Pool}, tiles::{Picture, Tile, SIDE}};
 
 /// A command as a layer.
 enum Piece {
@@ -47,8 +47,9 @@ struct Shown {
     spare: Pool,
     /// Instead of the one, for a canvas that is a picture altogether (`webish::canvas::as_picture`): only where something is drawn.
     cells: Vec<Tile>,
-    /// What the page has on top of it.
+    /// What the page has on top of it, and how high the canvas itself lies.
     top: Vec<Tile>,
+    high: f64,
     strip: Option<Strip>,
 }
 
@@ -98,7 +99,7 @@ fn cut(r: Rect) -> impl Iterator<Item = Rect> {
     places(r.y0, r.y1).flat_map(move |(y0, y1)| places(r.x0, r.x1).map(move |(x0, x1)| Rect::new(x0, y0, x1, y1)))
 }
 
-fn cg(r: Rect, scale: f64) -> CGRect {
+pub fn cg(r: Rect, scale: f64) -> CGRect {
     CGRect { origin: CGPoint { x: r.x0 / scale, y: r.y0 / scale }, size: CGSize { width: r.width() / scale, height: r.height() / scale } }
 }
 
@@ -215,7 +216,7 @@ impl Shown {
         holder.setMasksToBounds(true);
         holder.setZPosition(1.0);
         parent.addSublayer(&holder);
-        Shown { live, holder, pieces: Vec::new(), placed: Default::default(), picture: None, drawn: Vec::new(), shown: None, spare: Pool::default(), cells: Vec::new(), top: Vec::new(), strip: None }
+        Shown { live, holder, pieces: Vec::new(), placed: Default::default(), picture: None, drawn: Vec::new(), shown: None, spare: Pool::default(), cells: Vec::new(), top: Vec::new(), high: 1.0, strip: None }
     }
 
     fn remove(self) {
@@ -373,7 +374,7 @@ impl Shown {
         let size = (area.width() as u32, area.height() as u32);
         let Some(to) = self.spare.take(size.0, size.1) else { return };
         let old = self.shown.replace(to.clone()).map(|o| (o, self.spare.clone()));
-        painter.add(&to, area, vec![(area, Which::All)], layer, Some(cg(area, scale)), old);
+        painter.add(&to, area, vec![(area, Which::ALL)], layer, Some(cg(area, scale)), old);
         painter.flush(&frame, res, None);
         self.spare.keep(2);
     }
@@ -508,13 +509,50 @@ impl Shown {
             });
             let t = &mut self.cells[known];
             let old = t.renew(to.clone(), painter).map(|o| (o, self.spare.clone()));
-            painter.add(&to, area, vec![(area, Which::All)], &t.layer, Some(cg(area, scale)), old);
+            painter.add(&to, area, vec![(area, Which::ALL)], &t.layer, Some(cg(area, scale)), old);
             used += 1;
         }
         // Some hundred discs. For them the GPU would stay awake, with 18 MB and threads of its own.
         painter.flush_by_hand(&frame, res);
         self.spare.frame(used);
     }
+}
+
+/// Pictures of what the page has on top of something that lies over it, where that has changed. Returns how many are drawn.
+#[allow(clippy::too_many_arguments)]
+pub fn cover(top: &mut Vec<Tile>, hole: &Hole, parent: &CALayer, scale: f64, frame: &Frame, dirty: &[Rect], painter: &mut Painter, spare: &Pool) -> usize {
+    let (mut used, high) = (0, frame.height(hole) + 0.005);
+    let wanted: Vec<Rect> = frame.on_top(hole).into_iter().flat_map(cut).collect();
+    for gone in top.extract_if(.., |t| !wanted.contains(&t.area)) {
+        // With what comes in its place, not before.
+        painter.remove(gone.layer);
+    }
+    for area in wanted {
+        let known = top.iter().position(|t| t.area == area);
+        if let Some(i) = known {
+            top[i].layer.setZPosition(high);
+            if !dirty.iter().any(|d| d.overlaps(area)) {
+                continue;
+            }
+        }
+        let Some(to) = spare.take(area.width() as u32, area.height() as u32) else { continue };
+        let i = known.unwrap_or_else(|| {
+            let layer = CALayer::new();
+            layer.setZPosition(high);
+            parent.addSublayer(&layer);
+            top.push(Tile::new(layer, area));
+            top.len() - 1
+        });
+        let t = &mut top[i];
+        let base = known.filter(|_| painter.leaves_out_gpu(dirty)).and_then(|_| t.whole());
+        let old = t.renew(to.clone(), painter);
+        painter.add(&to, area, frame.parts_from(area, hole.ends), &t.layer, Some(cg(area, scale)), old.map(|o| (o, spare.clone())));
+        if let Some(base) = base {
+            painter.patch(base, dirty);
+        }
+        used += 1;
+    }
+    used
 }
 
 impl Lives {
@@ -557,33 +595,9 @@ impl Lives {
     pub fn on_top(&mut self, parent: &CALayer, scale: f64, frame: &Frame, dirty: &[Rect], painter: &mut Painter) {
         let mut used = 0;
         for (s, l) in self.all.iter_mut().filter_map(|s| frame.lives.iter().find(|l| l.slot == s.live.slot).map(|l| (s, l))) {
-            let wanted: Vec<Rect> = frame.on_top(l).into_iter().flat_map(cut).collect();
-            for gone in s.top.extract_if(.., |t| !wanted.contains(&t.area)) {
-                // With what comes in its place, not before.
-                painter.remove(gone.layer);
-            }
-            for area in wanted {
-                let known = s.top.iter().position(|t| t.area == area);
-                if known.is_some() && !dirty.iter().any(|d| d.overlaps(area)) {
-                    continue;
-                }
-                let Some(to) = self.spare.take(area.width() as u32, area.height() as u32) else { continue };
-                let i = known.unwrap_or_else(|| {
-                    let layer = CALayer::new();
-                    layer.setZPosition(2.0);
-                    parent.addSublayer(&layer);
-                    s.top.push(Tile::new(layer, area));
-                    s.top.len() - 1
-                });
-                let t = &mut s.top[i];
-                let base = known.filter(|_| painter.leaves_out_gpu(dirty)).and_then(|_| t.whole());
-                let old = t.renew(to.clone(), painter);
-                painter.add(&to, area, vec![(area, l.on_top())], &t.layer, Some(cg(area, scale)), old.map(|o| (o, self.spare.clone())));
-                if let Some(base) = base {
-                    painter.patch(base, dirty);
-                }
-                used += 1;
-            }
+            s.high = frame.height(&l.over());
+            s.holder.setZPosition(s.high);
+            used += cover(&mut s.top, &l.over(), parent, scale, frame, dirty, painter, &self.spare);
         }
         if used > 0 {
             self.spare.frame(used);
@@ -600,9 +614,9 @@ impl Lives {
         self.spare.keep(0);
     }
 
-    /// The pictures of what lies on top, with their places.
-    pub fn tops(&self) -> Vec<Picture> {
-        self.all.iter().flat_map(|s| s.top.iter().flat_map(Tile::pictures)).collect()
+    /// The pictures of what lies on top, with their places and how high they lie.
+    pub fn tops(&self) -> impl Iterator<Item = (f64, Picture)> + '_ {
+        self.all.iter().flat_map(|s| s.top.iter().flat_map(Tile::pictures).map(|p| (s.high + 0.005, p)))
     }
 
     /// Where something moves.

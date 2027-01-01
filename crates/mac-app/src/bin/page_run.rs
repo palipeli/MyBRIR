@@ -131,7 +131,7 @@ fn main() {
     if let Some((x, y)) = std::env::var("AT").ok().and_then(|a| a.split_once(',').map(|(x, y)| (x.parse::<f64>().unwrap(), y.parse::<f64>().unwrap()))) {
         let mut times = Vec::new();
         let area = Rect::new(x, y, x + 1.0, y + 1.0);
-        picture(w, h, &Resources::default(), |s| frame.draw_timed(s, area, Which::All, Some(&mut times)));
+        picture(w, h, &Resources::default(), |s| frame.draw_timed(s, area, Which::ALL, Some(&mut times)));
         times.iter().for_each(|(_, r, what)| println!("at {r:?} {what}"));
     }
     // `METAL=FILE`: the same by the GPU, in the window's tiles, compared and written there.
@@ -151,7 +151,8 @@ fn main() {
             let t = Instant::now();
             let ready = gpu.prepare(&frame, &res, &[Rect::new(0.0, 0.0, w as f64, h as f64)]);
             let cut = ms(t);
-            let list: Vec<_> = tiles.iter().map(|(s, r)| (&**s, *r, vec![(*r, Which::All)])).collect();
+            let parts: Vec<_> = tiles.iter().map(|(_, r)| vec![(*r, Which::ALL)]).collect();
+            let list: Vec<_> = tiles.iter().zip(&parts).map(|((s, r), parts)| mac_app::metal::To { surface: s, area: *r, parts, onto: false }).collect();
             gpu.draw(&frame, &ready, &list).unwrap();
             println!("round {round}: cut in {cut:.2} ms, all drawn after {:.2} ms", ms(t));
         }
@@ -212,7 +213,7 @@ fn main() {
         let mut res = Resources::default();
         for _ in 0..2 {
             times.clear();
-            picture(w, h, &mut res, |s| frame.draw_timed(s, Rect::new(0.0, 0.0, w as f64, h as f64), Which::All, Some(&mut times)));
+            picture(w, h, &mut res, |s| frame.draw_timed(s, Rect::new(0.0, 0.0, w as f64, h as f64), Which::ALL, Some(&mut times)));
         }
         times.sort_by(|a, b| b.0.total_cmp(&a.0));
         println!("sum {:.1} ms", times.iter().map(|t| t.0).sum::<f64>());
