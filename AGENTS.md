@@ -21,6 +21,32 @@ reference for look, features and sound. **Never change it from here** (owner dec
 - Bit-identity with the web app is not required, its gates are: at most -100 dB (`briq`), -80 dB
   (`ash-core`, generated rooms).
 
+## Next, after 0.3.1b (written down at the owner's wish, 2027-01-01; not begun)
+
+0.3.1b is published as the latest release. All four CPU and memory targets below are still missed: see "Targets". What to do next comes from the usability test
+(`MYBRIR_PART=usability`, 1.11): in this order, one at a time, by the rules of "Current work". Figures: `quick` build, simulated sound, M1. What counts as done is a proposal, not the owner's.
+
+- [ ] **N1. Record only what has changed.** The whole page is recorded again for each frame, also if a button of 50 x 40 pixels fades. Instructions of a frame in millions, in the Effects menu:
+
+      | | Record | Draw | Layout, styles | Fill in menus (`dom::show_menus`) | Compare |
+      |---|---|---|---|---|---|
+      | It is scrolled | 21.9 | 1.9 | 0.7 | 1.8 | 1.0 |
+      | It closes | 15.2 | 17.5 | 1.5 | 1.8 | 0.7 |
+      | It opens: 53 frames, 65% CPU | 19.5 | 45.1 | 1.9 | 1.9 | 2.1 |
+
+      First try: keep the commands of parts that are clean (`blitz-paint`), and fill in menus only after something was done (`promise::doings`). Then see what is drawn
+      in those 53 frames. Done when a frame with one fading button is below 5 M in all, and `drawn`, `motion` and `sweep` pass
+- [ ] **N2. Memory that stays after long use**: 57 MB at the start, 95 at the end of all journeys with nothing playing. Who holds it is not known yet: hold the last step
+      (`MallocStackLogging=lite`, `malloc_history`), then `tools/memory.py NEW OLD`. Done when the end is within 10 MB of the start
+- [ ] **N3. Peaks while it is used**: 100-190 MB, at most 214 while Spatial's stage is turned, 211 when Settings open. Known part: two whole pictures of the window (41 MB) when a dialog dims all
+      of it. The rest is not looked at yet
+- [ ] **N4. Answers within 50 ms**: undo 51-64, the theme 57-69, back to the graph's page 46-65, the window in front again 41-57 (ms, over four runs)
+- [ ] **N5. Check boxes of the filters** (`peq-en-*`) are 11 points wide: a larger area to click, without another look
+- [ ] **N6. With the owner**: live input with real sound after the changes of 0.3 and 0.3.1b (guard, convolver, effects folded with the window open), `kill -9`, Bluetooth, sleep, an hour of
+      playing; the menu bar item by hand; a whole real download of the datasets
+
+Smaller, with figures: 1.6 (one copy of a room 1.5 MB, empty text nodes about 0.4) and 1.10.
+
 ## Current work: 0.3 (owner, 2027-01-01)
 
 Checklist for any agent. Tick a box only when its checks pass and it is committed; write findings and measured figures under it, also when a step
@@ -125,9 +151,7 @@ The look may now leave the web app's: `tests/mac-page-logic.py` still guards cur
 
 - [x] **1.11 Usability with a recorder** (0.3.1b): `MYBRIR_PART=usability` (`journey.rs`), 45 steps of use with the mouse, the wheel and keys, memory and CPU twenty times a second in
   `usage.csv`, each step in `steps.csv`; `JOURNEY=eq`, `room`, `effects`, `spatial`, `settings` or `window` alone. It says what is in the way: not there, out of sight, covered, too small, no answer
-  - **Where the next work is**: recording the page for a frame is 15-21 of 25 M instructions with the Effects menu open, also if a button of 50 x 40 pixels fades. Paint only what has changed
-  - Answers above 50 ms: undo and the theme (57), the graph's page (50). While it is used memory is at 80-190 MB for moments, mostly two whole pictures of the window
-  - A filter's check box is only 11 points wide: a larger area to click would help. After all journeys 90-100 MB stay for a while, from 57 at the start: who holds them is not looked at yet
+  - What it found is the next work: N1 to N5, at the top. `tools/usage.py DIR` draws a recording
   - It uses only rooms of `target/ash-data`; with others neither the room nor Spatial's speakers can be made
   - Checks side by side: three at a time at most, and those with memory, time or pictures alone (`closed`, `window`, `motion`, `settings`, `resize`, `usability`). 23 at once made ten of them fail
 
@@ -235,7 +259,7 @@ The look may now leave the web app's: `tests/mac-page-logic.py` still guards cur
 - [x] **7.1 All checks below**, `sweep`, `chance`; figures against the targets, README
   - All pass: suites, gates, `golden/`, page comparison (values, curves, classes), every part of `--check`, `sweep` in five sizes, `chance` with seven seeds. Parts that measure memory or time have to run alone
   - **Needs the owner**: real sound (live input after the change of guard and convolver, `kill -9` with the new guard), the menu bar item opened by hand, VoiceOver there, a whole real download
-  - Not committed to a version: `VERSION` is still 0.2.1a
+  - Released as 0.3.1b (2027-01-01)
 
 ## Done before (0.2.1a): removing system surround, UI fixes, two bugs (owner, 2026-12-31)
 
