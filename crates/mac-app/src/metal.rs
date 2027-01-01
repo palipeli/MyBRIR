@@ -882,6 +882,11 @@ fn done(number: u64) {
     }
 }
 
+/// All that was drawn is there and shown.
+pub fn idle() -> bool {
+    BATCHES.with_borrow(VecDeque::is_empty)
+}
+
 /// Pictures that were on the screen and can be filled again, for tiles of the same kind.
 #[derive(Clone, Default)]
 pub struct Pool(Rc<(RefCell<Vec<(CFRetained<IOSurfaceRef>, Instant)>>, Cell<usize>)>);
@@ -972,8 +977,9 @@ impl Painter {
     }
 
     /// Nothing was drawn for a while: what the GPU needs for it (letters, shadows, pipelines, 15 MB) goes until then.
-    pub fn rest(&mut self) {
-        if BATCHES.with_borrow(VecDeque::is_empty) && self.used.is_none_or(|t| t.elapsed().as_secs() >= 3) {
+    /// `now`: nothing more will be drawn.
+    pub fn rest(&mut self, now: bool) {
+        if BATCHES.with_borrow(VecDeque::is_empty) && (now || self.used.is_none_or(|t| t.elapsed().as_secs() >= 3)) {
             self.gpu = None;
         }
     }

@@ -21,9 +21,10 @@ impl NetProvider for Folder {
             };
         }
         if url.starts_with("blob:") {
-            // A file that the page has in memory: covers.
-            let file = webish::dom::window().call(" blobs", &[url.clone().into()]).ok();
-            let made = file.as_ref().and_then(|f| f.host_ref::<webish::files::File>()).ok_or("no such file").and_then(|f| smaller(f.bytes()).ok_or("no picture that macOS can read"));
+            // A file that the page has in memory: covers. In a list of tracks (`#small`) with 34 pixels a side, 55 on the screen.
+            let (name, most) = url.strip_suffix("#small").map_or((&*url, 512.0), |n| (n, 128.0));
+            let file = webish::dom::window().call(" blobs", &[name.into()]).ok();
+            let made = file.as_ref().and_then(|f| f.host_ref::<webish::files::File>()).ok_or("no such file").and_then(|f| smaller(f.bytes(), most).ok_or("no picture that macOS can read"));
             return match made {
                 Ok(b) => handler.bytes(url, b.into()),
                 Err(e) => handler.error(url, e.into()),
@@ -38,16 +39,15 @@ impl NetProvider for Folder {
 }
 
 /// Covers can have thousands of pixels a side, and all of them would be kept: no more than are shown, as a PNG.
-fn smaller(bytes: &[u8]) -> Option<Vec<u8>> {
+fn smaller(bytes: &[u8], most: f64) -> Option<Vec<u8>> {
     use objc2::AnyThread;
     use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep};
     use objc2_core_foundation::{CGPoint, CGRect, CGSize};
     use objc2_core_graphics::*;
-    const MOST: f64 = 512.0;
     objc2::rc::autoreleasepool(|_| {
         let image = NSBitmapImageRep::imageRepWithData(&objc2_foundation::NSData::with_bytes(bytes))?.CGImage()?;
         let (w, h) = (CGImage::width(Some(&image)) as f64, CGImage::height(Some(&image)) as f64);
-        let k = (MOST / w.max(h)).min(1.0);
+        let k = (most / w.max(h)).min(1.0);
         let (w, h) = ((w * k).round().max(1.0), (h * k).round().max(1.0));
         // SAFETY: the context has memory of its own; the name is a constant of the framework.
         let small = unsafe {

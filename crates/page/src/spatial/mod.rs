@@ -1346,7 +1346,8 @@ impl Spatial {
         let cover = match art {
             Some(url) => {
                 let image = make("img", "spatial-cover", "")?;
-                image.set_attribute("src", &url)?;
+                // Small there: `page.rs` of the app.
+                image.set_attribute("src", &format!("{url}#small"))?;
                 image.set_attribute("alt", "")?;
                 image
             }

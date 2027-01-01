@@ -86,8 +86,14 @@ pub struct State {
     picture: Retained<objc2_quartz_core::CALayer>,
     /// Time spent on frames, for measurements.
     pub spent: Cell<(u32, f64)>,
-    /// The window is closed or the app hidden, and its picture gone: 21 MB. Nothing is drawn then.
+    /// The window is closed, covered or the app hidden, and its picture gone: 21 MB. Nothing is drawn then.
     away: Cell<bool>,
+    /// Since when macOS says that nothing of the window can be seen.
+    covered: Cell<Option<Instant>>,
+    /// A small picture of the page instead of the large one, so that nobody sees an empty window before it is drawn again.
+    small: RefCell<Option<Retained<objc2_quartz_core::CALayer>>>,
+    /// When the window's picture was last looked at for what it can give back, while something moves.
+    looked: Cell<Instant>,
     /// The tooltip shown now.
     hint: RefCell<String>,
 }
@@ -380,7 +386,7 @@ impl PageView {
         if s.logic.borrow().wants_frame() {
             self.soon();
         }
-        if webish::canvas::take_live_touched() {
+        if webish::canvas::take_live_touched() && !s.away.get() {
             s.lives.borrow_mut().show(&s.res.borrow(), &mut s.painter.borrow_mut());
             // These come without end while it plays, so not after the last of them.
             thread_local!(static GIVEN: Cell<Option<Instant>> = const { Cell::new(None) });
@@ -663,6 +669,12 @@ impl PageView {
         // The display calls only while something moves.
         if doc.is_animating() || logic.wants_frame() {
             self.soon();
+            // Something may move for minutes in a small part of the window.
+            if s.looked.get().elapsed().as_secs() >= 4 {
+                s.looked.set(Instant::now());
+                RESTS.set(objc2::rc::Weak::from(self));
+                rest_later();
+            }
         } else if let Some(l) = s.link.borrow_mut().take() {
             l.invalidate();
             s.tiles.borrow_mut().rest();
@@ -763,8 +775,26 @@ thread_local!(static RESTS: RefCell<objc2::rc::Weak<PageView>> = RefCell::defaul
 
 /// Not at once: closing it is still being shown.
 pub fn put_away_later(view: &PageView) {
+    put_away_in(view, 1);
+}
+
+/// macOS says whether anything of the window can be seen. A covered one keeps its picture for some seconds: it may only be passed over.
+pub fn covered(view: &PageView, covered: bool) {
+    let since = &view.ivars().covered;
+    since.set(covered.then(|| since.get().unwrap_or_else(Instant::now)));
+    if covered {
+        put_away_in(view, COVERED + 1);
+    } else {
+        view.bring_back();
+    }
+}
+
+/// Seconds.
+const COVERED: u64 = 5;
+
+fn put_away_in(view: &PageView, seconds: u64) {
     RESTS.set(objc2::rc::Weak::from(view));
-    let Ok(at) = dispatch2::DispatchTime::try_from(std::time::Duration::from_secs(1)) else { return };
+    let Ok(at) = dispatch2::DispatchTime::try_from(std::time::Duration::from_secs(seconds)) else { return };
     let _ = dispatch2::DispatchQueue::main().after(at, || {
         if let Some(v) = RESTS.with_borrow(objc2::rc::Weak::load) {
             v.put_away();
@@ -791,14 +821,27 @@ fn settle_later() {
     });
 }
 
+/// See `Tiles::compact`.
+fn compact_later(milliseconds: u64) {
+    let Ok(at) = dispatch2::DispatchTime::try_from(std::time::Duration::from_millis(milliseconds)) else { return };
+    let _ = dispatch2::DispatchQueue::main().after(at, || {
+        let Some(v) = RESTS.with_borrow(objc2::rc::Weak::load) else { return };
+        let more = v.ivars().tiles.try_borrow_mut().is_ok_and(|mut t| t.compact());
+        if more {
+            compact_later(20);
+        }
+    });
+}
+
 /// Some seconds after the last frame the GPU's part of the drawing goes. What is live does not need it.
 fn rest_later() {
     let Ok(at) = dispatch2::DispatchTime::try_from(std::time::Duration::from_millis(3200)) else { return };
     let _ = dispatch2::DispatchQueue::main().after(at, || {
         if let Some(v) = RESTS.with_borrow(objc2::rc::Weak::load) {
             if let Ok(mut p) = v.ivars().painter.try_borrow_mut() {
-                p.rest();
+                p.rest(false);
             }
+            compact_later(20);
             give_back_soon();
         }
     });
@@ -893,7 +936,7 @@ pub fn open(mtm: MainThreadMarker, doc: BaseDocument, logic: Box<dyn Logic>, tit
     let state = State {
         behind: behind.clone(), picture: picture.clone(), backdrops, shown: Cell::new(None),
         doc: RefCell::new(doc), logic: RefCell::new(logic), frame: RefCell::default(), res: RefCell::default(), tiles: RefCell::default(), lives: RefCell::default(), painter: RefCell::default(),
-        sized: Cell::new(Instant::now()), size: Cell::new(Size { width: 0.0, height: 0.0, scale: 2.0, dark: true }), buttons: Cell::new(MouseEventButtons::None), begun: Instant::now(), link: RefCell::default(), spent: Cell::default(), away: Cell::new(false), hint: RefCell::default(),
+        sized: Cell::new(Instant::now()), size: Cell::new(Size { width: 0.0, height: 0.0, scale: 2.0, dark: true }), buttons: Cell::new(MouseEventButtons::None), begun: Instant::now(), link: RefCell::default(), spent: Cell::default(), away: Cell::new(false), covered: Cell::default(), small: RefCell::default(), looked: Cell::new(Instant::now()), hint: RefCell::default(),
     };
     let view = PageView::alloc(mtm).set_ivars(Rc::new(state));
     // SAFETY: the superclass's initializer.
@@ -918,18 +961,39 @@ impl PageView {
     /// Gives the picture's memory back while nobody can see the window, not even macOS among all windows.
     pub fn put_away(&self) {
         let s = self.ivars();
-        let nowhere = self.window().is_some_and(|w| !w.isVisible() && !w.isMiniaturized());
-        if nowhere && !s.away.replace(true) {
-            s.tiles.borrow_mut().clear();
-            s.frame.take();
-            s.painter.borrow_mut().rest();
-            give_back_in(1);
+        let Some(window) = self.window() else { return };
+        // The Dock goes on showing a minimized one.
+        if window.isMiniaturized() || s.away.get() {
+            return;
         }
+        if window.isVisible() {
+            if s.covered.get().is_none_or(|t| t.elapsed().as_secs() < COVERED) {
+                return;
+            }
+            // For Mission Control and for the moment in which the window in front goes away.
+            let small = s.tiles.borrow().small(&s.lives.borrow().tops());
+            if let (Some(small), Some(parent)) = (small, self.layer()) {
+                small.setFrame(self.bounds());
+                parent.addSublayer(&small);
+                *s.small.borrow_mut() = Some(small);
+            }
+        }
+        s.away.set(true);
+        s.tiles.borrow_mut().clear();
+        s.lives.borrow_mut().clear();
+        s.frame.take();
+        s.painter.borrow_mut().rest(true);
+        give_back_in(1);
     }
 
     /// Draws all of it again. Before the window is shown, so that it never comes up empty.
     pub fn bring_back(&self) {
-        if self.ivars().away.replace(false) {
+        let s = self.ivars();
+        if s.away.replace(false) {
+            // It goes in the moment in which the large one is there.
+            if let Some(small) = s.small.take() {
+                s.painter.borrow_mut().remove(small);
+            }
             self.refresh();
         }
     }

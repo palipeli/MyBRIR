@@ -45,12 +45,10 @@ pub fn seen(view: &PageView, visible: bool, front: bool) {
     }
     view.run();
     // The effects are folded, and what the meters needed is not needed any more.
-    if visible {
-        view.bring_back();
-        return;
+    crate::window::covered(view, !visible);
+    if !visible {
+        crate::window::give_back_in(6);
     }
-    crate::window::give_back_in(6);
-    crate::window::put_away_later(view);
 }
 
 /// The window's buttons stay in the page's top row.

@@ -295,6 +295,16 @@ impl Lives {
         }
     }
 
+    /// The pictures of what lies on top, with their places.
+    pub fn tops(&self) -> Vec<(CFRetained<IOSurfaceRef>, Rect)> {
+        self.all.iter().flat_map(|s| s.top.iter().map(|t| (t.surface.clone(), t.area))).collect()
+    }
+
+    /// Nobody sees the window: all goes, and comes with the next frame.
+    pub fn clear(&mut self) {
+        self.all.drain(..).for_each(Shown::remove);
+    }
+
     pub fn bytes(&self) -> usize {
         self.all.iter().map(|s| s.top.iter().map(|t| &t.surface).chain(&s.shown).map(|s| s.alloc_size()).sum::<usize>() + s.spare.bytes()).sum()
     }

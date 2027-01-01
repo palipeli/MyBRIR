@@ -2385,6 +2385,36 @@ fn closed(app: &NSApplication, view: &PageView, dir: &str, check: &dyn Fn(bool, 
     let Some(window) = view.window() else { return };
     wait(app, 4.0);
     let before = usage().1;
+    let again = || {
+        view.state().frame.take();
+        view.soon();
+        wait(app, 1.0);
+        (view.pictures(), pixels(view))
+    };
+    again();
+    wait(app, 5.0);
+    let compact = (view.pictures(), pixels(view));
+    let whole = again();
+    // Nothing moves by itself here: nothing plays.
+    let off = whole.1.zip(compact.1).map(|(a, b)| a.2.chunks(4).zip(b.2.chunks(4)).filter(|(a, b)| a != b).count());
+    check(off == Some(0) && compact.0 < whole.0 * 3 / 4, format!("at rest the window's picture takes {:.1} for {:.1} MB: {off:?} pixels differ", compact.0 as f64 / 1048576.0, whole.0 as f64 / 1048576.0));
+    wait(app, 5.0);
+    // Covered for a moment: nothing happens. For longer: a small picture is left, and the large one is back at once.
+    crate::system::seen(view, false, false);
+    wait(app, 3.0);
+    crate::system::seen(view, true, false);
+    let kept = view.pictures();
+    crate::system::seen(view, false, false);
+    wait(app, 8.0);
+    let (under, left) = (usage().1, view.pictures());
+    check(kept > 5 << 20 && left == 0 && before - under > 12.0, format!("covered: {under:.1} MB after {before:.1}; its picture {:.1}, then {:.1}", kept as f64 / 1048576.0, left as f64 / 1048576.0));
+    shot(view, &format!("{dir}/covered.png"));
+    let begun = Instant::now();
+    crate::system::seen(view, true, false);
+    println!("     uncovered: drawn after {:.0} ms", begun.elapsed().as_secs_f64() * 1e3);
+    as_new(app, view, dir, "uncovered", true, check);
+    wait(app, 4.0);
+    let before = usage().1;
     window.close();
     // Checks do not listen to macOS's notices.
     crate::window::put_away_later(view);

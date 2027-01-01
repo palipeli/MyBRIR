@@ -1,14 +1,16 @@
 //! The page on the screen: tiles of memory shared with the GPU, which fills them. A changed tile is made anew in a
 //! spare one, which then takes its place, so nobody ever sees a half-drawn one. When it is spare again: `metal::Pool`.
 
+use std::{collections::HashMap, time::Instant};
+
 use kurbo::Rect;
 use objc2::{rc::Retained, runtime::AnyObject};
 use objc2_core_foundation::{CFDictionary, CFNumber, CFRetained, CFString, CFType, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::*;
 use objc2_io_surface::*;
-use objc2_quartz_core::{CALayer, CATransaction};
+use objc2_quartz_core::{kCAFilterNearest, CALayer, CATransaction};
 
-use crate::{frame::Frame, metal::{Painter, Pool}, screen::{Resources, Screen}};
+use crate::{compact::{compact, shrink, Kind, Part, K}, frame::Frame, metal::{Painter, Pool}, screen::{Resources, Screen}};
 
 /// Device pixels a side.
 const SIDE: u32 = 512;
@@ -16,7 +18,19 @@ const SIDE: u32 = 512;
 struct Tile {
     layer: Retained<CALayer>,
     surface: Option<CFRetained<IOSurfaceRef>>,
+    /// Instead of it, once the tile has been at rest for a while: `compact`.
+    parts: Vec<Laid>,
     area: Rect,
+    drawn: Instant,
+    /// It was looked at, and needs all its memory.
+    dense: bool,
+}
+
+/// A layer within a tile's, and what it shows or stretches.
+struct Laid {
+    layer: Retained<CALayer>,
+    part: Part,
+    surface: CFRetained<IOSurfaceRef>,
 }
 
 #[derive(Default)]
@@ -28,6 +42,7 @@ pub struct Tiles {
     settled: bool,
     tiles: Vec<Tile>,
     spare: Pool,
+    colours: HashMap<u32, CFRetained<IOSurfaceRef>>,
 }
 
 pub fn surface(w: u32, h: u32) -> Option<CFRetained<IOSurfaceRef>> {
@@ -64,7 +79,7 @@ impl Tiles {
             layer.setFrame(CGRect { origin: CGPoint { x: area.x0 * k, y: area.y0 * k }, size: CGSize { width: area.width() * k, height: area.height() * k } });
             layer.setContentsScale(scale);
             parent.addSublayer(&layer);
-            self.tiles.push(Tile { layer, surface: None, area });
+            self.tiles.push(Tile { layer, surface: None, parts: Vec::new(), area, drawn: Instant::now(), dense: false });
         }
     }
 
@@ -91,13 +106,16 @@ impl Tiles {
         }
         for i in 0..self.tiles.len() {
             let area = self.tiles[i].area;
-            if self.tiles[i].surface.is_some() && !dirty.iter().any(|d| d.inflate(1.0, 1.0).overlaps(area)) {
+            if (self.tiles[i].surface.is_some() || !self.tiles[i].parts.is_empty()) && !dirty.iter().any(|d| d.inflate(1.0, 1.0).overlaps(area)) {
                 continue;
             }
             let Some(s) = self.spare.take(area.width() as u32, area.height() as u32) else { continue };
             // The whole tile: the GPU has no use for what was there before.
             let old = self.tiles[i].surface.replace(s.clone());
-            empty |= old.is_none();
+            let t = &mut self.tiles[i];
+            empty |= old.is_none() && t.parts.is_empty();
+            (t.drawn, t.dense) = (Instant::now(), false);
+            t.parts.drain(..).for_each(|p| painter.remove(p.layer));
             painter.add(&s, area, frame.parts(area), &self.tiles[i].layer, None, old.map(|o| (o, self.spare.clone())));
             used += 1;
         }
@@ -107,15 +125,87 @@ impl Tiles {
         empty
     }
 
+
     pub fn bytes(&self) -> usize {
         self.tiles.iter().filter_map(|t| t.surface.as_ref()).map(|s| s.alloc_size()).sum::<usize>() + self.spare.bytes()
+            + self.tiles.iter().flat_map(|t| &t.parts).filter(|p| p.part.kind != Kind::One).map(|p| p.surface.alloc_size()).sum::<usize>()
+            + self.colours.values().map(|s| s.alloc_size()).sum::<usize>()
+    }
+
+    /// The picture at a quarter of its size, 1.3 MB, as a layer. `tops`: what lies over it.
+    pub fn small(&self, tops: &[(CFRetained<IOSurfaceRef>, Rect)]) -> Option<Retained<CALayer>> {
+        let (w, h) = ((self.size.0 as usize).div_ceil(K), (self.size.1 as usize).div_ceil(K));
+        let to = surface(w as u32, h as u32)?;
+        let mut sums = vec![[0u16; 4]; w * h];
+        let whole = self.tiles.iter().filter_map(|t| Some((t.surface.as_ref()?, t.area)));
+        let parts = self.tiles.iter().flat_map(|t| t.parts.iter().map(|p| {
+            let [x0, y0, x1, y1] = p.part.at.map(|v| v as f64);
+            (&p.surface, Rect::new(x0, y0, x1, y1) + t.area.origin().to_vec2())
+        }));
+        for (from, area) in whole.chain(parts).chain(tops.iter().map(|(s, a)| (s, *a))) {
+            shrink(from, [area.x0, area.y0, area.x1, area.y1].map(|v| v as usize), &mut sums, w);
+        }
+        // SAFETY: written between lock and unlock, within its size.
+        unsafe {
+            to.lock(IOSurfaceLockOptions(0), std::ptr::null_mut());
+            for (y, line) in sums.chunks_exact(w).enumerate() {
+                let row = std::slice::from_raw_parts_mut((to.base_address().as_ptr() as *mut u8).add(y * to.bytes_per_row()).cast::<[u8; 4]>(), w);
+                row.iter_mut().zip(line).for_each(|(to, p)| *to = p.map(|x| (x / (K * K) as u16) as u8));
+            }
+            to.unlock(IOSurfaceLockOptions(0), std::ptr::null_mut());
+        }
+        let layer = CALayer::new();
+        // SAFETY: a layer takes a surface as its contents.
+        unsafe { layer.setContents(Some(&*(CFRetained::as_ptr(&to).as_ptr() as *const AnyObject))) };
+        Some(layer)
     }
 
     /// Nobody sees the window: all pictures go.
     pub fn clear(&mut self) {
         self.tiles.drain(..).for_each(|t| t.layer.removeFromSuperlayer());
         self.spare = Pool::default();
+        self.colours.clear();
         self.size = (0, 0);
+    }
+
+    /// Tiles that were not drawn for some seconds give back what they have more than once: the same pixels in half the memory.
+    /// A few at a time, for the sake of what moves meanwhile. True: there are more.
+    pub fn compact(&mut self) -> bool {
+        let due = |t: &Tile| t.surface.is_some() && !t.dense && t.drawn.elapsed().as_millis() >= 3000;
+        if self.loose || !crate::metal::idle() {
+            return !self.loose && self.tiles.iter().any(due);
+        }
+        let k = 1.0 / self.scale;
+        CATransaction::begin();
+        CATransaction::setDisableActions(true);
+        for t in self.tiles.iter_mut().filter(|t| due(t)).take(2) {
+            let Some(list) = t.surface.as_ref().and_then(|s| compact(s, &mut self.colours)) else {
+                t.dense = true;
+                continue;
+            };
+            t.parts = list.into_iter().map(|(part, surface)| {
+                let [x0, y0, x1, y1] = part.at.map(|v| v as f64 * k);
+                let layer = CALayer::new();
+                layer.setFrame(CGRect { origin: CGPoint { x: x0, y: y0 }, size: CGSize { width: x1 - x0, height: y1 - y0 } });
+                // SAFETY: constants of the framework; a layer takes a surface as its contents.
+                unsafe {
+                    layer.setMagnificationFilter(kCAFilterNearest);
+                    layer.setMinificationFilter(kCAFilterNearest);
+                    layer.setContents(Some(&*(CFRetained::as_ptr(&surface).as_ptr() as *const AnyObject)));
+                }
+                t.layer.addSublayer(&layer);
+                Laid { layer, part, surface }
+            }).collect();
+            // SAFETY: nothing instead.
+            unsafe { t.layer.setContents(None) };
+            t.surface = None;
+        }
+        CATransaction::commit();
+        if self.colours.len() > 64 {
+            // They stay as long as a layer shows them.
+            self.colours.clear();
+        }
+        self.tiles.iter().any(due)
     }
 
     /// Nothing moves any more: the memory for it goes.
