@@ -114,6 +114,8 @@ struct History {
     pushed_at: f64,
     tick: u64,
     seen: u64,
+    /// `doings` when it was last looked at.
+    doings: u64,
 }
 
 thread_local! {
@@ -193,6 +195,10 @@ fn poll() {
     let hidden = super::quick::hidden();
     let run = HISTORY.with_borrow_mut(|h| {
         h.tick += 1;
+        // All of the state as text takes 8 million instructions: not where nothing was done. Once a minute all the same.
+        if VERSION.get() == h.seen && webish::promise::doings() == h.doings && h.tick % 60 != 0 {
+            return false;
+        }
         rules::poll_decision(false, paused(), h.last.is_some(), hidden, VERSION.get(), h.seen, h.tick) == rules::POLL_RUN_HASH
     });
     if run {
@@ -256,6 +262,7 @@ fn record() {
     let now = Snapshot::take();
     let changed = HISTORY.with_borrow_mut(|h| {
         h.seen = VERSION.get();
+        h.doings = webish::promise::doings();
         let Some(last) = h.last.take() else { return false };
         if last.same(&now) {
             h.last = Some(last);

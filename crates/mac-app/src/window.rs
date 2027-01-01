@@ -1029,6 +1029,23 @@ impl PageView {
         all
     }
 
+    /// The pixels of every tile as they are, for checks: `tile-X-Y-WIDTH-HEIGHT.bgra`.
+    pub fn write_tiles(&self, dir: &str) {
+        use objc2_io_surface::IOSurfaceLockOptions as Lock;
+        for (s, r) in self.picture_now() {
+            let (w, h, row) = (s.width(), s.height(), s.bytes_per_row());
+            // SAFETY: the memory is only read between lock and unlock, within its size.
+            let all: Vec<u8> = unsafe {
+                s.lock(Lock::ReadOnly, std::ptr::null_mut());
+                let p = std::slice::from_raw_parts(s.base_address().as_ptr() as *const u8, row * h);
+                let all = p.chunks(row).flat_map(|l| &l[..4 * w]).copied().collect();
+                s.unlock(Lock::ReadOnly, std::ptr::null_mut());
+                all
+            };
+            let _ = std::fs::write(format!("{dir}/tile-{}-{}-{w}-{h}.bgra", r.x0, r.y0), all);
+        }
+    }
+
     /// Bytes of all pictures of the window, for checks.
     pub fn pictures(&self) -> usize {
         self.ivars().tiles.borrow().bytes() + self.ivars().lives.borrow().bytes()

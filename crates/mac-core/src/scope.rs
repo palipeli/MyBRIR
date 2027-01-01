@@ -4,8 +4,27 @@
 
 use std::{f32::consts::TAU, sync::{atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering::{Acquire, Relaxed, Release}}, Arc, OnceLock}};
 
+use simd::*;
+
 use crate::record::Tape;
-use realfft::{num_complex::Complex, RealFftPlanner, RealToComplex};
+
+/// Highest absolute sample.
+fn peak(x: &[f32]) -> f32 {
+    let (four, rest) = x.as_chunks::<4>();
+    // SAFETY: four samples each.
+    let m = four.iter().fold(f32x4_splat(0.0), |m, x| f32x4_pmax(m, f32x4_abs(unsafe { v128_load(x.as_ptr().cast()) })));
+    let m: [f32; 4] = unsafe { std::mem::transmute(m) };
+    rest.iter().chain(&m).fold(0.0, |m, x| m.max(x.abs()))
+}
+
+/// Four samples of a ring that the other side may be at: volatile, as a device's memory. Apple's processors read and write aligned
+/// vectors in one piece, and no meter shows more than the samples themselves.
+unsafe fn take(from: *const AtomicU32) -> v128 {
+    from.cast::<v128>().read_volatile()
+}
+unsafe fn put(to: *const AtomicU32, x: v128) {
+    to.cast_mut().cast::<v128>().write_volatile(x)
+}
 
 /// Twice what the largest reader takes, so that it reads behind the writer.
 const HELD: usize = 16384;
@@ -59,8 +78,7 @@ impl Scope {
             tape.write(self.rate.load(Relaxed), left, right);
         }
         if self.on.load(Relaxed) {
-            let peak = left.iter().chain(right).fold(0f32, |m, x| m.max(x.abs()));
-            self.input.store(peak.to_bits(), Relaxed);
+            self.input.store(peak(left).max(peak(right)).to_bits(), Relaxed);
         }
     }
 
@@ -72,7 +90,12 @@ impl Scope {
         let at = self.at.load(Relaxed);
         for (side, from) in sides.iter().zip([left, right]) {
             let (first, rest) = from.split_at(from.len().min(HELD - at % HELD));
-            side[at % HELD..].iter().zip(first).chain(side.iter().zip(rest)).for_each(|(to, x)| to.store(x.to_bits(), Relaxed));
+            for (to, from) in [(&side[at % HELD..], first), (&side[..], rest)] {
+                let (four, end) = from.as_chunks::<4>();
+                // SAFETY: as many places as samples.
+                to.chunks_exact(4).zip(four).for_each(|(to, x)| unsafe { put(to.as_ptr(), v128_load(x.as_ptr().cast())) });
+                to[4 * four.len()..].iter().zip(end).for_each(|(to, x)| to.store(x.to_bits(), Relaxed));
+            }
         }
         self.at.store(at.wrapping_add(left.len()), Release);
     }
@@ -97,56 +120,114 @@ impl Scope {
         let from = at.wrapping_sub(n) % HELD;
         let (first, rest) = to.split_at_mut(n.min(HELD - from));
         for (to, held) in [(first, &sides[side][from..]), (rest, &sides[side][..])] {
-            to.iter_mut().zip(held).for_each(|(x, h)| *x += f32::from_bits(h.load(Relaxed)));
+            let (four, end) = to.as_chunks_mut::<4>();
+            let from = 4 * four.len();
+            // SAFETY: as many places as samples.
+            four.iter_mut().zip(held.chunks_exact(4)).for_each(|(x, h)| unsafe { v128_store(x.as_mut_ptr().cast(), f32x4_add(v128_load(x.as_ptr().cast()), take(h.as_ptr()))) });
+            end.iter_mut().zip(&held[from..]).for_each(|(x, h)| *x += f32::from_bits(h.load(Relaxed)));
         }
     }
 }
 
+/// Real and imaginary parts apart, as Accelerate has them.
+#[repr(C)]
+struct Split {
+    re: *mut f32,
+    im: *mut f32,
+}
+
+#[link(name = "Accelerate", kind = "framework")]
+extern "C" {
+    fn vDSP_create_fftsetup(log2n: usize, radix: i32) -> *mut std::ffi::c_void;
+    fn vDSP_destroy_fftsetup(setup: *mut std::ffi::c_void);
+    fn vDSP_ctoz(from: *const f32, step: isize, to: *const Split, stride: isize, n: usize);
+    fn vDSP_fft_zrip(setup: *mut std::ffi::c_void, x: *const Split, stride: isize, log2n: usize, direction: i32);
+}
+
+/// The transform of real numbers. Accelerate's takes a quarter of the instructions of `realfft` and a third of the time
+/// (8,192 points: 47,900 for 189,300, and 4.9 us for 16.7).
+struct Transform(*mut std::ffi::c_void, usize);
+
+impl Transform {
+    fn new(size: usize) -> Transform {
+        assert!(size.is_power_of_two() && size >= 16);
+        let log = size.ilog2() as usize;
+        // SAFETY: radix 2, which has the number 0.
+        let setup = unsafe { vDSP_create_fftsetup(log, 0) };
+        assert!(!setup.is_null(), "no memory");
+        Transform(setup, log)
+    }
+
+    /// Twice the bins below the middle one, which takes the place of the imaginary part of the first.
+    fn run(&self, x: &[f32], re: &mut [f32], im: &mut [f32]) {
+        let n = 1 << self.1;
+        assert!(x.len() == n && re.len() == n / 2 && im.len() == n / 2);
+        let z = Split { re: re.as_mut_ptr(), im: im.as_mut_ptr() };
+        // SAFETY: the lengths were just looked at.
+        unsafe {
+            vDSP_ctoz(x.as_ptr(), 2, &z, 1, n / 2);
+            vDSP_fft_zrip(self.0, &z, 1, self.1, 1);
+        }
+    }
+}
+
+impl Drop for Transform {
+    fn drop(&mut self) {
+        // SAFETY: made by `new`, once.
+        unsafe { vDSP_destroy_fftsetup(self.0) }
+    }
+}
+
 /// Levels by frequency as Web Audio's AnalyserNode defines them: both sides mixed, a Blackman
-/// window, amplitudes smoothed from one read to the next, in dB.
+/// window, amplitudes smoothed from one read to the next.
 pub struct Analyser {
     scopes: Vec<Arc<Scope>>,
-    fft: Arc<dyn RealToComplex<f32>>,
+    fft: Transform,
     window: Vec<f32>,
-    side: Vec<f32>,
+    /// What is heard, both sides together.
     mixed: Vec<f32>,
-    bins: Vec<Complex<f32>>,
-    /// The transform's own work space: without it each read would allocate one.
-    scratch: Vec<Complex<f32>>,
+    bins: [Vec<f32>; 2],
     smooth: Vec<f32>,
 }
 
 impl Analyser {
     /// Of all these together.
     pub fn new(scopes: Vec<Arc<Scope>>, size: usize) -> Analyser {
-        let fft = RealFftPlanner::new().plan_fft_forward(size);
+        // What makes amplitudes of the transform, and the mean of two sides, are in it.
+        let scale = 0.25 / size as f32;
         let window = (0..size).map(|i| {
             let x = TAU * i as f32 / size as f32;
-            0.42 - 0.5 * x.cos() + 0.08 * (2.0 * x).cos()
+            scale * (0.42 - 0.5 * x.cos() + 0.08 * (2.0 * x).cos())
         });
-        Analyser { scopes, window: window.collect(), side: vec![0.0; size], mixed: vec![0.0; size], bins: fft.make_output_vec(), scratch: fft.make_scratch_vec(), smooth: vec![0.0; size / 2], fft }
+        Analyser { scopes, fft: Transform::new(size), window: window.collect(), mixed: vec![0.0; size], bins: [vec![0.0; size / 2], vec![0.0; size / 2]], smooth: vec![0.0; size / 2] }
     }
 
-    /// `keep`: share of the last read that stays.
+    /// In dB. `keep`: share of the last read that stays.
     pub fn read(&mut self, keep: f32, to: &mut [f32]) {
+        self.amplitudes(keep);
+        to.iter_mut().zip(&self.smooth).for_each(|(to, s)| *to = db(*s));
+    }
+
+    /// The same as power, 1 for 0 dB: for whoever sums it up.
+    pub fn read_power(&mut self, keep: f32, to: &mut [f32]) {
+        self.amplitudes(keep);
+        to.iter_mut().zip(&self.smooth).for_each(|(to, s)| *to = s * s);
+    }
+
+    fn amplitudes(&mut self, keep: f32) {
         self.mixed.fill(0.0);
-        self.side.fill(0.0);
         for s in &self.scopes {
             s.add_last(0, &mut self.mixed);
-            s.add_last(1, &mut self.side);
+            s.add_last(1, &mut self.mixed);
         }
-        for ((x, r), w) in self.mixed.iter_mut().zip(&self.side).zip(&self.window) {
-            *x = 0.5 * (*x + r) * w;
-        }
-        let scale = 1.0 / self.mixed.len() as f32;
-        // Fails only for buffers of another length.
-        if self.fft.process_with_scratch(&mut self.mixed, &mut self.bins, &mut self.scratch).is_err() {
-            return to.fill(f32::NEG_INFINITY);
-        }
-        for ((s, c), out) in self.smooth.iter_mut().zip(&self.bins).zip(to) {
-            // Not `norm`: that takes care of numbers that do not come here, and a third of the time.
-            *s = keep * *s + (1.0 - keep) * (c.re * c.re + c.im * c.im).sqrt() * scale;
-            *out = db(*s);
+        self.mixed.iter_mut().zip(&self.window).for_each(|(x, w)| *x *= w);
+        let [re, im] = &mut self.bins;
+        self.fft.run(&self.mixed, re, im);
+        // In its place is the middle bin, which nobody reads.
+        im[0] = 0.0;
+        for ((s, re), im) in self.smooth.iter_mut().zip(&*re).zip(&*im) {
+            // Not `hypot`: that takes care of numbers that do not come here, and a third of the time.
+            *s = keep * *s + (1.0 - keep) * (re * re + im * im).sqrt();
         }
     }
 }
@@ -206,5 +287,8 @@ mod tests {
         assert!((out[171] - want).abs() < 0.01 && out[400] < -120.0, "{} for {want}, {}", out[171], out[400]);
         a.read(0.5, &mut out);
         assert!((out[171] - want).abs() < 0.01);
+        let mut power = vec![0.0; 4096];
+        a.read_power(0.5, &mut power);
+        assert!((10.0 * power[171].log10() - want).abs() < 0.01 && power[400] < 1e-12);
     }
 }

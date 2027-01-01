@@ -26,6 +26,8 @@ enum Place {
 enum Command {
     /// It hears this many frames before anybody hears it.
     Engine(Place, Option<Box<Engine>>, usize),
+    /// It takes over at once, and what plays now rings out for this many frames.
+    Instead(Place, Option<Box<Engine>>, usize),
     Patch(Place, usize, usize, [f64; VALUES]),
     Gain(f32),
 }
@@ -61,6 +63,30 @@ struct Slot {
     next: Option<Option<Box<Engine>>>,
     warm: usize,
     faded: usize,
+    ringing: Option<Ringing>,
+}
+
+/// An engine that gets no more sound: its input goes over to the next one, its output stays. Both are linear, so together they
+/// are what either alone would be, also for two with the same effects; and nobody waits until the new one has heard enough.
+struct Ringing {
+    engine: Box<Engine>,
+    /// Of the input.
+    faded: usize,
+    left: usize,
+}
+
+impl Ringing {
+    /// Adds what is still to be heard of it. `side`: what it gets.
+    fn ring(&mut self, work: &mut Buffer, side: &mut Buffer, n: usize) {
+        if self.left == 0 {
+            return;
+        }
+        self.engine.process(side, n);
+        for c in 0..MAX_CHANNELS {
+            work[c * MAX_FRAMES..][..n].iter_mut().zip(&side[c * MAX_FRAMES..][..n]).for_each(|(a, b)| *a += b);
+        }
+        self.left = self.left.saturating_sub(n);
+    }
 }
 
 /// Runs the engines. Belongs to the audio thread.
@@ -93,8 +119,21 @@ impl Mixer {
 
     fn take_commands(&mut self) {
         while self.slots.iter().all(|s| s.next.is_none()) && self.leaving.is_none() {
+            // One rings out at a time, and has to have given its input away before another change of engines.
+            let waits = match self.commands.peek() {
+                Ok(Command::Instead(place, ..)) => self.slots[*place as usize].ringing.is_some(),
+                Ok(Command::Engine(place, ..)) => self.slots[*place as usize].ringing.as_ref().is_some_and(|r| r.faded < self.fade),
+                _ => false,
+            };
+            if waits {
+                return;
+            }
             let Ok(command) = self.commands.pop() else { return };
             match command {
+                Command::Instead(place, engine, frames) => {
+                    let slot = &mut self.slots[place as usize];
+                    slot.ringing = std::mem::replace(&mut slot.now, engine).map(|engine| Ringing { engine, faded: 0, left: frames });
+                }
                 Command::Engine(place, engine, warm) => {
                     let slot = &mut self.slots[place as usize];
                     (slot.next, slot.warm, slot.faded) = (Some(engine), warm, 0);
@@ -138,8 +177,31 @@ impl Mixer {
                     self.gain.apply(&mut a[..n], &mut b[..n]);
                 }
                 let Some(next) = &mut slot.next else {
+                    if let Some(r) = &mut slot.ringing {
+                        // What it no longer gets, the other one does.
+                        let step = 1.0 / self.fade as f32;
+                        for c in 0..MAX_CHANNELS {
+                            let (a, b) = (&mut self.work[c * MAX_FRAMES..][..n], &mut self.side[c * MAX_FRAMES..][..n]);
+                            if r.faded >= self.fade {
+                                b.fill(0.0);
+                                continue;
+                            }
+                            for (i, (a, b)) in a.iter_mut().zip(b).enumerate() {
+                                let k = ((r.faded + i) as f32 * step).min(1.0);
+                                *b = *a * (1.0 - k);
+                                *a *= k;
+                            }
+                        }
+                        r.faded += n;
+                    }
                     if let Some(engine) = &mut slot.now {
                         engine.process(&mut self.work, n);
+                    }
+                    if let Some(r) = &mut slot.ringing {
+                        r.ring(&mut self.work, &mut self.side, n);
+                    }
+                    if slot.ringing.as_ref().is_some_and(|r| r.left == 0) && self.leaving.is_none() {
+                        self.leaving = slot.ringing.take().map(|r| r.engine);
                     }
                     continue;
                 };
@@ -154,6 +216,10 @@ impl Mixer {
                 }
                 if slot.warm > 0 {
                     slot.warm = slot.warm.saturating_sub(n);
+                    if let Some(r) = &mut slot.ringing {
+                        self.side.fill(0.0);
+                        r.ring(&mut self.work, &mut self.side, n);
+                    }
                     continue;
                 }
                 let step = 1.0 / self.fade as f32;
@@ -165,8 +231,12 @@ impl Mixer {
                     }
                 }
                 slot.faded += n;
-                if slot.faded >= self.fade {
-                    // Only one slot fades at a time, so `leaving` is free.
+                if let Some(r) = &mut slot.ringing {
+                    self.side.fill(0.0);
+                    r.ring(&mut self.work, &mut self.side, n);
+                }
+                // Only one slot fades at a time; but one may have rung out just now.
+                if slot.faded >= self.fade && self.leaving.is_none() {
                     self.leaving = std::mem::replace(&mut slot.now, slot.next.take().flatten());
                 }
             }
@@ -231,8 +301,9 @@ impl Desk {
         let mut all = steps(Place::Effects, effects.as_ref(), self.effects.as_ref())?;
         let changed = !all.is_empty();
         if changed && self.folded.is_some_and(|n| n > 0) {
-            // What plays is not the old chain but its fold, and nothing in that can be turned.
-            all = vec![Command::Engine(Place::Effects, effects.as_ref().map(Program::engine).transpose()?, 0)];
+            // What plays is not the old chain but its fold, and nothing in that can be turned. The change is heard at once all the same.
+            let rings = self.folded.unwrap_or(0) + (FADE * rate) as usize;
+            all = vec![Command::Instead(Place::Effects, effects.as_ref().map(Program::engine).transpose()?, rings)];
         }
         if level != self.level {
             all.push(Command::Gain(level));
@@ -251,29 +322,25 @@ impl Desk {
         Ok(true)
     }
 
-    /// Whether `rest` with this would change anything.
-    pub fn restless(&self, fold: bool) -> bool {
-        self.effects.is_some() && if fold { self.folded.is_none() } else { self.folded.is_some() }
+    /// Whether `rest` would change anything.
+    pub fn restless(&self) -> bool {
+        self.effects.is_some() && self.folded.is_none()
     }
 
-    /// The same effects as one convolution, or as they were: neither is heard, for each has heard what came before when it
-    /// takes over. `false`: the mixer has not taken the last changes yet.
-    pub fn rest(&mut self, fold: bool) -> Result<bool, String> {
+    /// The same effects as one convolution, which costs about half, until the next change of them. It is not heard, for the fold has
+    /// heard what came before when it takes over. `false`: the mixer has not taken the last changes yet.
+    pub fn rest(&mut self) -> Result<bool, String> {
         self.tidy();
-        let Some(effects) = self.effects.as_ref().filter(|_| self.restless(fold)) else { return Ok(true) };
+        let Some(effects) = self.effects.as_ref().filter(|_| self.restless()) else { return Ok(true) };
         if self.commands.slots() < QUEUE {
             return Ok(false);
         }
-        let next = if fold {
-            // It has to be worth the change.
-            match effects.folded()?.map(|f| Ok::<_, String>((f.cost()?, effects.cost()?, f))).transpose()? {
-                Some((after, before, f)) if after < 0.85 * before => Some((f.engine()?, f.room())),
-                _ => None,
-            }
-        } else {
-            self.folded.filter(|&n| n > 0).map(|n| Ok::<_, String>((effects.engine()?, n))).transpose()?
+        // It has to be worth the change.
+        let next = match effects.folded()?.map(|f| Ok::<_, String>((f.cost()?, effects.cost()?, f))).transpose()? {
+            Some((after, before, f)) if after < 0.85 * before => Some((f.engine()?, f.room())),
+            _ => None,
         };
-        self.folded = fold.then_some(next.as_ref().map_or(0, |n| n.1));
+        self.folded = Some(next.as_ref().map_or(0, |n| n.1));
         if let Some((engine, frames)) = next {
             let _ = self.commands.push(Command::Engine(Place::Effects, Some(engine), frames));
         }

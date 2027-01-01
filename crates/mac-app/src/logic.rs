@@ -5,9 +5,10 @@ use std::{cell::Cell, path::PathBuf, sync::{atomic::{AtomicBool, Ordering}, Arc}
 
 use blitz_dom::BaseDocument;
 use blitz_traits::{events::*, node_id::NodeId, shell::{ClipboardError, ShellProvider}};
-use dispatch2::{DispatchQueue, DispatchTime};
+use dispatch2::DispatchQueue;
 use objc2::{rc::Retained, MainThreadMarker};
 use objc2_app_kit::*;
+use objc2_core_foundation::{kCFRunLoopCommonModes, CFAbsoluteTimeGetCurrent, CFRetained, CFRunLoop, CFRunLoopTimer};
 use objc2_foundation::*;
 use webish::{dom::{self, Wish}, files, object::method, promise, JsValue};
 
@@ -18,6 +19,7 @@ thread_local! {
     static VIEW: std::cell::RefCell<Option<Retained<PageView>>> = const { std::cell::RefCell::new(None) };
     /// When the next look at the timers is planned.
     static PLANNED: Cell<Option<Instant>> = const { Cell::new(None) };
+    static TIMER: std::cell::RefCell<Option<CFRetained<CFRunLoopTimer>>> = const { std::cell::RefCell::new(None) };
 }
 
 /// The width of a slider's knob.
@@ -45,15 +47,29 @@ fn turn() {
         return;
     }
     PLANNED.set(Some(next));
-    let wait = next.saturating_duration_since(Instant::now());
-    let at = DispatchTime::try_from(wait).unwrap_or(DispatchTime::NOW);
-    let _ = DispatchQueue::main().after(at, move || {
-        // A later plan has replaced this one, if it differs.
-        if PLANNED.get() == Some(next) {
-            PLANNED.set(None);
-            run_view();
-        }
+    TIMER.with_borrow_mut(|t| {
+        let t = t.get_or_insert_with(timer);
+        // A moment later: the two clocks are not read at once, and a timer that comes too early does all its work twice.
+        t.set_next_fire_date(CFAbsoluteTimeGetCurrent() + next.saturating_duration_since(Instant::now()).as_secs_f64() + 2e-4);
     });
+}
+
+/// The one timer of the page's logic, in the main run loop itself. Dispatch's timers woke threads of their own for each tick of the
+/// meters: a third of a percent of a core.
+fn timer() -> CFRetained<CFRunLoopTimer> {
+    unsafe extern "C-unwind" fn due(_: *mut CFRunLoopTimer, _: *mut std::ffi::c_void) {
+        PLANNED.set(None);
+        run_view();
+    }
+    /// Without an interval it would be gone after the first time. Seconds.
+    const NEVER: f64 = 1e9;
+    // SAFETY: no context; the function needs none.
+    let t = unsafe { CFRunLoopTimer::new(None, CFAbsoluteTimeGetCurrent() + NEVER, NEVER, 0, 0, Some(due), std::ptr::null_mut()) }.expect("a timer");
+    if let Some(l) = CFRunLoop::main() {
+        // SAFETY: a constant of the framework. In all common modes, as what is sent to the main queue: also while a menu is open.
+        l.add_timer(Some(&t), unsafe { kCFRunLoopCommonModes });
+    }
+    t
 }
 
 /// The clipboard, for text fields.

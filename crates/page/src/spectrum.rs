@@ -33,53 +33,20 @@ fn fast_db(x: f32) -> f32 {
     log2 * (10.0 * std::f32::consts::LOG10_2)
 }
 
-/// Power of a level in dB, within 0.001 dB: `powf` for every bin took more time
-/// than the FFT and the drawing together.
-#[inline(always)]
-fn power(db: f32) -> f32 {
-    let x = db.max(-200.0) * (std::f32::consts::LOG2_10 / 10.0);
-    let whole = x.floor();
-    let f = x - whole;
-    let mantissa = 1.0 + f * (0.695_976_1 + f * (0.224_940_4 + f * 0.079_083_5));
-    mantissa * f32::from_bits(((whole as i32 + 127) << 23) as u32)
-}
-
-/// Sum of `power(db)` over a contiguous slice of FFT bins, with NEON.
-#[inline]
-fn sum_power(slice: &[f32]) -> f32 {
-    // SAFETY: only whole vectors within the slice are read.
-    unsafe {
-        use ::simd::*;
-        let n = slice.len();
-        let p = slice.as_ptr();
-        let mut i = 0;
-        let mut acc = f32x4_splat(0.0);
-        let floor = f32x4_splat(-200.0);
-        let scale = f32x4_splat(std::f32::consts::LOG2_10 / 10.0);
-        let c0 = f32x4_splat(1.0);
-        let c1 = f32x4_splat(0.695_976_1);
-        let c2 = f32x4_splat(0.224_940_4);
-        let c3 = f32x4_splat(0.079_083_5);
-        let bias = i32x4_splat(127);
-        while i + 4 <= n {
-            let db = v128_load(p.add(i) as *const v128);
-            let x = f32x4_mul(f32x4_pmax(floor, db), scale);
-            let whole = f32x4_floor(x);
-            let f = f32x4_sub(x, whole);
-            let m = f32x4_add(c0, f32x4_mul(f, f32x4_add(c1, f32x4_mul(f, f32x4_add(c2, f32x4_mul(f, c3))))));
-            let exp = i32x4_shl(i32x4_add(i32x4_trunc_sat_f32x4(whole), bias), 23);
-            acc = f32x4_add(acc, f32x4_mul(m, exp));
-            i += 4;
+/// With NEON. Sixteen at a time: a sum waits some cycles for the one before.
+fn sum(x: &[f32]) -> f32 {
+    use ::simd::*;
+    let (blocks, rest) = x.as_chunks::<16>();
+    let mut sums = [f32x4_splat(0.0); 4];
+    for b in blocks {
+        for (s, x) in sums.iter_mut().zip(b.as_chunks::<4>().0) {
+            // SAFETY: four numbers.
+            *s = f32x4_add(*s, unsafe { v128_load(x.as_ptr().cast()) });
         }
-        let s = f32x4_add(acc, i32x4_shuffle::<2, 3, 0, 1>(acc, acc));
-        let s = f32x4_add(s, i32x4_shuffle::<1, 0, 3, 2>(s, s));
-        let mut total = f32x4_extract_lane::<0>(s);
-        while i < n {
-            total += power(*p.add(i));
-            i += 1;
-        }
-        total
     }
+    let s = f32x4_add(f32x4_add(sums[0], sums[1]), f32x4_add(sums[2], sums[3]));
+    let s = f32x4_add(s, i32x4_shuffle::<2, 3, 0, 1>(s, s));
+    f32x4_extract_lane::<0>(s) + f32x4_extract_lane::<1>(s) + rest.iter().sum::<f32>()
 }
 
 /// Reads levels at fractional-octave bands from an FFT.
@@ -112,13 +79,13 @@ impl Bands {
     }
 
     /// Mean power of each band in dB (the level of noise stays the same for
-    /// every detail setting).
+    /// every detail setting). `bins`: as power.
     fn read(&self, bins: &[f32], out: &mut Vec<f32>) {
         out.clear();
         out.extend(self.bands.iter().map(|&(lo, hi, mix, tilt)| {
             let mean = match mix {
-                Some(m) => power(bins[lo]) * (1.0 - m) + power(bins[hi]) * m,
-                None => sum_power(&bins[lo..=hi]) / (hi - lo + 1) as f32,
+                Some(m) => bins[lo] * (1.0 - m) + bins[hi] * m,
+                None => sum(&bins[lo..=hi]) / (hi - lo + 1) as f32,
             };
             (fast_db(mean) + tilt).max(FLOOR_DB)
         }));
@@ -233,7 +200,7 @@ impl Spectrum {
         if self.bins.len() != count as usize {
             self.bins.resize(count as usize, 0.0);
         }
-        analyser.get_float_frequency_data(&mut self.bins);
+        analyser.get_float_power_data(&mut self.bins);
 
         let (f_min, f_max) = graph::freq_range();
         let key = [f_min, f_max, self.detail, rate / (2.0 * count as f64), count as f64];
@@ -367,9 +334,10 @@ mod tests {
 
     const BIN: f64 = 48000.0 / 8192.0;
 
+    /// From bins in dB.
     fn levels(per_octave: f64, bins: &[f32]) -> Vec<f32> {
-        let mut out = Vec::new();
-        Bands::new(20.0, 20000.0, per_octave, BIN, bins.len()).read(bins, &mut out);
+        let (mut out, power): (_, Vec<f32>) = (Vec::new(), bins.iter().map(|db| 10f32.powf(db / 10.0)).collect());
+        Bands::new(20.0, 20000.0, per_octave, BIN, bins.len()).read(&power, &mut out);
         out
     }
 
@@ -386,20 +354,20 @@ mod tests {
 
     #[test]
     fn vectors_sum_as_single_numbers_do() {
-        let bins: Vec<f32> = (0..103).map(|i| -3.0 - (i * 37 % 160) as f32).chain([f32::NEG_INFINITY, -250.0]).collect();
+        let bins: Vec<f32> = (0..103).map(|i| 10f32.powf(-(i * 37 % 160) as f32 / 10.0)).collect();
         for n in 0..bins.len() {
-            let one: f32 = bins[..n].iter().map(|&db| power(db)).sum();
-            assert!((sum_power(&bins[..n]) - one).abs() <= 1e-5 * one.max(1e-9), "{n}");
+            let one: f32 = bins[..n].iter().sum();
+            assert!((sum(&bins[..n]) - one).abs() <= 1e-5 * one.max(1e-9), "{n}");
         }
     }
 
     #[test]
-    fn power_is_close_enough() {
+    fn decibels_are_close_enough() {
         for i in 0..20000 {
             let db = -190.0 + i as f32 * 0.01;
-            assert!((10.0 * power(db).log10() - db).abs() < 0.001, "{db} dB: {}", 10.0 * power(db).log10());
+            let x = 10f32.powf(db / 10.0);
+            assert!((fast_db(x) - 10.0 * x.log10()).abs() < 0.005, "{db} dB: {}", fast_db(x));
         }
-        assert!(power(f32::NEG_INFINITY) < 1e-19);
     }
 
     #[test]

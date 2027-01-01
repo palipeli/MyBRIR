@@ -158,8 +158,9 @@ pub struct Follow<S: System> {
 
 /// Seconds without a player until the device is given back.
 const IDLE: f64 = 3.0;
-/// In the background without a change until the effects are folded.
+/// Without a change until the effects are folded: in the background, and with the window in front, where the next one is likely.
 const CALM: f64 = 2.0;
+const CALM_IN_FRONT: f64 = 4.0;
 /// Without a callback until the route is opened anew.
 const STALLED: f64 = 2.0;
 /// Of silence until it is reported.
@@ -236,7 +237,7 @@ impl<S: System> Follow<S> {
             Event::Settings(s) => {
                 self.settings = *s;
                 self.pending = true;
-                self.calm = now + CALM;
+                self.calm = now + self.calm();
             }
             Event::Enable(on) => {
                 self.enabled = on;
@@ -276,6 +277,10 @@ impl<S: System> Follow<S> {
         self.settle(now)
     }
 
+    fn calm(&self) -> f64 {
+        if self.settings.background { CALM } else { CALM_IN_FRONT }
+    }
+
     fn settle(&mut self, now: f64) -> Option<f64> {
         if !self.enabled || self.asleep || self.system.permission() != Permission::Granted {
             self.close();
@@ -302,13 +307,13 @@ impl<S: System> Follow<S> {
                 }
             }
         }
-        // Folded in the background, and back at once when somebody may turn something.
-        let fold = self.settings.background;
-        if let Some(o) = self.open.as_mut().filter(|o| !self.pending && o.desk.restless(fold)) {
-            if fold && now < self.calm {
-                return Some((self.calm - now).max(0.01));
+        // Folded until the next change, which unfolds them by itself.
+        if let Some(o) = self.open.as_mut().filter(|o| !self.pending && o.desk.restless()) {
+            if now < self.calm {
+                // Not longer than the usual look at what plays.
+                return Some((self.calm - now).clamp(0.01, 1.0));
             }
-            match o.desk.rest(fold) {
+            match o.desk.rest() {
                 Ok(true) => {}
                 Ok(false) => return Some(0.02),
                 Err(e) => self.chain_error = Some(e),
@@ -316,7 +321,7 @@ impl<S: System> Follow<S> {
         }
         match (&self.open, self.pending) {
             (Some(_), true) => Some(0.02),
-            (Some(o), false) => Some(if fold && o.quiet.is_none() { LOOK } else { 1.0 }),
+            (Some(o), false) => Some(if self.settings.background && o.quiet.is_none() { LOOK } else { 1.0 }),
             (None, _) => Some((self.wait - now).max(0.01)),
         }
     }
@@ -385,7 +390,7 @@ impl<S: System> Follow<S> {
             (Ok(route), Some(desk)) => {
                 self.open = Some(Open { route, desk, output, calls: 0, block: frames, delay: [0.0; 2], alive: now, heard: now, quiet: None });
                 (self.error, self.pending, self.chain_error) = (None, false, chain_error);
-                self.calm = now + CALM;
+                self.calm = now + self.calm();
                 self.failures = 0;
             }
             (route, _) => {

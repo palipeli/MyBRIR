@@ -615,6 +615,10 @@ fn carry(e: &JsValue, chain: &[Who]) -> bool {
     let Some(event) = e.host_ref::<Event>() else { return false };
     let kind = e.get("type").text();
     let bubbles = e.get("bubbles").is_truthy();
+    // The pointer's ways change nothing by themselves: a slider that is dragged sends "input", and every press ends.
+    if !["pointer", "mouse"].iter().any(|p| kind.strip_prefix(p).is_some_and(|k| ["move", "over", "out", "enter", "leave"].contains(&k))) {
+        crate::promise::done_something();
+    }
     let at = |who: Who, phase: Option<bool>| {
         let list: Vec<Listener> = WORLD.with(|w| {
             w.listeners.borrow().get(&who).map(|l| l.iter().filter(|l| *l.kind == *kind && phase.is_none_or(|c| c == l.capture)).cloned().collect()).unwrap_or_default()

@@ -110,8 +110,8 @@ fn analyser(ctx: &J, size: usize, side: Option<usize>) -> J {
     if side.is_none() {
         let mut reader = None;
         // Made with the first look: 0.2 MB.
-        a.set("getFloatFrequencyData", web_sys::reader(move |to, keep| {
-            reader.get_or_insert_with(|| Analyser::new(sound::scopes().to_vec(), size)).read(keep, to)
+        a.set("getFloatPowerData", web_sys::reader(move |to, keep| {
+            reader.get_or_insert_with(|| Analyser::new(sound::scopes().to_vec(), size)).read_power(keep, to)
         }));
     }
     a
@@ -250,6 +250,7 @@ const CLIPPED: &str = "lg-pill px-2.5 py-1 text-[10px] font-mono font-bold bg-ro
 /// One meter frame. All readouts and the Live icon change in the same page redraw,
 /// texts five times a second. Stops when nothing plays; `wake_meters` starts it.
 fn tick() {
+    webish::promise::only_shows();
     TICK.set(None);
     let at = now();
     let has_ctx = quick::engine(|e| {

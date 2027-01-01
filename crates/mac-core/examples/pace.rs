@@ -6,8 +6,8 @@ use std::{sync::Arc, time::{Duration, Instant}};
 
 use mac_core::{brir::Brir, mixer::mixer, sound::{load_preset, Settings}};
 
-/// User and system seconds, cycles of this process: nothing else runs in it.
-fn used() -> [f64; 3] {
+/// User and system seconds, cycles and instructions of this process: nothing else runs in it.
+fn used() -> [f64; 4] {
     extern "C" {
         fn proc_pid_rusage(pid: i32, flavor: i32, info: *mut u64) -> i32;
     }
@@ -15,7 +15,7 @@ fn used() -> [f64; 3] {
     // SAFETY: larger than the structure asked for.
     unsafe { proc_pid_rusage(std::process::id() as i32, 4, u.as_mut_ptr()) };
     let s = 125.0 / 3.0 / 1e9;
-    [u[2] as f64 * s, u[3] as f64 * s, u[32] as f64]
+    [u[2] as f64 * s, u[3] as f64 * s, u[32] as f64, u[31] as f64]
 }
 
 /// As Core Audio's own threads: `REALTIME=1`.
@@ -64,7 +64,7 @@ fn main() {
         let mut mixer = settings.map(|s| {
             let (m, mut d) = mixer(&s, 48000.0, step, None).unwrap();
             if fold {
-                d.rest(true).unwrap();
+                d.rest().unwrap();
                 assert!(d.folded().is_some(), "not worth folding");
             }
             desk = Some(d);
@@ -87,8 +87,8 @@ fn main() {
             play(n);
             std::thread::sleep(Duration::from_secs_f64((n * step) as f64 / 48000.0).saturating_sub(begun.elapsed()));
         }
-        let [user, system, cycles] = std::array::from_fn(|i| used()[i] - before[i]);
+        let [user, system, cycles, instructions] = std::array::from_fn(|i| used()[i] - before[i]);
         let t = begun.elapsed().as_secs_f64();
-        println!("{name}: {:.2}% ({:.2} user, {:.2} system), {:.0} cycles a frame at {:.1} GHz", 100.0 * (user + system) / t, 100.0 * user / t, 100.0 * system / t, cycles / (blocks * step) as f64, cycles / (user + system) / 1e9);
+        println!("{name}: {:.2}% ({:.2} user, {:.2} system), {:.0} cycles a frame at {:.1} GHz, {:.0} instructions", 100.0 * (user + system) / t, 100.0 * user / t, 100.0 * system / t, cycles / (blocks * step) as f64, cycles / (user + system) / 1e9, instructions / (blocks * step) as f64);
     }
 }

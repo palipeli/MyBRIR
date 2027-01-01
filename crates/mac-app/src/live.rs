@@ -4,7 +4,7 @@
 //! small pictures over it, so that all looks as if drawn in one.
 
 use anyrender::{recording::{RenderCommand, Scene}, Paint, PaintScene};
-use kurbo::{Affine, BezPath, PathEl, Rect, Shape};
+use kurbo::{Affine, BezPath, PathEl, Rect};
 use objc2::{rc::Retained, runtime::AnyObject};
 use objc2_core_foundation::{CFRetained, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{CGColor, CGMutablePath, CGPath};
@@ -18,9 +18,17 @@ use crate::{frame::{Frame, Live, Which}, screen::Resources, metal::{Painter, Poo
 /// A command as a layer.
 enum Piece {
     /// Filled or stroked in one colour.
-    Plain(Retained<CAShapeLayer>),
+    Plain(Shape),
     /// A gradient, seen through a shape.
-    Graded(Retained<CAGradientLayer>, Retained<CAShapeLayer>),
+    Graded(Retained<CAGradientLayer>, Shape),
+}
+
+/// A layer with a path, and what moves it: one animation for all its ways, for making one took longer than the path.
+struct Shape {
+    layer: Retained<CAShapeLayer>,
+    way: Option<Retained<CABasicAnimation>>,
+    /// It is on a way, or was.
+    moved: bool,
 }
 
 struct Shown {
@@ -66,10 +74,10 @@ fn colour(c: Color) -> CFRetained<CGColor> {
 fn path(p: &BezPath, at: Affine) -> CFRetained<CGMutablePath> {
     let out = CGMutablePath::new();
     let (o, t) = (Some(&*out), std::ptr::null());
-    for e in (at * p.clone()).elements() {
+    for e in p.elements() {
         // SAFETY: no transform is given.
         unsafe {
-            match *e {
+            match at * *e {
                 PathEl::MoveTo(p) => CGMutablePath::move_to_point(o, t, p.x, p.y),
                 PathEl::LineTo(p) => CGMutablePath::add_line_to_point(o, t, p.x, p.y),
                 PathEl::QuadTo(a, p) => CGMutablePath::add_quad_curve_to_point(o, t, a.x, a.y, p.x, p.y),
@@ -81,18 +89,26 @@ fn path(p: &BezPath, at: Affine) -> CFRetained<CGMutablePath> {
     out
 }
 
-/// Gives a layer another shape, which it takes on in `glide` seconds: points between the two, drawn by the window server.
-fn go(layer: &CAShapeLayer, to: &CGPath, glide: f64) {
-    let from = layer.path().filter(|_| glide > 0.0);
-    layer.setPath(Some(to));
-    if let Some(from) = from {
-        let a = CABasicAnimation::animationWithKeyPath(Some(ns_string!("path")));
-        // SAFETY: a layer's path is animated from a path; Core Foundation's objects are objects of Objective-C, too.
-        unsafe { a.setFromValue(Some(&*(&raw const *from).cast::<AnyObject>())) };
-        a.setDuration(glide);
-        layer.addAnimation_forKey(&a, Some(ns_string!("path")));
-    } else {
-        layer.removeAnimationForKey(ns_string!("path"));
+impl Shape {
+    /// Another path, which the layer takes on in `glide` seconds: points between the two, drawn by the window server.
+    fn go(&mut self, to: &CGPath, glide: f64) {
+        let from = self.layer.path().filter(|_| glide > 0.0);
+        self.layer.setPath(Some(to));
+        if let Some(from) = from {
+            let way = self.way.get_or_insert_with(|| CABasicAnimation::animationWithKeyPath(Some(ns_string!("path"))));
+            // SAFETY: a layer's path is animated from a path; Core Foundation's objects are objects of Objective-C, too.
+            unsafe { way.setFromValue(Some(&*(&raw const *from).cast::<AnyObject>())) };
+            if way.duration() != glide {
+                way.setDuration(glide);
+            }
+            // The layer takes a copy.
+            self.layer.addAnimation_forKey(way, Some(ns_string!("path")));
+            // SAFETY: as above. The path is not held any longer than the layer needs it.
+            unsafe { way.setFromValue(None) };
+            self.moved = true;
+        } else if std::mem::take(&mut self.moved) {
+            self.layer.removeAnimationForKey(ns_string!("path"));
+        }
     }
 }
 
@@ -128,7 +144,7 @@ impl Shown {
         self.placed.0.clear();
         for p in self.pieces.drain(..) {
             match p {
-                Piece::Plain(l) => l.removeFromSuperlayer(),
+                Piece::Plain(l) => l.layer.removeFromSuperlayer(),
                 Piece::Graded(l, _) => l.removeFromSuperlayer(),
             }
         }
@@ -140,38 +156,47 @@ impl Shown {
         if self.pieces.len() != list.len() || !self.pieces.iter().zip(list).all(|(p, c)| fits(p, c)) {
             self.clear();
             for c in list {
-                let shape = CAShapeLayer::new();
-                shape.setContentsScale(scale);
+                let layer = CAShapeLayer::new();
+                layer.setContentsScale(scale);
                 self.pieces.push(if matches!(c, RenderCommand::Fill(c) if matches!(c.brush, Paint::Gradient(_))) {
                     let g = CAGradientLayer::new();
                     // SAFETY: the mask belongs to no other layer.
-                    unsafe { g.setMask(Some(&shape)) };
+                    unsafe { g.setMask(Some(&layer)) };
                     self.holder.addSublayer(&g);
-                    Piece::Graded(g, shape)
+                    Piece::Graded(g, Shape { layer, way: None, moved: false })
                 } else {
-                    self.holder.addSublayer(&shape);
-                    Piece::Plain(shape)
+                    self.holder.addSublayer(&layer);
+                    Piece::Plain(Shape { layer, way: None, moved: false })
                 });
             }
         }
         // From where they are, if it is the same canvas in the same place.
         let glide = if self.placed.1 == at { webish::canvas::glide() } else { 0.0 };
-        for (i, (p, c)) in self.pieces.iter().zip(list).enumerate() {
-            if self.placed.1 == at && self.placed.0.get(i) == Some(c) {
+        let all = self.holder.bounds();
+        for (i, (p, c)) in self.pieces.iter_mut().zip(list).enumerate() {
+            let was = self.placed.0.get(i).filter(|_| self.placed.1 == at);
+            if was == Some(c) {
                 continue;
             }
-            let glide = if self.placed.0.get(i).is_some() { glide } else { 0.0 };
+            let glide = if was.is_some() { glide } else { 0.0 };
             match (p, c) {
                 (Piece::Plain(l), RenderCommand::Fill(c)) => {
                     let Paint::Solid(brush) = &c.brush else { continue };
-                    go(l, &path(&c.shape, at * c.transform), glide);
-                    l.setFillColor(Some(&colour(*brush)));
-                    l.setStrokeColor(None);
+                    l.go(&path(&c.shape, at * c.transform), glide);
+                    // Only the shape is another one, as nearly always.
+                    if !matches!(was, Some(RenderCommand::Fill(w)) if w.brush == c.brush) {
+                        l.layer.setFillColor(Some(&colour(*brush)));
+                        l.layer.setStrokeColor(None);
+                    }
                 }
                 (Piece::Plain(l), RenderCommand::Stroke(c)) => {
                     let Paint::Solid(brush) = &c.brush else { continue };
                     let t = at * c.transform;
-                    go(l, &path(&c.shape, t), glide);
+                    l.go(&path(&c.shape, t), glide);
+                    if matches!(was, Some(RenderCommand::Stroke(w)) if w.brush == c.brush && w.transform == c.transform && w.style.width == c.style.width && w.style.start_cap == c.style.start_cap) {
+                        continue;
+                    }
+                    let l = &l.layer;
                     l.setFillColor(None);
                     l.setStrokeColor(Some(&colour(*brush)));
                     l.setLineWidth(c.style.width * t.determinant().abs().sqrt());
@@ -182,10 +207,12 @@ impl Shown {
                     let Paint::Gradient(g) = &c.brush else { continue };
                     let GradientKind::Linear(line) = g.kind else { continue };
                     let t = at * c.transform;
-                    let all = self.holder.bounds();
+                    mask.go(&path(&c.shape, t), glide);
+                    if l.frame() == all && matches!(was, Some(RenderCommand::Fill(w)) if w.brush == c.brush && w.transform == c.transform) {
+                        continue;
+                    }
                     l.setFrame(all);
-                    mask.setFrame(all);
-                    go(mask, &path(&c.shape, t), glide);
+                    mask.layer.setFrame(all);
                     // As shares of the layer.
                     let place = |p: kurbo::Point| {
                         let p = t * p;

@@ -23,8 +23,8 @@ pub struct Settings {
     /// Before the limiter. The effects are linear, so an input gain is part of it.
     pub gain_db: f64,
     pub muted: bool,
-    /// Nobody looks at the window, so nobody turns anything: the effects may be folded into one convolution, which costs
-    /// half (`Program::folded`).
+    /// Nobody looks at the window, so nobody turns anything: the effects are folded sooner (`Program::folded`), and it is looked less often
+    /// whether others still play.
     pub background: bool,
     pub limiter: bool,
     pub output: Output,

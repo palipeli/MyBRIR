@@ -360,6 +360,11 @@ fn effective_fps() -> i32 {
 
 /// Whether the Mac runs on its battery, as macOS says it now.
 pub fn look_at_power() {
+    thread_local!(static LOOKED: Cell<f64> = const { Cell::new(f64::NEG_INFINITY) });
+    if now() - LOOKED.get() < 9500.0 {
+        return;
+    }
+    LOOKED.set(now());
     #[link(name = "IOKit", kind = "framework")]
     extern "C" {
         /// Seconds; -1: not known yet, -2: without end, on mains power or without a battery.

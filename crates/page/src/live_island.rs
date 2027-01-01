@@ -574,6 +574,7 @@ pub fn sync_timer() {
 }
 
 fn tick(window: &Window) {
+    webish::promise::only_shows();
     let hidden = crate::app::quick::hidden();
     if !hidden {
         crate::app::undo::poll_tick();

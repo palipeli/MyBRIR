@@ -21,8 +21,8 @@ struct Info {
 pub struct Threads {
     /// Milliseconds of each so far, by its handle. Unlike `proc_pid_rusage` these come as nanoseconds.
     used: BTreeMap<u64, (String, f64)>,
-    /// Interrupt wakeups, cycles.
-    all: [f64; 2],
+    /// Interrupt wakeups, cycles, instructions. The last hardly depend on the clock and on what else runs: compare by them.
+    all: [f64; 3],
     begun: std::time::Instant,
 }
 
@@ -41,7 +41,7 @@ impl Threads {
             (got > 0).then_some((id, (name, (i.user + i.system) as f64 / 1e6)))
         }).collect();
         // After the 16 bytes of the UUID: user, system, idle wakeups, interrupt wakeups.
-        Threads { used, all: [u[5] as f64, u[32] as f64], begun: std::time::Instant::now() }
+        Threads { used, all: [5, 32, 31].map(|i| u[i] as f64), begun: std::time::Instant::now() }
     }
 
     /// Since `before`: percent of a core for each, dearest first.
@@ -50,6 +50,7 @@ impl Threads {
         let mut all: Vec<(f64, &str)> = self.used.iter().map(|(id, (name, ms))| ((ms - before.used.get(id).map_or(0.0, |b| b.1)) / s / 10.0, name.as_str())).collect();
         all.sort_by(|a, b| b.0.total_cmp(&a.0));
         let each: Vec<String> = all.iter().filter(|a| a.0 > 0.004).map(|(p, n)| format!("{} {p:.2}%", if n.is_empty() { "-" } else { n })).collect();
-        format!("{}; {:.0} wakeups/s, {:.1} M cycles/s", each.join(", "), (self.all[0] - before.all[0]) / s, (self.all[1] - before.all[1]) / s / 1e6)
+        let [wakeups, cycles, instructions] = std::array::from_fn(|i| (self.all[i] - before.all[i]) / s);
+        format!("{}; {wakeups:.0} wakeups/s, {:.1} M cycles/s, {:.1} M instructions/s", each.join(", "), cycles / 1e6, instructions / 1e6)
     }
 }

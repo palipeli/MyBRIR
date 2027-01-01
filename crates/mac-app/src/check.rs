@@ -1490,7 +1490,13 @@ pub fn run(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated) {
         return crate::menu_check::menubar(app, view, dir, other, &check);
     }
     // The target's own case and nothing before it: live sound, graph and meters shown.
+    // `LIVE=open` or `hidden`: only that, and for 6 seconds; `ROOM=1`: with the reference room.
     if std::env::var("MYBRIR_PART").as_deref() == Ok("live") {
+        let only = std::env::var("LIVE").unwrap_or_default();
+        let seconds = if only.is_empty() { 10.0 } else { 6.0 };
+        if std::env::var_os("ROOM").is_some() {
+            give(view, "brirFileInput", "room.wav", reference_room().unwrap_or_default());
+        }
         other.plays.store(true, Relaxed);
         other.lively.store(true, Relaxed);
         page(view, || id("liveInputToggleBtn").call("click", &[])).ok();
@@ -1505,22 +1511,33 @@ pub fn run(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated) {
             }).ok();
             view.run();
         }
+        // The effects are folded after four seconds and a little.
         wait(app, 7.0);
         if let Some(s) = std::env::var("MYBRIR_HOLD_LIVE").ok().and_then(|s| s.parse().ok()) {
             println!("holding");
             wait(app, s);
         }
-        part("live, graph and meters open", 10.0);
-        println!("     {} readings of the meters in a second", page(view, || id("liveDetailFps").get("textContent").text()));
-        if std::env::var_os("FPS").is_some() {
+        if only != "hidden" {
+            part("live, graph and meters open", seconds);
+            println!("     {} readings of the meters in a second", page(view, || id("liveDetailFps").get("textContent").text()));
+        }
+        if std::env::var_os("FPS").is_some() || only == "open" {
             return;
+        }
+        // For `tools/pictures.py`: what the window's picture consists of, before it is made smaller.
+        if std::env::var_os("TILES").is_some() {
+            crate::compact::HELD.store(true, Relaxed);
+            view.state().frame.take();
+            view.soon();
+            wait(app, 2.0);
+            return view.write_tiles(dir);
         }
         // As when another window covers it.
         crate::system::seen(view, false, false);
         // The picture goes after six seconds, and what that takes is not what it costs to stay hidden.
-        wait(app, 11.0);
+        wait(app, if only.is_empty() { 11.0 } else { 7.5 });
         println!("hidden");
-        part("live, the window hidden", 10.0);
+        part("live, the window hidden", seconds);
         println!("seen");
         return;
     }
@@ -2323,7 +2340,6 @@ let end = page(view, || id("rail").call("getBoundingClientRect", &[]).unwrap_or_
     wait(app, 0.6);
 }
 
-/// The closed window gives its picture's memory back, and comes up with all of it.
 /// Memory after each stage of a use of all there is, about a minute. Each figure is taken when the window has been at rest for some seconds.
 /// Take no pictures here: they add 20 MB each. `STAGE_HOLD=NAME` holds in a stage for a minute, for `footprint` and the like.
 fn memory(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated, check: &dyn Fn(bool, String)) {
@@ -2350,17 +2366,8 @@ fn memory(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated, ch
         view.run();
         wait(app, 0.25);
     };
-    page(view, || {
-        webish::net::set_network(move |url| local(&data, url));
-        // The room of the owner's kind: 26,000 frames.
-        let folder = format!("{root}/test_suite");
-        let room = std::fs::read_dir(folder).ok().and_then(|d| d.flatten().map(|f| f.path()).find(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("BRIR"))));
-        let bytes = room.and_then(|p| std::fs::read(p).ok()).unwrap_or_default();
-        if let Some(field) = webish::dom::node_of(&id("brirFileInput")) {
-            webish::dom::give_files(field, vec![webish::files::file("room.wav", "audio/wav", bytes)]);
-        }
-    });
-    view.run();
+    page(view, || webish::net::set_network(move |url| local(&data, url)));
+    give(view, "brirFileInput", "room.wav", reference_room().unwrap_or_default());
     stage("at rest, with a room", 5.0);
     other.plays.store(true, Relaxed);
     other.lively.store(true, Relaxed);
@@ -2467,6 +2474,7 @@ fn settled() -> f64 {
     usage().1
 }
 
+/// The closed window gives its picture's memory back, and comes up with all of it.
 fn closed(app: &NSApplication, view: &PageView, dir: &str, check: &dyn Fn(bool, String)) {
     let Some(window) = view.window() else { return };
     wait(app, 4.0);

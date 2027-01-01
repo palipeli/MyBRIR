@@ -14,12 +14,12 @@ ash-gen = { path = "../ash-gen" }
 briq = { path = "../briq", default-features = false }
 spatial = { path = "../spatial" }
 recorder = { path = "../recorder" }
+simd = { workspace = true }
 openjoc-wasm = { path = "../openjoc/openjoc-wasm", default-features = false }
 openjoc-api = { path = "../openjoc/openjoc-api", default-features = false }
 serde_json.workspace = true
 rtrb = "0.4.1"
 memmap2 = "0.9"
-realfft = { workspace = true, features = ["neon"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 mac-audio = { path = "../mac-audio" }

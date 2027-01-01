@@ -127,6 +127,10 @@ struct Ring(usize, Arc<Ready>);
 impl Wake for Ring {
     fn wake(self: Arc<Self>) {
         self.1.list.lock().unwrap().push_back(self.0);
+        // At the end of a thread its own things may be gone.
+        if RUNNING.try_with(Cell::get).unwrap_or(false) {
+            return;
+        }
         if let Some(ring) = &*self.1.ring.lock().unwrap() {
             ring();
         }
@@ -178,8 +182,11 @@ fn timer(wait: Duration, every: Option<Duration>, run: Rc<RefCell<dyn FnMut()>>)
         let id = l.next.get() + 1;
         l.next.set(id);
         l.timers.borrow_mut().push(Timer { due: Instant::now() + wait, id, every, run });
-        if let Some(ring) = &*l.ready.ring.lock().unwrap() {
-            ring();
+        // While they run, `run_ready` says at its end when the next one is due.
+        if !RUNNING.get() {
+            if let Some(ring) = &*l.ready.ring.lock().unwrap() {
+                ring();
+            }
         }
         id
     })
@@ -210,14 +217,44 @@ pub fn cancel(id: i32) {
     drop(gone);
 }
 
+thread_local! {
+    static DOINGS: Cell<u64> = const { Cell::new(0) };
+    /// `run_ready` is at work on this thread. What gets ready here meanwhile is seen by it: ringing for it had every tick of the meters
+    /// run all this a second time.
+    static RUNNING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Counts what may have changed something: events with listeners but for the pointer's mere ways, tasks that went on, timers. So whoever
+/// watches the page's state need not look at all of it when nothing was done.
+pub fn doings() -> u64 {
+    DOINGS.get()
+}
+
+pub(crate) fn done_something() {
+    DOINGS.set(DOINGS.get() + 1);
+}
+
+/// Said by a timer that only shows things: it is none of the `doings`.
+pub fn only_shows() {
+    DOINGS.set(DOINGS.get().saturating_sub(1));
+}
+
 /// Runs what is due. Returns when the next timer is.
 pub fn run_ready() -> Option<Instant> {
+    struct End(bool);
+    impl Drop for End {
+        fn drop(&mut self) {
+            RUNNING.set(self.0);
+        }
+    }
+    let _end = End(RUNNING.replace(true));
     LOOP.with(|l| {
         for _ in 0..10_000 {
             let next = l.ready.list.lock().unwrap().pop_front();
             if let Some(i) = next {
                 let task = l.tasks.borrow_mut().get_mut(i).and_then(Option::take);
                 if let Some(mut task) = task {
+                    done_something();
                     let waker = Waker::from(Arc::new(Ring(i, l.ready.clone())));
                     // The place stays taken while it runs, for it may start others.
                     l.tasks.borrow_mut()[i] = Some(Box::pin(std::future::pending()));
@@ -242,7 +279,10 @@ pub fn run_ready() -> Option<Instant> {
                 })
             };
             match due {
-                Some(run) => (run.borrow_mut())(),
+                Some(run) => {
+                    done_something();
+                    (run.borrow_mut())()
+                }
                 None => break,
             }
         }

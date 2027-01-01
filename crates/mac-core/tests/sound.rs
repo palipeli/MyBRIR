@@ -120,7 +120,7 @@ fn changes_arrive_and_settle() {
     desk.tidy();
 }
 
-/// In the background the effects are one convolution. Nobody hears when that begins or ends, nor in between.
+/// At rest the effects are one convolution. Nobody hears when that begins, nor after it.
 #[test]
 fn folded_effects_sound_the_same() {
     let rate = 48000.0;
@@ -130,8 +130,7 @@ fn folded_effects_sound_the_same() {
         let (mut a, mut b) = (noise(512 * 600), noise(512 * 600));
         for block in 0..600 {
             match block {
-                100 => assert!(desk.restless(true) && desk.rest(true).unwrap() && desk.folded().is_some_and(|n| n > 1000)),
-                350 => assert!(desk.restless(false) && desk.rest(false).unwrap() && desk.folded().is_none()),
+                100 => assert!(desk.restless() && desk.rest().unwrap() && desk.folded().is_some_and(|n| n > 1000)),
                 _ => {}
             }
             let at = block * 512..(block + 1) * 512;
@@ -152,6 +151,63 @@ fn folded_effects_sound_the_same() {
     }
 }
 
+/// A change while they are folded is heard from the next block on, and it costs nothing of the sound: each effect of before goes on
+/// with what it has got, those of after begin with what comes, both as they would without any folding.
+#[test]
+fn a_change_unfolds_them_without_a_gap() {
+    let rate = 48000.0;
+    for before in [factory(), Settings { brir: None, limiter: false, ..factory() }] {
+        let louder = Arc::new(load_apo("Preamp: -2 dB\nFilter: ON PK Fc 300 Hz Gain 5 dB Q 1.1"));
+        for after in [Settings { apo: louder, limiter: false, ..before.clone() }, Settings { on: false, limiter: false, ..before.clone() }] {
+            let before = Settings { limiter: false, ..before.clone() };
+            let (mut m, mut desk) = mixer(&before, rate, 512, None).unwrap();
+            let (mut old, mut new) = (mixer(&before, rate, 512, None).unwrap(), mixer(&after, rate, 512, None).unwrap());
+            const AT: usize = 200;
+            const AGAIN: usize = AT + 6;
+            let mut out = noise(512 * 500);
+            // The input of each, as it is handed over.
+            let (mut a, mut b) = (noise(512 * 500), noise(512 * 500));
+            for (a, b) in a.iter_mut().zip(&mut b) {
+                for (i, (a, b)) in a.iter_mut().zip(b).enumerate() {
+                    let k = (i.saturating_sub(AT * 512) as f32 / (0.025 * rate) as usize as f32).min(1.0);
+                    (*a, *b) = (*a * (1.0 - k), *b * k);
+                }
+            }
+            for block in 0..500 {
+                match block {
+                    50 => assert!(desk.rest().unwrap() && desk.folded().is_some()),
+                    AT => assert!(desk.apply(&after).unwrap() && desk.folded().is_none()),
+                    // Another one while the old effects still ring out, and back.
+                    AGAIN => assert!(desk.apply(&Settings { gain_db: -1.0, ..after.clone() }).unwrap() && desk.apply(&after).unwrap()),
+                    _ => {}
+                }
+                let at = block * 512..(block + 1) * 512;
+                let [l, r] = &mut out;
+                COUNTED.set(Some(0));
+                m.process(&mut l[at.clone()], &mut r[at.clone()]);
+                assert_eq!(COUNTED.replace(None), Some(0), "the audio thread allocated or freed");
+                for (mixer, x) in [(&mut old.0, &mut a), (&mut new.0, &mut b)] {
+                    let [l, r] = x;
+                    mixer.process(&mut l[at.clone()], &mut r[at.clone()]);
+                }
+            }
+            desk.tidy();
+            // The gain's own way down and up is not compared.
+            let parts = (0..500 / 5).filter(|p| !(AT / 5 + 1..AT / 5 + 3).contains(p));
+            for (side, part) in parts.flat_map(|p| [(0, p), (1, p)]) {
+                let at = part * 2560..(part + 1) * 2560;
+                let sum = at.clone().map(|i| a[side][i] + b[side][i]);
+                let (mut error, mut power) = (0.0f64, 0.0f64);
+                for (x, y) in out[side][at].iter().zip(sum) {
+                    (error, power) = (error + ((x - y) as f64).powi(2), power + (y as f64).powi(2));
+                }
+                let db = 10.0 * (error / power).max(1e-30).log10();
+                assert!(db < -100.0, "side {side}, part {part}: {db:.1} dB");
+            }
+        }
+    }
+}
+
 /// Something is changed while they are folded, as from the menu bar.
 #[test]
 fn folded_effects_can_be_changed() {
@@ -163,7 +219,7 @@ fn folded_effects_can_be_changed() {
         l
     };
     play(&mut m, 10);
-    assert!(desk.rest(true).unwrap());
+    assert!(desk.rest().unwrap());
     play(&mut m, 100);
     // The volume leaves them as they are.
     assert!(desk.apply(&Settings { gain_db: -3.0, ..before.clone() }).unwrap() && desk.folded().is_some());
@@ -175,7 +231,7 @@ fn folded_effects_can_be_changed() {
     // And folded again with the effects back on.
     assert!(desk.apply(&before).unwrap());
     play(&mut m, 60);
-    assert!(desk.rest(true).unwrap() && desk.folded().is_some());
+    assert!(desk.rest().unwrap() && desk.folded().is_some());
 }
 
 /// A change does not click: no jump larger than the signal has anyway.

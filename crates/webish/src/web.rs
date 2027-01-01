@@ -549,6 +549,10 @@ impl AnalyserNode {
     pub fn get_float_frequency_data(&self, to: &mut [f32]) {
         self.numbers("getFloatFrequencyData", to);
     }
+    /// Not in a browser: the same levels as power, which nobody has to take out of the decibels again.
+    pub fn get_float_power_data(&self, to: &mut [f32]) {
+        self.numbers("getFloatPowerData", to);
+    }
     pub fn context(&self) -> BaseAudioContext {
         BaseAudioContext(self.0.get("context"))
     }
