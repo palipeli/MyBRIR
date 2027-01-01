@@ -7,6 +7,7 @@ pub mod check;
 pub mod compact;
 pub mod download;
 pub mod frame;
+pub mod gauges;
 pub mod journey;
 pub mod live;
 pub mod logic;

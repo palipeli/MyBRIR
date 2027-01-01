@@ -1,13 +1,15 @@
-//! Playback spectrum of the graph, on a canvas of its own over it: a new
-//! spectrum never redraws the graph. The meter tick in `app/engine.rs` calls `draw`
-//! (one display rate, one page redraw for both), with no analyser to clear it.
+//! Playback spectrum of the graph, on a canvas of its own over it: a new spectrum never redraws the graph. Here it is described, for the
+//! graph's place and frequencies; the window's thread reads the sound and moves the curve (`webish::gauge`).
 
-use std::cell::RefCell;
+use std::{cell::RefCell, sync::{Arc, Mutex}};
 
+use kurbo::Rect;
+use mac_core::scope::Analyser;
 use wasm_bindgen::prelude::*;
-use web_sys::{AnalyserNode, CanvasGradient, CanvasRenderingContext2d, HtmlCanvasElement, HtmlSelectElement, Window};
+use web_sys::{HtmlCanvasElement, HtmlSelectElement, Window};
+use webish::{canvas::rgba, gauge::{self, held, Curve, Gauge, Look, Values}};
 
-use crate::{dom, graph_render as graph};
+use crate::{app::{quick, sound}, dom, graph_render as graph};
 
 const FLOOR_DB: f32 = -120.0;
 const TOP_DB: f64 = 6.0;
@@ -92,182 +94,116 @@ impl Bands {
     }
 }
 
+/// Samples of a spectrum.
+const SIZE: usize = 8192;
+
+/// What hears: kept from one description to the next, for its tables take a while.
+struct Ears {
+    analyser: Analyser,
+    /// As power.
+    bins: Vec<f32>,
+    /// In dB.
+    levels: Vec<f32>,
+}
+
+/// What the window's thread reads for one place of the graph.
+struct Reading {
+    ears: Arc<Mutex<Ears>>,
+    bands: Bands,
+    /// The levels that are shown.
+    drawn: Vec<f32>,
+}
+
+impl Reading {
+    fn read(&mut self, look: &Look, to: &mut Values) -> Option<f64> {
+        let mut ears = held(&self.ears);
+        let Ears { analyser, bins, levels } = &mut *ears;
+        if look.sounds {
+            // It is smoothed once for each look, by the time from one to the next.
+            analyser.read_power((-1000.0 * look.since / SMOOTHING_MS).exp() as f32, bins);
+            self.bands.read(bins, levels);
+        } else {
+            let fall = FALL_DB_PER_S * look.since as f32;
+            levels.iter_mut().for_each(|v| *v = (*v - fall).max(FLOOR_DB));
+        }
+        if levels.iter().all(|v| *v <= FLOOR_DB) {
+            to.curve.clear();
+            self.drawn.clear();
+            return None;
+        }
+        if self.drawn.len() != levels.len() || self.drawn.iter().zip(&*levels).any(|(a, b)| (a - b).abs() >= STILL_DB) {
+            self.drawn.clone_from(levels);
+            to.curve.clear();
+            to.curve.extend(levels.iter().map(|db| (db - FLOOR_DB) / (TOP_DB as f32 - FLOOR_DB)));
+        }
+        // It falls after the end.
+        (!look.sounds).then_some(look.gap)
+    }
+}
+
 #[derive(Default)]
 struct Spectrum {
     detail: f64,
-    /// What `bands` was made for: view, detail, bin width, bins.
-    key: [f64; 5],
-    bands: Option<Bands>,
-    window: Option<Window>,
-    /// The analyser read last, its sample rate, bin count, and last smoothing constant.
-    source: Option<(AnalyserNode, f64, u32, f64)>,
-    bins: Vec<f32>,
-    levels: Vec<f32>,
-    drawn: Vec<f32>,
-    drawn_size: (f64, f64, bool),
-    visible: bool,
-    allocated: bool,
-    target: Option<(HtmlCanvasElement, CanvasRenderingContext2d)>,
-    /// The fill gradient and stroke style, for the plot height and theme they were made for.
-    fill: Option<(CanvasGradient, JsValue, f64, bool)>,
+    /// What it is described for: the graph's size and frequencies, detail, sample rate, theme.
+    look: Option<([f64; 6], bool)>,
+    ears: Option<Arc<Mutex<Ears>>>,
+    target: Option<HtmlCanvasElement>,
+    /// The graph shows it.
+    wanted: bool,
 }
 
 thread_local! {
     static SPECTRUM: RefCell<Spectrum> = RefCell::default();
 }
 
-fn canvas(window: &Window) -> Option<(HtmlCanvasElement, CanvasRenderingContext2d)> {
-    let canvas: HtmlCanvasElement = dom::by_id(&window.document()?, "spectrumCanvas")?.dyn_into().ok()?;
-    let ctx = canvas.get_context("2d").ok()??.dyn_into().ok()?;
-    Some((canvas, ctx))
+impl Spectrum {
+    fn follow(&mut self) {
+        let Some(window) = web_sys::window() else { return };
+        if self.target.is_none() {
+            self.target = window.document().and_then(|d| dom::by_id(&d, "spectrumCanvas")).and_then(|c| c.dyn_into().ok());
+        }
+        let Some(canvas) = &self.target else { return };
+        let ((width, height), (f_min, f_max)) = (graph::size(), graph::freq_range());
+        let rate = quick::engine(|e| e.ctx().map(|c| c.sample_rate())).flatten();
+        let Some(rate) = rate.filter(|r| self.wanted && *r > 0.0 && width > 0.0 && height > 0.0) else {
+            if self.look.take().is_some() {
+                gauge::describe(canvas.as_ref(), None);
+                canvas.set_width(0);
+                canvas.set_height(0);
+            }
+            self.ears = None;
+            return;
+        };
+        let light = graph::is_light(&window);
+        let look = Some(([width, height, f_min, f_max, self.detail, rate], light));
+        if self.look == look {
+            return;
+        }
+        self.look = look;
+        // One pixel for each of the page: it is no picture.
+        canvas.set_width(width as u32);
+        canvas.set_height(height as u32);
+        let ears = self.ears.get_or_insert_with(|| {
+            let analyser = Analyser::new(sound::scopes().to_vec(), SIZE);
+            Arc::new(Mutex::new(Ears { analyser, bins: vec![0.0; SIZE / 2], levels: Vec::new() }))
+        });
+        let area = Rect::new(graph::PAD_LEFT, graph::PAD_TOP, graph::PAD_LEFT + (width - graph::PAD_LEFT - graph::PAD_RIGHT).max(50.0), graph::PAD_TOP + (height - graph::PAD_TOP - graph::PAD_BOTTOM).max(50.0));
+        let (fill, line) = graph::spectrum_colours(light);
+        let curve = Curve { area, colours: [0.0, 0.55, 1.0].into_iter().zip(fill.map(rgba)).collect(), line: rgba(line), wide: 1.1 };
+        let mut reading = Reading { ears: ears.clone(), bands: Bands::new(f_min, f_max, self.detail, rate / SIZE as f64, SIZE / 2), drawn: Vec::new() };
+        gauge::describe(canvas.as_ref(), Some(Gauge { curve: Some(curve), read: Some(Box::new(move |look, to| reading.read(look, to))), ..Default::default() }));
+    }
 }
 
-impl Spectrum {
-    fn canvas(&mut self, window: &Window) -> Option<(HtmlCanvasElement, CanvasRenderingContext2d)> {
-        if self.target.is_none() {
-            self.target = canvas(window);
-        }
-        self.target.clone()
-    }
+/// The graph, its frequencies, its look or the sound's rate may be others now.
+pub fn follow() {
+    SPECTRUM.with_borrow_mut(Spectrum::follow);
+}
 
-    /// Between sounds only the picture goes; `free` gives the memory back too.
-    fn clear(&mut self, window: &Window, free: bool) {
-        self.drawn.clear();
-        if free {
-            self.source = None;
-        }
-        if !(std::mem::take(&mut self.visible) || free && self.allocated) {
-            return;
-        }
-        let Some((canvas, ctx)) = self.canvas(window) else { return };
-        if free {
-            canvas.set_width(0);
-            canvas.set_height(0);
-            self.allocated = false;
-        } else {
-            ctx.clear_rect(0.0, 0.0, canvas.width() as f64, canvas.height() as f64);
-        }
-    }
-
-    /// Returns whether anything is left to show or fade out.
-    fn frame(&mut self, window: &Window, analyser: &AnalyserNode, playing: bool, dt_ms: f64) -> bool {
-        if playing {
-            self.read(analyser, dt_ms);
-        } else {
-            let fall = FALL_DB_PER_S * dt_ms as f32 / 1000.0;
-            self.levels.iter_mut().for_each(|v| *v = (*v - fall).max(FLOOR_DB));
-        }
-        if self.levels.iter().all(|&v| v <= FLOOR_DB) {
-            self.clear(window, !playing);
-            return false;
-        }
-        let (width, height) = graph::size();
-        let look = (width, height, graph::is_light(window));
-        let still = self.drawn.len() == self.levels.len()
-            && self.drawn_size == look
-            && self.drawn.iter().zip(&self.levels).all(|(a, b)| (a - b).abs() < STILL_DB);
-        if !still {
-            self.draw(window, look);
-        }
-        true
-    }
-
-    fn read(&mut self, analyser: &AnalyserNode, dt_ms: f64) {
-        // Another analyser belongs to another context.
-        let (rate, count, prev_smooth) = match &self.source {
-            Some((known, rate, count, sm)) if known == analyser => (*rate, *count, *sm),
-            _ => {
-                let count = analyser.frequency_bin_count();
-                if count == 0 {
-                    return;
-                }
-                let rate = f64::from(analyser.context().sample_rate());
-                self.source = Some((analyser.clone(), rate, count, -1.0));
-                (rate, count, -1.0)
-            }
-        };
-        if count == 0 {
-            return;
-        }
-        // The analyser smooths once per read, so scale it to the frame time.
-        let smooth = (-dt_ms / SMOOTHING_MS).exp();
-        if (smooth - prev_smooth).abs() > 0.005 {
-            analyser.set_smoothing_time_constant(smooth);
-            if let Some(s) = &mut self.source {
-                s.3 = smooth;
-            }
-        }
-        if self.bins.len() != count as usize {
-            self.bins.resize(count as usize, 0.0);
-        }
-        analyser.get_float_power_data(&mut self.bins);
-
-        let (f_min, f_max) = graph::freq_range();
-        let key = [f_min, f_max, self.detail, rate / (2.0 * count as f64), count as f64];
-        if self.bands.is_none() || self.key != key {
-            self.key = key;
-            self.bands = Some(Bands::new(f_min, f_max, self.detail, key[3], count as usize));
-        }
-        if let Some(bands) = &self.bands {
-            bands.read(&self.bins, &mut self.levels);
-        }
-    }
-
-    fn draw(&mut self, window: &Window, look: (f64, f64, bool)) {
-        let Some((canvas, ctx)) = self.canvas(window) else { return };
-        let (width, height, is_light) = look;
-        let (left, top) = (graph::PAD_LEFT, graph::PAD_TOP);
-        let plot_w = (width - left - graph::PAD_RIGHT).max(50.0);
-        let plot_h = (height - top - graph::PAD_BOTTOM).max(50.0);
-        let bottom = top + plot_h;
-        // One pixel per CSS pixel: a soft shape needs no Retina resolution, and
-        // it is a quarter of the pixels to paint and keep.
-        if canvas.width() != width as u32 || canvas.height() != height as u32 {
-            canvas.set_width(width as u32);
-            canvas.set_height(height as u32);
-        } else {
-            ctx.clear_rect(left - 1.0, top - 1.0, plot_w + 2.0, plot_h + 2.0);
-        }
-        let step = plot_w / (self.levels.len().max(2) - 1) as f64;
-        let y = |db: f32| {
-            bottom - ((db as f64 - FLOOR_DB as f64) / (TOP_DB - FLOOR_DB as f64)).clamp(0.0, 1.0) * plot_h
-        };
-        let (fill, stroke) = graph::spectrum_colours(is_light);
-        if !matches!(&self.fill, Some((_, _, b, l)) if *b == bottom && *l == is_light) {
-            let gradient = ctx.create_linear_gradient(0.0, top, 0.0, bottom);
-            for (at, colour) in [0.0, 0.55, 1.0].into_iter().zip(fill) {
-                let _ = gradient.add_color_stop(at, colour);
-            }
-            self.fill = Some((gradient, JsValue::from_str(stroke), bottom, is_light));
-        }
-        if let Some((gradient, stroke_style, ..)) = &self.fill {
-            // Build the curve once into a Path2d so fill and stroke share it with half the WASM->JS calls.
-            if let Ok(stroke_path) = web_sys::Path2d::new() {
-                stroke_path.move_to(left, y(self.levels[0]));
-                for (i, pair) in self.levels.windows(2).enumerate() {
-                    let x = left + i as f64 * step;
-                    let y0 = y(pair[0]);
-                    stroke_path.quadratic_curve_to(x, y0, x + step * 0.5, (y0 + y(pair[1])) * 0.5);
-                }
-                stroke_path.line_to(left + plot_w, y(*self.levels.last().unwrap_or(&FLOOR_DB)));
-                if let Ok(fill_path) = web_sys::Path2d::new() {
-                    fill_path.add_path(&stroke_path);
-                    fill_path.line_to(left + plot_w, bottom);
-                    fill_path.line_to(left, bottom);
-                    fill_path.close_path();
-                    ctx.set_fill_style(gradient);
-                    ctx.fill_with_path_2d(&fill_path);
-                }
-                ctx.set_stroke_style(stroke_style);
-                ctx.set_line_width(1.1);
-                ctx.stroke_with_path(&stroke_path);
-            }
-        }
-        self.drawn.clone_from(&self.levels);
-        self.drawn_size = look;
-        self.visible = true;
-        self.allocated = true;
-    }
+/// Whether the graph shows it.
+pub fn want(on: bool) {
+    SPECTRUM.with_borrow_mut(|s| s.wanted = on);
+    follow();
 }
 
 fn storage(window: &Window) -> Option<web_sys::Storage> {
@@ -279,53 +215,26 @@ pub fn init(window: &Window) {
         .document()
         .and_then(|d| dom::by_id(&d, "spectrumDetailSelect"))
         .and_then(|e| e.dyn_into().ok());
-    if let Some(select) = select {
-        if let Some(saved) = storage(window).and_then(|s| s.get_item(DETAIL_KEY).ok()?) {
-            select.set_value(&saved);
-        }
-        let read = {
-            let select = select.clone();
-            move || select.value().parse().unwrap_or(DEFAULT_DETAIL)
-        };
-        if select.selected_index() < 0 {
-            select.set_value(&DEFAULT_DETAIL.to_string());
-        }
-        SPECTRUM.with(|s| s.borrow_mut().detail = read());
-        let (w, target) = (window.clone(), JsValue::from(select.clone()));
-        dom::on_simple(&target, "change", move || {
-            SPECTRUM.with(|s| s.borrow_mut().detail = read());
-            if let Some(storage) = storage(&w) {
-                let _ = storage.set_item(DETAIL_KEY, &select.value());
-            }
-        });
-    } else {
-        SPECTRUM.with(|s| s.borrow_mut().detail = DEFAULT_DETAIL);
+    let Some(select) = select else { return SPECTRUM.with_borrow_mut(|s| s.detail = DEFAULT_DETAIL) };
+    if let Some(saved) = storage(window).and_then(|s| s.get_item(DETAIL_KEY).ok()?) {
+        select.set_value(&saved);
     }
-    SPECTRUM.with(|s| s.borrow_mut().window = Some(window.clone()));
-}
-
-/// Drop cached analyser and buffers (e.g., when AudioContext is recreated).
-pub fn reset() {
-    SPECTRUM.with_borrow_mut(|s| {
-        s.source = None;
-        s.drawn.clear();
-        s.levels.clear();
-        s.bins.clear();
-    });
-}
-
-/// One frame; without an analyser the picture goes. Returns whether anything is left
-/// to show or fade out.
-pub fn draw(analyser: Option<&AnalyserNode>, playing: bool, dt_ms: f64) -> bool {
-    SPECTRUM.with_borrow_mut(|s| {
-        let Some(window) = s.window.clone() else { return false };
-        if let Some(analyser) = analyser {
-            return s.frame(&window, analyser, playing, dt_ms);
+    if select.selected_index() < 0 {
+        select.set_value(&DEFAULT_DETAIL.to_string());
+    }
+    let read = {
+        let select = select.clone();
+        move || SPECTRUM.with_borrow_mut(|s| s.detail = select.value().parse().unwrap_or(DEFAULT_DETAIL))
+    };
+    read();
+    let (w, target) = (window.clone(), JsValue::from(select.clone()));
+    dom::on_simple(&target, "change", move || {
+        read();
+        follow();
+        if let Some(storage) = storage(&w) {
+            let _ = storage.set_item(DETAIL_KEY, &select.value());
         }
-        s.levels.clear();
-        s.clear(&window, true);
-        false
-    })
+    });
 }
 
 #[cfg(test)]

@@ -235,7 +235,7 @@ fn hint() {
     id("recHint").set("hidden", !waits);
 }
 
-// --- Once a second ---
+// --- Every other second ---
 
 fn kilohertz(rate: f64) -> String {
     let tenths = (rate / 100.0).round() as u32;
@@ -276,6 +276,9 @@ pub fn refresh() {
     text_of("liveDetailFps", &if fps > READINGS { format!("Smooth · {READINGS} readings a second") } else { format!("{fps} a second") });
 }
 
+/// The figures change every other second: with each the whole page is laid out and drawn anew, 5 ms of work.
+const EVERY: u32 = 2;
+
 /// Once a second while the window is seen: nothing else here needs a clock.
 pub fn sync_timer() {
     let want = !quick::hidden();
@@ -285,10 +288,19 @@ pub fn sync_timer() {
                 webish::promise::only_shows();
                 undo::poll_tick();
                 live::look_at_power();
-                refresh();
+                thread_local!(static TURN: Cell<u32> = const { Cell::new(0) });
+                if TURN.replace((TURN.get() + 1) % EVERY) == 0 {
+                    refresh();
+                }
+                super::engine::follow();
             }));
         }
     });
+}
+
+/// Whether the page is seen.
+pub fn looks() -> bool {
+    LOOKS.get()
 }
 
 /// The page is seen now, or no longer.
@@ -312,17 +324,15 @@ pub fn seen() {
 
 /// After a layout: whether the page shows something else by it.
 pub fn laid_out() -> bool {
-    thread_local!(static SIZE: Cell<[f64; 3]> = const { Cell::new([0.0; 3]) });
-    let (wave, take) = (id("recWave"), id("recTakeWave"));
-    // That of the last recording has no size until there is one.
-    let now = if LOOKS.get() { [wave.f64("offsetWidth"), wave.f64("offsetHeight"), take.f64("offsetWidth")] } else { [0.0; 3] };
-    if SIZE.replace(now) == now || now[0] == 0.0 {
+    thread_local!(static WIDE: Cell<f64> = const { Cell::new(0.0) });
+    wave::follow();
+    let now = if LOOKS.get() { id("recWave").f64("offsetWidth") } else { 0.0 };
+    if WIDE.replace(now) == now || now == 0.0 {
         return false;
     }
     let c = choice();
     press("capWhich", "which", &c.which);
     press("capHeard", "heard", if c.listens { "listen" } else { "through" });
-    wave::laid_out();
     true
 }
 

@@ -324,10 +324,7 @@ impl Page {
             awake.set("request", method(|_, _| Ok(promise::resolved(keep_awake()))));
             w.get("navigator").set("wakeLock", awake);
             page::start();
-            // `MYBRIR_ONE_PICTURE`: all in the page's picture, to compare with.
-            if std::env::var_os("MYBRIR_ONE_PICTURE").is_none() {
-                page::live_layers();
-            }
+            page::live_layers();
         });
         Page { held: None, over: None }
     }

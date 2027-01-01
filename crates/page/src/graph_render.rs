@@ -1167,6 +1167,7 @@ pub fn render(window: &Window) {
     ctx.restore();
     ctx.restore();
     });
+    crate::spectrum::follow();
 }
 
 fn js_num_str(v: f64) -> String {

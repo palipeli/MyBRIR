@@ -1,17 +1,22 @@
-//! Level meters, lying in the player bar or standing beside the graph: bars and dB readouts on one small canvas over
-//! their (static) tracks and labels, so a meter frame changes no styles, no
-//! text and no layout. The meter tick in `app/engine.rs` calls `draw`.
+//! Level meters, lying in the player bar or standing beside the graph: bars and dB readouts on one small canvas over their (static) tracks and
+//! labels. Here they are described; the window's thread reads the sound and moves them (`webish::gauge`).
 
-use std::cell::RefCell;
-use std::f64::consts::TAU;
+use std::{cell::RefCell, sync::{atomic::{AtomicBool, Ordering::Relaxed}, Arc}, time::Instant};
 
+use futures_channel::mpsc;
+use futures_util::StreamExt;
+use kurbo::{Point, Rect};
+use mac_core::scope::Scope;
 use wasm_bindgen::prelude::*;
-use web_sys::{AnalyserNode, CanvasGradient, CanvasRenderingContext2d, HtmlCanvasElement, HtmlElement, Window};
+use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement, HtmlElement, Window};
+use webish::{canvas::{letters, rgba}, gauge::{self, Bar, Gauge, Look, Values, Words}};
 
-use crate::{app::{quick, simd}, dom, graph_render as graph};
+use crate::{app::{quick, simd, sound}, dom, graph_render as graph};
 
 const FLOOR_DB: f64 = -60.0;
 const COLOURS: [[&str; 3]; 2] = [["#34d399", "#67e8f9", "#fcd34d"], ["#34d399", "#fdba74", "#fb7185"]];
+/// Below this nothing is heard.
+const SILENT: f64 = 3.2e-5;
 
 /// Peak (linear) to dBFS and to the filled share of the bar.
 fn level(peak: f64) -> (f64, f64) {
@@ -19,7 +24,7 @@ fn level(peak: f64) -> (f64, f64) {
     (db, ((db - FLOOR_DB) / -FLOOR_DB).clamp(0.0, 1.0))
 }
 
-/// Quantized dB in tenths (i32::MIN for -∞) so steady-state frames allocate no Strings.
+/// In tenths of a dB, so that a figure is only written when it is another one (i32::MIN for -∞).
 fn db_tenths(db: f64) -> i32 {
     if db <= -90.0 { i32::MIN } else { (db * 10.0).round() as i32 }
 }
@@ -37,196 +42,144 @@ fn readout(db: f64) -> String {
     format_tenths(db_tenths(db))
 }
 
-/// Highest absolute sample an analyser holds.
-#[derive(Default)]
-struct PeakReader(Vec<f32>);
+/// The clip light is on; the user puts it out.
+static CLIPPED: AtomicBool = AtomicBool::new(false);
 
-impl PeakReader {
-    fn read(&mut self, analyser: &AnalyserNode) -> f64 {
-        self.0.resize(analyser.fft_size() as usize, 0.0);
-        analyser.get_float_time_domain_data(&mut self.0);
-        f64::from(simd::peak(&self.0))
-    }
+pub fn unclip() {
+    CLIPPED.store(false, Relaxed);
 }
 
-struct Row {
-    left: f64,
-    top: f64,
-    width: f64,
-    height: f64,
-    fill: CanvasGradient,
+/// What the window's thread knows of both sides.
+struct Levels {
+    scopes: [Arc<Scope>; 3],
+    samples: Vec<f32>,
+    /// Of the bars, in CSS pixels: they go in steps of one.
+    lengths: Vec<f64>,
+    tenths: [i32; 2],
+    heard: Instant,
+    clips: mpsc::UnboundedSender<()>,
 }
 
-impl Row {
-    /// Beside the graph they stand, in the bar they lie.
-    fn stands(&self) -> bool {
-        self.height > self.width
-    }
-
-    fn length(&self) -> f64 {
-        self.height.max(self.width)
+impl Levels {
+    fn read(&mut self, look: &Look, to: &mut Values) -> Option<f64> {
+        let mut highest = 0f64;
+        for side in 0..2 {
+            let peak = if look.sounds {
+                self.samples.fill(0.0);
+                self.scopes.iter().for_each(|s| s.add_last(side, &mut self.samples));
+                f64::from(simd::peak(&self.samples))
+            } else {
+                0.0
+            };
+            highest = highest.max(peak);
+            let (db, share) = level(peak);
+            to.bars[side] = (share * self.lengths[side]).round() / self.lengths[side];
+            let t = db_tenths(db);
+            if look.words && t != self.tenths[side] {
+                self.tenths[side] = t;
+                to.words[side] = format_tenths(t);
+            }
+        }
+        if highest > SILENT || !look.sounds {
+            self.heard = look.at;
+        }
+        gauge::set_quiet(look.at.duration_since(self.heard).as_secs_f64() > 2.0);
+        if highest >= 0.99 && !CLIPPED.swap(true, Relaxed) {
+            let _ = self.clips.unbounded_send(());
+        }
+        None
     }
 }
 
 struct Meters {
     canvas: HtmlCanvasElement,
-    ctx: CanvasRenderingContext2d,
-    /// What the layout below was measured for: window width, pixel ratio, theme.
-    look: (f64, f64, bool),
-    /// Set by `window` resize so steady-state frames avoid querying `inner_width()`.
-    dirty: bool,
-    size: (f64, f64),
-    text_style: JsValue,
-    rows: Vec<Row>,
-    tenths: [i32; 2],
-    /// Filled device pixels and quantized dB tenths on the canvas.
-    drawn: Option<([i32; 2], [i32; 2])>,
-    /// To another place, and not drawn there yet.
-    moved: bool,
+    tracks: Vec<HtmlElement>,
+    /// What it is described for: the canvas and both tracks, pixel ratio, theme.
+    look: ([[f64; 4]; 3], f64, bool),
+    clips: mpsc::UnboundedSender<()>,
 }
 
 impl Meters {
     fn new(window: &Window) -> Option<Meters> {
         let canvas: HtmlCanvasElement = dom::by_id(&window.document()?, "playerMeters")?.dyn_into().ok()?;
-        let ctx = canvas.get_context("2d").ok()??.dyn_into().ok()?;
-        let tenths = [i32::MIN, i32::MIN];
-        Some(Meters {
-            canvas,
-            ctx,
-            look: (0.0, 0.0, false),
-            dirty: true,
-            size: (0.0, 0.0),
-            text_style: JsValue::from_str("#cbd5e1"),
-            rows: vec![],
-            tenths,
-            drawn: None,
-            moved: false,
-        })
+        let tracks = dom::elements(&canvas.parent_element()?.query_selector_all("[data-meter-track]").ok()?).into_iter().filter_map(|t| t.dyn_into().ok()).collect();
+        let (clips, mut told) = mpsc::unbounded();
+        wasm_bindgen_futures::spawn_local(async move {
+            while told.next().await.is_some() {
+                crate::app::engine::clipped();
+            }
+        });
+        Some(Meters { canvas, tracks, look: Default::default(), clips })
     }
 
-    /// False while the meters are not shown (small screens, blind test).
-    fn measure(&mut self, window: &Window) -> bool {
-        let light = graph::is_light(window);
-        if !self.dirty && self.look.2 == light && self.rows.len() == 2 {
-            return true;
+    /// Describes them anew if they are in another place, or look otherwise.
+    fn follow(&mut self, window: &Window) {
+        let of = |e: &web_sys::Element| {
+            let r = e.get_bounding_client_rect();
+            [r.left(), r.top(), r.width(), r.height()]
+        };
+        let [Some(a), Some(b)] = [0, 1].map(|i| self.tracks.get(i)) else { return };
+        let look = ([of(&self.canvas), of(a), of(b)], window.device_pixel_ratio(), graph::is_light(window));
+        // Where it is in the window does not matter, only where the tracks are on it.
+        let on = |(all, ratio, light): &([[f64; 4]; 3], f64, bool)| ([1, 2].map(|i| [all[i][0] - all[0][0], all[i][1] - all[0][1], all[i][2], all[i][3]]), all[0][2], all[0][3], *ratio, *light);
+        if on(&self.look) == on(&look) {
+            return;
         }
-        let inner = window.inner_width().ok().and_then(|w| w.as_f64()).unwrap_or(0.0);
-        let look = (inner, window.device_pixel_ratio(), light);
-        if look == self.look && self.rows.len() == 2 {
-            self.dirty = false;
-            return true;
-        }
-        let Some(parent) = self.canvas.parent_element() else { return false };
-        let area = self.canvas.get_bounding_client_rect();
-        if area.width() == 0.0 {
-            return false;
-        }
-        self.rows.clear();
-        for (track, colours) in dom::elements(&parent.query_selector_all("[data-meter-track]").unwrap()).iter().zip(COLOURS) {
-            // Inside the border.
-            let Some(track) = track.dyn_ref::<HtmlElement>() else { continue };
-            let r = track.get_bounding_client_rect();
-            let left = r.left() - area.left() + 1.0;
-            let (top, width, height) = (r.top() - area.top() + 1.0, r.width() - 2.0, r.height() - 2.0);
-            let fill = if height > width {
-                self.ctx.create_linear_gradient(0.0, top + height, 0.0, top)
-            } else {
-                self.ctx.create_linear_gradient(left, 0.0, left + width, 0.0)
-            };
-            for (at, colour) in [0.0, 0.5, 1.0].into_iter().zip(colours) {
-                let _ = fill.add_color_stop(at, colour);
-            }
-            self.rows.push(Row { left, top, width, height, fill });
-        }
-        self.size = (area.width(), area.height());
-        self.canvas.set_width((area.width() * look.1).round() as u32);
-        self.canvas.set_height((area.height() * look.1).round() as u32);
-        let _ = self.ctx.set_transform(look.1, 0.0, 0.0, look.1, 0.0, 0.0);
-        if let Ok(Some(style)) = window.get_computed_style(&self.canvas) {
-            let get = |key: &str| style.get_property_value(key).unwrap_or_default();
-            self.ctx.set_font(&format!("{} {}", get("font-size"), get("font-family")));
-            self.text_style = JsValue::from_str(&get("color"));
-            self.ctx.set_fill_style(&self.text_style);
-        }
-        self.ctx.set_text_align(if self.rows.first().is_some_and(Row::stands) { "center" } else { "right" });
-        self.ctx.set_text_baseline("middle");
         self.look = look;
-        self.dirty = false;
-        self.drawn = None;
-        true
-    }
-
-    fn frame(&mut self, window: &Window, peaks: [f64; 2], repaint_text: bool) {
-        let levels = peaks.map(level);
-        if repaint_text {
-            self.tenths = levels.map(|(db, _)| db_tenths(db));
+        let ([all, ..], ratio, _) = look;
+        if all[2] == 0.0 {
+            // They are not shown.
+            return gauge::describe(self.canvas.as_ref(), None);
         }
-        if !self.measure(window) || self.rows.len() != 2 {
-            return;
+        self.canvas.set_width((all[2] * ratio).round() as u32);
+        self.canvas.set_height((all[3] * ratio).round() as u32);
+        let style = window.get_computed_style(&self.canvas).ok().flatten();
+        let get = |key: &str| style.as_ref().and_then(|s| s.get_property_value(key).ok()).unwrap_or_default();
+        let letters = Arc::new(letters(&format!("{} {}", get("font-size"), get("font-family")), "0123456789.-∞", ratio, false));
+        let colour = rgba(&get("color"));
+        let (bars, _, _, _, _) = on(&self.look);
+        let (mut lengths, mut described, mut words) = (Vec::new(), Vec::new(), Vec::new());
+        for ([x, y, w, h], colours) in bars.into_iter().zip(COLOURS) {
+            // Inside the border.
+            let area = Rect::new(x + 1.0, y + 1.0, x + w - 1.0, y + h - 1.0);
+            let stands = area.height() > area.width();
+            lengths.push(area.height().max(area.width()).max(1.0));
+            let at = if stands { Point::new(area.center().x, area.y1 + 14.0) } else { Point::new(all[2], area.center().y + 0.5) };
+            words.push(Words { letters: letters.clone(), at: Point::new(at.x * ratio, at.y * ratio + letters.middle), before: if stands { 0.5 } else { 1.0 }, colour, longest: "-88.8".into() });
+            described.push(Bar { area: area.scale_from_origin(ratio), colours: [0.0, 0.5, 1.0].into_iter().zip(colours.map(rgba)).collect() });
         }
-        let filled = [0, 1].map(|i| (levels[i].1 * self.rows[i].length()).round() as i32);
-        if self.drawn.is_some_and(|(f, t)| f == filled && t == self.tenths) {
-            return;
-        }
-        let ctx = &self.ctx;
-        // A canvas here keeps what was drawn as a list and can only be emptied as a whole.
-        ctx.clear_rect(0.0, 0.0, self.size.0, self.size.1);
-        for (row, &pixels) in self.rows.iter().zip(&filled) {
-            if pixels > 0 {
-                // Direct bar draw with pre-positioned gradient (avoids save/translate/scale/restore per bar).
-                let filled = (pixels as f64).min(row.length());
-                let r = (row.height.min(row.width) / 2.0).min(filled / 2.0);
-                ctx.set_fill_style(&row.fill);
-                ctx.begin_path();
-                let _ = if row.stands() {
-                    ctx.round_rect_with_f64(row.left, row.top + row.height - filled, row.width, filled, r)
-                } else {
-                    ctx.round_rect_with_f64(row.left, row.top, filled, row.height, r)
-                };
-                ctx.fill();
-            }
-        }
-        ctx.set_fill_style(&self.text_style);
-        for (row, &t) in self.rows.iter().zip(&self.tenths) {
-            let (x, y) = if row.stands() { (row.left + row.width / 2.0, row.top + row.height + 14.0) } else { (self.size.0, row.top + row.height / 2.0 + 0.5) };
-            let _ = ctx.fill_text(&format_tenths(t), x, y);
-        }
-        self.drawn = Some((filled, self.tenths));
+        let mut levels = Levels { scopes: sound::scopes(), samples: vec![0.0; 512], lengths, tenths: [i32::MAX; 2], heard: Instant::now(), clips: self.clips.clone() };
+        gauge::describe(self.canvas.as_ref(), Some(Gauge {
+            bars: described,
+            words,
+            values: Values { bars: vec![0.0; 2], words: vec!["-∞".into(); 2], ..Default::default() },
+            read: Some(Box::new(move |look, to| levels.read(look, to))),
+            ..Default::default()
+        }));
     }
 }
 
-/// The ring of the Spatial menu icon, turned by the meter tick while the player
-/// sounds: no timer or animation of its own, so no frame that was not due anyway.
-/// It turns as a picture on a canvas, because Chrome rebuilds the layers of the whole
-/// page for every rotated element (9 ms with the EQ drawer open). The SVG takes over
-/// at rest.
+/// The ring of the Spatial menu icon, which turns while the player sounds. It turns as a picture on a canvas, which the window server moves by
+/// itself; the SVG takes over at rest.
 struct Ring {
     svg: web_sys::CssStyleDeclaration,
     canvas: HtmlCanvasElement,
     ctx: CanvasRenderingContext2d,
     /// Live: the icon's colour now.
     style: web_sys::CssStyleDeclaration,
-    /// Window width, pixel ratio and theme the canvas was sized/coloured for.
-    look: (f64, f64, bool),
-    dirty: bool,
-    colour: JsValue,
-    turning: bool,
-    still: Option<web_sys::MediaQueryList>,
-    turn: f64,
-    last: f64,
+    /// Pixels and colour that it is drawn with.
+    drawn: (u32, String),
+    /// Since when it turns, and from where.
+    turning: Option<Instant>,
+    from: f64,
 }
 
 /// One turn. Slow enough that a step at 10 fps is under a pixel.
-const TURN_MS: f64 = 8000.0;
+const TURN_S: f64 = 8.0;
 
 /// macOS's "Reduce motion".
 pub fn reduced_motion() -> bool {
     web_sys::window().and_then(|w| w.match_media("(prefers-reduced-motion: reduce)").ok().flatten()).is_some_and(|q| q.matches())
-}
-
-/// Share of a turn after `ms` more; a gap (paused, tab hidden) does not make it jump.
-fn turned(turn: f64, ms: f64) -> f64 {
-    (turn + ms.clamp(0.0, 250.0) / TURN_MS).fract()
 }
 
 impl Ring {
@@ -236,81 +189,61 @@ impl Ring {
         let canvas: HtmlCanvasElement = dom::by_id(&doc, "spatialRingTurning")?.dyn_into().ok()?;
         let ctx = canvas.get_context("2d").ok()??.dyn_into().ok()?;
         let style = window.get_computed_style(&canvas).ok()??;
-        let still = window.match_media("(prefers-reduced-motion: reduce)").ok().flatten();
-        Some(Ring {
-            svg,
-            canvas,
-            ctx,
-            style,
-            look: (0.0, 0.0, false),
-            dirty: true,
-            colour: JsValue::from_str("#ffffff"),
-            turning: false,
-            still,
-            turn: 0.0,
-            last: 0.0,
-        })
+        Some(Ring { svg, canvas, ctx, style, drawn: Default::default(), turning: None, from: 0.0 })
     }
 
-    fn step(&mut self, window: &Window, now: f64) {
-        if self.still.as_ref().is_some_and(|q| q.matches()) {
-            return self.rest();
-        }
-        self.turn = turned(self.turn, now - self.last);
-        self.last = now;
-        if !self.turning {
-            self.turning = true;
-            self.dirty = true;
-            let _ = self.canvas.style().set_property("display", "block");
-            let _ = self.svg.set_property("visibility", "hidden");
-        }
-        self.draw(window);
+    /// Share of a turn.
+    fn place(&self) -> f64 {
+        (self.from + self.turning.map_or(0.0, |t| t.elapsed().as_secs_f64() / TURN_S)).fract()
     }
 
-    /// The path and the dot of `#spatialRing`, 24 units wide.
-    fn draw(&mut self, window: &Window) {
-        let light = graph::is_light(window);
-        if self.dirty || self.look.2 != light {
-            let look = (window.inner_width().ok().and_then(|w| w.as_f64()).unwrap_or(0.0), window.device_pixel_ratio(), light);
-            if self.look.0 != look.0 || self.look.1 != look.1 || self.canvas.width() == 0 {
-                let side = (f64::from(self.canvas.client_width()) * look.1).round() as u32;
-                self.canvas.set_width(side);
-                self.canvas.set_height(side);
-            }
-            let c = self.style.get_property_value("color").unwrap_or_default();
-            self.colour = JsValue::from_str(&c);
-            self.ctx.set_stroke_style(&self.colour);
-            self.ctx.set_fill_style(&self.colour);
-            self.ctx.set_line_width(2.2);
-            self.ctx.set_line_cap("round");
-            self.look = look;
-            // Without a size until the page has been laid out with it.
-            self.dirty = self.canvas.width() == 0;
-        }
-        let ctx = &self.ctx;
-        let scale = f64::from(self.canvas.width()) / 24.0;
-        let _ = ctx.set_transform(scale, 0.0, 0.0, scale, 0.0, 0.0);
-        ctx.clear_rect(0.0, 0.0, 24.0, 24.0);
-        let _ = ctx.translate(12.0, 12.0);
-        let _ = ctx.rotate(self.turn * TAU);
-        ctx.begin_path();
-        let _ = ctx.arc(0.0, 0.0, 9.0, (-2.3f64).atan2(8.7), (-8.7f64).atan2(2.3) + TAU);
-        ctx.stroke();
-        ctx.begin_path();
-        let _ = ctx.arc(6.4, -6.4, 2.3, 0.0, TAU);
-        ctx.fill();
-    }
-
-    /// The SVG where the canvas stopped; the canvas gives its memory back.
-    fn rest(&mut self) {
-        if !std::mem::take(&mut self.turning) {
+    fn turn(&mut self, on: bool) {
+        if on == self.turning.is_some() {
             return;
         }
-        let _ = self.svg.set_property("transform", &format!("rotate({:.1}deg)", self.turn * 360.0));
+        if on {
+            self.turning = Some(Instant::now());
+            let _ = self.canvas.style().set_property("display", "block");
+            let _ = self.svg.set_property("visibility", "hidden");
+            webish::canvas::turns(self.canvas.as_ref(), Some((self.from, TURN_S)));
+            return;
+        }
+        // The SVG where the canvas stopped; the canvas gives its memory back.
+        self.from = self.place();
+        self.turning = None;
+        let _ = self.svg.set_property("transform", &format!("rotate({:.1}deg)", self.from * 360.0));
         let _ = self.svg.remove_property("visibility");
         let _ = self.canvas.style().remove_property("display");
+        webish::canvas::turns(self.canvas.as_ref(), None);
         self.canvas.set_width(0);
         self.canvas.set_height(0);
+        self.drawn = Default::default();
+    }
+
+    /// After a layout: the path and the dot of `#spatialRing`, 24 units wide.
+    fn follow(&mut self, window: &Window) {
+        if self.turning.is_none() {
+            return;
+        }
+        let look = ((f64::from(self.canvas.client_width()) * window.device_pixel_ratio()).round() as u32, self.style.get_property_value("color").unwrap_or_default());
+        if look.0 == 0 || look == self.drawn {
+            return;
+        }
+        self.canvas.set_width(look.0);
+        self.canvas.set_height(look.0);
+        let (ctx, scale) = (&self.ctx, f64::from(look.0) / 24.0);
+        let _ = ctx.set_transform(scale, 0.0, 0.0, scale, 12.0 * scale, 12.0 * scale);
+        ctx.set_stroke_style_str(&look.1);
+        ctx.set_fill_style_str(&look.1);
+        ctx.set_line_width(2.2);
+        ctx.set_line_cap("round");
+        ctx.begin_path();
+        let _ = ctx.arc(0.0, 0.0, 9.0, (-2.3f64).atan2(8.7), (-8.7f64).atan2(2.3) + std::f64::consts::TAU);
+        ctx.stroke();
+        ctx.begin_path();
+        let _ = ctx.arc(6.4, -6.4, 2.3, 0.0, std::f64::consts::TAU);
+        ctx.fill();
+        self.drawn = look;
     }
 }
 
@@ -318,113 +251,35 @@ struct Panel {
     window: Window,
     meters: Option<Meters>,
     ring: Option<Ring>,
-    reader: PeakReader,
 }
 
 thread_local!(static PANEL: RefCell<Option<Panel>> = const { RefCell::new(None) });
 
-/// One frame of the player bar's meters; returns the higher peak.
-pub fn draw(analysers: [Option<&AnalyserNode>; 2], show: bool, repaint_text: bool) -> f64 {
+/// After a layout: what is in another place now, or looks otherwise.
+pub fn settle() {
     PANEL.with_borrow_mut(|p| {
-        let Some(p) = p else { return 0.0 };
-        let peaks = analysers.map(|a| a.map_or(0.0, |a| p.reader.read(a)));
-        if let (true, Some(m)) = (show, &mut p.meters) {
-            m.frame(&p.window, peaks, repaint_text);
-        }
-        peaks[0].max(peaks[1])
-    })
-}
-
-/// The meters are in another place now. They are measured there after the next layout.
-pub fn moved() {
-    PANEL.with_borrow_mut(|p| {
-        let Some(Panel { meters: Some(m), .. }) = p else { return };
-        (m.dirty, m.look.0, m.drawn, m.moved) = (true, -1.0, None, true);
-        m.rows.clear();
+        let Some(Panel { window, meters, ring }) = p else { return };
+        meters.iter_mut().for_each(|m| m.follow(window));
+        ring.iter_mut().for_each(|r| r.follow(window));
     });
 }
 
-/// After a layout. True if the meters were drawn in their new place.
-pub fn settle() -> bool {
-    PANEL.with_borrow_mut(|p| {
-        let Some(Panel { window, meters: Some(m), .. }) = p else { return false };
-        if !std::mem::take(&mut m.moved) {
-            return false;
-        }
-        m.frame(window, [0.0; 2], true);
-        true
-    })
-}
-
-/// The Spatial menu icon, at every meter tick; it turns only in view.
+/// The Spatial menu icon turns while the player sounds and somebody sees it.
 pub fn turn_icon(hidden: bool) {
     PANEL.with_borrow_mut(|p| {
-        let Some(Panel { window, ring: Some(ring), .. }) = p else { return };
-        match quick::spatial_playing() {
-            true if hidden => ring.rest(),
-            true => ring.step(window, js_sys::Date::now()),
-            false => ring.rest(),
+        if let Some(Panel { ring: Some(ring), .. }) = p {
+            ring.turn(quick::spatial_playing() && !hidden && !reduced_motion());
         }
     });
-}
-
-/// Release canvas backing stores while the tab is hidden; the next visible frame re-measures.
-pub fn on_hidden() {
-    PANEL.with_borrow_mut(|p| {
-        let Some(p) = p.as_mut() else { return };
-        if let Some(ring) = p.ring.as_mut() {
-            ring.rest();
-        }
-        if let Some(m) = p.meters.as_mut() {
-            m.canvas.set_width(0);
-            m.canvas.set_height(0);
-            m.dirty = true;
-            m.drawn = None;
-            m.rows.clear();
-        }
-    });
-}
-
-/// The input level of the Live tab.
-pub fn peak(analyser: &AnalyserNode) -> f64 {
-    PANEL.with_borrow_mut(|p| p.as_mut().map_or(0.0, |p| p.reader.read(analyser)))
 }
 
 pub fn init(window: &Window) {
-    let mut meters = Meters::new(window);
-    if let Some(m) = &mut meters {
-        m.frame(window, [0.0; 2], true);
-    }
-    PANEL.set(Some(Panel { window: window.clone(), meters, ring: Ring::new(window), reader: PeakReader::default() }));
-    dom::on_simple(&dom::window_js(window), "resize", || {
-        PANEL.with_borrow_mut(|p| {
-            if let Some(p) = p.as_mut() {
-                if let Some(m) = p.meters.as_mut() {
-                    m.dirty = true;
-                }
-                if let Some(r) = p.ring.as_mut() {
-                    r.dirty = true;
-                }
-            }
-        });
-    });
-    // For the console and the tests.
-    let read = Closure::wrap(Box::new(|analyser: AnalyserNode| peak(&analyser)) as Box<dyn FnMut(AnalyserNode) -> f64>);
-    dom::reflect_set(&dom::window_js(window), "analyserPeak", read.as_ref());
-    read.forget();
+    PANEL.set(Some(Panel { window: window.clone(), meters: Meters::new(window), ring: Ring::new(window) }));
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn ring_turns_without_jumping() {
-        assert!((turned(0.0, 100.0) - 0.0125).abs() < 1e-9);
-        assert!((turned(0.99, 160.0) - 0.01).abs() < 1e-9);
-        assert_eq!(turned(0.5, 1e12), turned(0.5, 250.0));
-        assert_eq!(turned(0.5, -5.0), 0.5);
-    }
 
     #[test]
     fn levels_and_readouts() {
@@ -434,5 +289,20 @@ mod tests {
         
         assert_eq!(readout(level(0.5).0), "-6.0");
         assert_eq!(readout(level(0.0).0), "-∞");
+    }
+
+    /// A look at silence, at a pause and at nothing that plays.
+    #[test]
+    fn says_when_nothing_is_heard() {
+        let (clips, _told) = mpsc::unbounded();
+        let mut l = Levels { scopes: Default::default(), samples: vec![0.0; 512], lengths: vec![100.0, 100.0], tenths: [i32::MAX; 2], heard: Instant::now(), clips };
+        let mut v = Values { bars: vec![1.0; 2], words: vec!["0.0".into(); 2], ..Default::default() };
+        let look = |s: f64, sounds: bool| Look { at: Instant::now() + std::time::Duration::from_secs_f64(s), since: 0.1, gap: 0.1, glides: true, sounds, words: true };
+        assert_eq!(l.read(&look(0.5, true), &mut v), None);
+        assert!(!gauge::quiet() && v.bars == [0.0; 2] && v.words == ["-∞"; 2]);
+        l.read(&look(3.0, true), &mut v);
+        assert!(gauge::quiet());
+        l.read(&look(3.1, false), &mut v);
+        assert!(!gauge::quiet(), "nothing plays: that is no silence");
     }
 }

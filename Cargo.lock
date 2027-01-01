@@ -1874,6 +1874,7 @@ dependencies = [
  "futures-channel",
  "futures-util",
  "headphones",
+ "kurbo",
  "libc",
  "mac-audio",
  "mac-core",

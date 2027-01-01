@@ -33,7 +33,6 @@ classes! {
     BlobPropertyBag: JsValue, JsValue::is_object;
     Performance: JsValue, |_| true;
     BaseAudioContext: JsValue, |_| true;
-    AnalyserNode: JsValue, |v| is_a(v, "AnalyserNode");
 }
 
 impl Node {
@@ -519,57 +518,6 @@ impl BaseAudioContext {
         self.0.get("sampleRate").number() as f32
     }
 }
-type Reader = Box<dyn FnMut(&mut [f32], f32)>;
-thread_local!(static READERS: std::cell::RefCell<Vec<Reader>> = const { std::cell::RefCell::new(Vec::new()) });
-
-/// For an analyser's `getFloat...Data`: `read` fills the numbers, given what share of the last ones is to stay.
-pub fn reader(read: impl FnMut(&mut [f32], f32) + 'static) -> JsValue {
-    READERS.with_borrow_mut(|r| {
-        r.push(Box::new(read));
-        JsValue::from(r.len() as f64 - 1.0)
-    })
-}
-
-/// What the audio side fills in: see `Host` of the app's analyser.
-impl AnalyserNode {
-    fn numbers(&self, what: &str, to: &mut [f32]) {
-        // Filled in place: through values it took a third of the meters' time.
-        if let Some(i) = self.0.get(what).as_f64() {
-            let keep = self.0.get("smoothingTimeConstant").number() as f32;
-            return READERS.with_borrow_mut(|r| r[i as usize](to, keep));
-        }
-        let a = crate::js::Float32Array::new_with_length(to.len() as u32);
-        if self.0.call(what, &[a.as_ref().clone()]).is_ok() {
-            a.copy_to(to);
-        }
-    }
-    pub fn get_float_time_domain_data(&self, to: &mut [f32]) {
-        self.numbers("getFloatTimeDomainData", to);
-    }
-    pub fn get_float_frequency_data(&self, to: &mut [f32]) {
-        self.numbers("getFloatFrequencyData", to);
-    }
-    /// Not in a browser: the same levels as power, which nobody has to take out of the decibels again.
-    pub fn get_float_power_data(&self, to: &mut [f32]) {
-        self.numbers("getFloatPowerData", to);
-    }
-    pub fn context(&self) -> BaseAudioContext {
-        BaseAudioContext(self.0.get("context"))
-    }
-    pub fn fft_size(&self) -> u32 {
-        self.0.get("fftSize").number() as u32
-    }
-    pub fn set_fft_size(&self, n: u32) {
-        self.0.set("fftSize", n);
-    }
-    pub fn frequency_bin_count(&self) -> u32 {
-        self.fft_size() / 2
-    }
-    pub fn set_smoothing_time_constant(&self, v: f64) {
-        self.0.set("smoothingTimeConstant", v);
-    }
-}
-
 impl Event {
     pub fn new(kind: &str) -> R<Event> {
         Ok(Event(dom::event(kind, false)))

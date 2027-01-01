@@ -1,15 +1,15 @@
 //! `<canvas>`: its 2D context records what is drawn in the window's own format, and the window
 //! draws it with the rest of the page.
 
-use std::{cell::RefCell, rc::Rc, time::Instant};
+use std::{cell::RefCell, rc::Rc};
 
 use anyrender::{recording::Scene, Glyph, GlyphPixelSnap, PaintScene, RenderContext};
 use blitz_dom::{FontContext, Widget};
 use kurbo::{Affine, Arc as Curve, BezPath, Cap, Join, Point, Rect, RoundedRect, RoundedRectRadii, Shape, Stroke, Vec2};
 use parley::{FontFamily, FontWeight, LayoutContext, PositionedLayoutItem, StyleProperty};
-use peniko::{color::parse_color, Color, Extend, Fill, Gradient};
+use peniko::{color::parse_color, Color, Extend, Fill, FontData, Gradient};
 
-use crate::{classes, dom, value::{Host, Kind}, web::HtmlCanvasElement, JsValue};
+use crate::{classes, dom, gauge::{Known, Letter, Letters}, value::{Host, Kind}, web::HtmlCanvasElement, JsValue};
 
 type R<T = ()> = Result<T, JsValue>;
 
@@ -63,42 +63,17 @@ struct Board {
     live: Option<usize>,
     /// Then, whether it is shown as one picture: see `as_picture`.
     picture: bool,
-    row: Option<Row>,
+    /// What the window's own thread moves on it.
+    gauge: Option<Known>,
+    /// It turns by itself: from which share of a turn, and the seconds of one.
+    turns: Option<(f64, f64)>,
     /// Another one with each change, and never one that any canvas had before.
     version: std::cell::Cell<u64>,
-}
-
-/// Bars that go by behind a live canvas's edges, from right to left: each is drawn once, before it comes into view, and the window server
-/// moves all of them with every frame of the display. All lengths are in the canvas's pixels.
-#[derive(Default)]
-pub struct Row {
-    /// By their numbers, which go up. Bar 0 begins at 0.
-    pub bars: std::collections::VecDeque<(i64, Bar)>,
-    /// From one bar to the next, and of a bar.
-    pub pitch: f64,
-    pub wide: f64,
-    /// Another one: all of them look otherwise than before.
-    pub look: u32,
-    /// Where the canvas's left edge was along the row `since` then, and by how much it goes on in a second.
-    pub at: f64,
-    pub speed: f64,
-    pub since: Option<Instant>,
-}
-
-/// Up to four pieces with round ends, one over the other: from, to, and red, green, blue and alpha from 0 to 1.
-pub type Bar = [(f32, f32, [f32; 4]); 4];
-
-impl Row {
-    /// Where the canvas's left edge is now.
-    pub fn place(&self, now: Instant) -> f64 {
-        self.at + self.speed * self.since.map_or(0.0, |s| now.saturating_duration_since(s).as_secs_f64())
-    }
 }
 
 thread_local! {
     static LIVE: RefCell<Vec<Rc<RefCell<Board>>>> = const { RefCell::new(Vec::new()) };
     static LIVE_TOUCHED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    static GLIDE: std::cell::Cell<f64> = const { std::cell::Cell::new(0.0) };
 }
 
 impl Board {
@@ -140,22 +115,69 @@ pub fn as_picture(slot: usize) {
     LIVE.with_borrow(|l| l[slot].borrow_mut().picture = true);
 }
 
-/// Changes the row of a live canvas, which has one from now on.
-pub fn change_row(slot: usize, f: impl FnOnce(&mut Row)) {
-    LIVE.with_borrow(|l| f(l[slot].borrow_mut().row.get_or_insert_default()));
+/// What the window's own thread moves on it: `gauge::describe`. False: no window shows it, or nothing was there and nothing is.
+pub(crate) fn set_gauge(canvas: &JsValue, gauge: Option<Known>) -> bool {
+    let b = board(canvas);
+    let mut b = b.borrow_mut();
+    if b.live.is_none() || b.gauge.is_none() && gauge.is_none() {
+        return false;
+    }
+    b.gauge = gauge;
+    LIVE_TOUCHED.set(true);
+    true
+}
+
+pub(crate) fn gauge_of(canvas: &JsValue) -> Option<Known> {
+    board(canvas).borrow().gauge.clone()
+}
+
+/// The number of a live canvas.
+pub fn slot_of(canvas: &JsValue) -> Option<usize> {
+    board(canvas).borrow().live
+}
+
+/// Of a live canvas, by its number.
+pub fn gauge(slot: usize) -> Option<Known> {
+    LIVE.with_borrow(|l| l.get(slot).and_then(|b| b.borrow().gauge.clone()))
+}
+
+/// A live canvas turns by itself, or no longer: the window server does it. `from`: a share of a turn; `seconds`: of a whole one.
+pub fn turns(canvas: &JsValue, how: Option<(f64, f64)>) {
+    board(canvas).borrow_mut().turns = how;
     LIVE_TOUCHED.set(true);
 }
 
-/// The row goes altogether.
-pub fn no_row(slot: usize) {
-    if LIVE.with_borrow(|l| l[slot].borrow_mut().row.take()).is_some() {
-        LIVE_TOUCHED.set(true);
-    }
+pub fn turning(slot: usize) -> Option<(f64, f64)> {
+    LIVE.with_borrow(|l| l.get(slot).and_then(|b| b.borrow().turns))
 }
 
-/// Reads the row of a live canvas, if it has one with something in it.
-pub fn with_row<T>(slot: usize, f: impl FnOnce(&Row) -> T) -> Option<T> {
-    LIVE.with_borrow(|l| l.get(slot).and_then(|b| b.borrow().row.as_ref().filter(|r| !r.bars.is_empty() && r.pitch > 0.0).map(f)))
+/// Of a live canvas: pixels across and down.
+pub fn size_of(slot: usize) -> (f64, f64) {
+    LIVE.with_borrow(|l| l.get(slot).map_or((0.0, 0.0), |b| b.borrow().size))
+}
+
+/// The letters that a text in a font can have, `scale` pixels for one of the font's. `even`: all figures have the room of a 0.
+pub fn letters(css: &str, text: &str, scale: f64, even: bool) -> Letters {
+    let mut s = Style::default();
+    if let Some((italic, weight, size, family)) = font(css) {
+        (s.italic, s.weight, s.size, s.family) = (italic, weight, size, family.into());
+    }
+    let (mut fonts, k): (Vec<(FontData, Vec<_>)>, _) = (Vec::new(), scale as f32);
+    let figure = line("0", &s).width as f32 * k;
+    let mut all = Vec::new();
+    for c in text.chars() {
+        let l = line(c.encode_utf8(&mut [0; 4]), &s);
+        let Some((font, _, coords, glyphs)) = l.runs.first() else { continue };
+        let at = fonts.iter().position(|f| f.0 == *font && f.1 == *coords).unwrap_or_else(|| {
+            fonts.push((font.clone(), coords.clone()));
+            fonts.len() - 1
+        });
+        let Some(g) = glyphs.first() else { continue };
+        let (own, room) = (l.width as f32 * k, if even && c.is_ascii_digit() { figure } else { l.width as f32 * k });
+        all.push(Letter { of: c, font: at, glyph: g.id, wide: room, from: (room - own) / 2.0 + g.x * k });
+    }
+    let (l, em) = (line("0", &s), s.size as f64);
+    Letters { size: s.size * k, fonts, all, middle: (em * l.ascent / (l.ascent + l.descent) - em / 2.0) * scale }
 }
 
 /// A colour as CSS has it, as red, green, blue and alpha from 0 to 1.
@@ -166,16 +188,6 @@ pub fn rgba(css: &str) -> [f32; 4] {
 /// A live canvas was drawn on since the last call.
 pub fn take_live_touched() -> bool {
     LIVE_TOUCHED.take()
-}
-
-/// Shapes on live canvases take this many seconds from one drawing to the next, 0: none. The window server moves them, with every
-/// frame of the display, and nothing of ours runs for it.
-pub fn set_glide(seconds: f64) {
-    GLIDE.set(seconds);
-}
-
-pub fn glide() -> f64 {
-    GLIDE.get()
 }
 
 /// What a live canvas shows, in its own pixels, their number, and whether as one picture.
@@ -473,14 +485,14 @@ impl HtmlCanvasElement {
     /// As in the browser, a new size empties it.
     pub fn set_width(&self, w: u32) {
         let b = board(self.as_ref());
-        let (h, live, picture) = (b.borrow().size.1, b.borrow().live, b.borrow().picture);
-        *b.borrow_mut() = Board { size: (w as f64, h), live, picture, ..Default::default() };
+        let (h, live, picture, gauge) = (b.borrow().size.1, b.borrow().live, b.borrow().picture, (b.borrow().gauge.clone(), b.borrow().turns));
+        *b.borrow_mut() = Board { size: (w as f64, h), live, picture, gauge: gauge.0, turns: gauge.1, ..Default::default() };
         b.borrow().touch();
     }
     pub fn set_height(&self, h: u32) {
         let b = board(self.as_ref());
-        let (w, live, picture) = (b.borrow().size.0, b.borrow().live, b.borrow().picture);
-        *b.borrow_mut() = Board { size: (w, h as f64), live, picture, ..Default::default() };
+        let (w, live, picture, gauge) = (b.borrow().size.0, b.borrow().live, b.borrow().picture, (b.borrow().gauge.clone(), b.borrow().turns));
+        *b.borrow_mut() = Board { size: (w, h as f64), live, picture, gauge: gauge.0, turns: gauge.1, ..Default::default() };
         b.borrow().touch();
     }
     pub fn get_context(&self, _: &str) -> R<Option<JsValue>> {
@@ -883,5 +895,26 @@ mod tests {
         assert_eq!(b.borrow().len(), 8);
         ctx.clear_rect(0.0, 0.0, 200.0, 100.0);
         assert_eq!(b.borrow().len(), 0);
+    }
+
+    /// A text set letter by letter is where the same text is as a line.
+    #[test]
+    fn letters_stand_as_in_a_line() {
+        for css in ["10px \"MesloLGS NF\", ui-monospace, monospace", "11px -apple-system, sans-serif", "600 27px -apple-system, sans-serif"] {
+            let (mut s, f) = (Style::default(), font(css).unwrap());
+            (s.italic, s.weight, s.size, s.family) = (f.0, f.1, f.2, f.3.into());
+            let l = letters(css, "0123456789.-\u{221e}", 1.6, false);
+            for text in ["-27.5", "-24.1", "0.0", "-\u{221e}"] {
+                let whole = line(text, &s);
+                let places: Vec<f64> = whole.runs.iter().flat_map(|r| r.3.iter().map(|g| g.x as f64 * 1.6)).collect();
+                let mut x = 0.0;
+                let own: Vec<f64> = text.chars().filter_map(|c| l.get(c)).map(|l| {
+                    x += l.wide as f64;
+                    x - (l.wide - l.from) as f64
+                }).collect();
+                println!("{css} {text}: {places:.2?} {own:.2?}, {:.2} {:.2}", whole.width * 1.6, l.width(text));
+                assert!(places.len() == own.len() && places.iter().zip(&own).all(|(a, b)| (a - b).abs() < 0.3), "{css} {text}: {places:?} {own:?}");
+            }
+        }
     }
 }

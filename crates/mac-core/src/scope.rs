@@ -287,6 +287,8 @@ extern "C" {
 /// The transform of real numbers. Accelerate's takes a quarter of the instructions of `realfft` and less than half of the time
 /// (8,192 points: 49,700 for 189,300, and 6.9 us for 16.7). Its older `vDSP_fft_zrip` is 2 us faster, for 0.6 MB more of tables.
 struct Transform(*mut std::ffi::c_void, usize);
+// SAFETY: tables that are only read once they are made.
+unsafe impl Send for Transform {}
 
 impl Transform {
     fn new(size: usize) -> Transform {

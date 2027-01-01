@@ -80,7 +80,6 @@ fn place_meters(graph: bool) {
         bar.call("appendChild", args![&meters]);
         bar.call("appendChild", args![&dsp]);
     }
-    crate::meters::moved();
 }
 
 /// Update the shared player volume (e.g. from Spatial shortcuts or state sync).
@@ -574,6 +573,7 @@ pub fn init() {
     });
     id("audioClipLed").on("click", |_| {
         engine().set("clipped", false);
+        crate::meters::unclip();
         id("audioClipLed").set("className", "lg-pill px-2.5 py-1 text-[10px] font-mono font-bold text-slate-400 shrink-0 transition");
     });
 

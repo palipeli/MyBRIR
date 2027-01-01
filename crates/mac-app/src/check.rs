@@ -1592,6 +1592,9 @@ pub fn run(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated) {
     if std::env::var("MYBRIR_PART").as_deref() == Ok("icons") {
         return crate::tools_check::icons(app, view, dir, &check);
     }
+    if std::env::var("MYBRIR_PART").as_deref() == Ok("gauges") {
+        return crate::tools_check::gauges(app, view, other, &check);
+    }
     if std::env::var("MYBRIR_PART").as_deref() == Ok("filmed") {
         return crate::tools_check::filmed(app, view, dir, &check);
     }
@@ -1652,6 +1655,10 @@ pub fn run(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated) {
             view.run();
             wait(app, 4.0);
             part("live, the Capture page open", seconds);
+            if let Some(s) = std::env::var("MYBRIR_HOLD_PAGE").ok().and_then(|s| s.parse().ok()) {
+                println!("held");
+                return wait(app, s);
+            }
             crate::logic::catch_saved();
             page(view, || id("recToggleBtn").call("click", &[])).ok();
             view.run();

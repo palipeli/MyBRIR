@@ -1,9 +1,8 @@
-//! What the meter tick reads several times a second, by name.
+//! What is asked for often, by name.
 
 use std::cell::RefCell;
 
 use wasm_bindgen::prelude::*;
-use web_sys::AnalyserNode;
 
 use crate::js::J;
 
@@ -26,15 +25,6 @@ impl Engine {
     pub fn ctx(&self) -> Option<Context> {
         some(self.0.get("ctx"))
     }
-    pub fn left(&self) -> Option<AnalyserNode> {
-        some(self.0.get("analyserL"))
-    }
-    pub fn right(&self) -> Option<AnalyserNode> {
-        some(self.0.get("analyserR"))
-    }
-    pub fn fft(&self) -> Option<AnalyserNode> {
-        some(self.0.get("fftAnalyser"))
-    }
     pub fn fft_tap(&self) -> bool {
         self.0.get("fftTapConnected").is_truthy()
     }
@@ -44,26 +34,16 @@ impl Engine {
     pub fn track_loaded(&self) -> bool {
         self.0.get("trackLoaded").is_truthy()
     }
-    pub fn clipped(&self) -> bool {
-        self.0.get("clipped").is_truthy()
-    }
-    pub fn set_last_meter(&self, v: f64) {
-        self.0.set("lastMeterTs", v);
+}
+impl Context {
+    pub fn sample_rate(&self) -> f64 {
+        self.0.get("sampleRate").number()
     }
 }
 /// `window.liveRoutingState`
 impl Live {
     pub fn active(&self) -> bool {
         self.0.get("active").is_truthy()
-    }
-    pub fn set_last_meter(&self, v: f64) {
-        self.0.set("lastMeterTs", v);
-    }
-    pub fn meter_frames(&self) -> Option<f64> {
-        self.0.get("meterFrames").as_f64()
-    }
-    pub fn set_meter_frames(&self, v: f64) {
-        self.0.set("meterFrames", v);
     }
 }
 /// `window.state`

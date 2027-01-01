@@ -25,8 +25,6 @@ struct Session {
     name: String,
     spatial: bool,
     seconds: f64,
-    /// When that was so, in our time.
-    at: f64,
 }
 
 /// Plays the last recording, as it is.
@@ -110,11 +108,6 @@ pub fn end() {
     drop(PLAYER.take());
 }
 
-/// Seconds of the recording that runs, between the reports that come once a second.
-pub fn seconds(at: f64, sounding: bool) -> Option<f64> {
-    SESSION.with_borrow(|s| s.as_ref().map(|s| s.seconds + if sounding && s.seconds > 0.0 { ((at - s.at) / 1000.0).clamp(0.0, 1.5) } else { 0.0 }))
-}
-
 fn spatial() -> bool {
     value_of("recSourceSelect") == "spatial"
 }
@@ -171,7 +164,7 @@ fn start() -> Result<(), String> {
     }
     let (tell, mut reports) = mpsc::unbounded();
     let recording = Recording::start(scope, &format, path(FILE), gain, move |r| drop(tell.unbounded_send(r)))?;
-    SESSION.set(Some(Session { recording, name: file_name(&format), spatial, seconds: 0.0, at: now() }));
+    SESSION.set(Some(Session { recording, name: file_name(&format), spatial, seconds: 0.0 }));
     wave::records(true);
     ABOUT.take();
     text_of("recStatus", if spatial { "Begins when the Spatial player plays" } else { "Begins when something plays" });
@@ -189,7 +182,8 @@ fn start() -> Result<(), String> {
 fn progress(r: &Report) {
     SESSION.with_borrow_mut(|s| {
         if let Some(s) = s {
-            (s.seconds, s.at) = (r.frames as f64 / f64::from(r.rate.max(1)), now());
+            s.seconds = r.frames as f64 / f64::from(r.rate.max(1));
+            wave::recorded(s.seconds);
             // If the app should end now, it is found again.
             store(NAME_KEY, &s.name);
         }

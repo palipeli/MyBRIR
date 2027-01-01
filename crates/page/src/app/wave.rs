@@ -1,16 +1,17 @@
 //! The pictures of the recorder. What comes in goes by from right to left in bars of a fifteenth of a second: left above the middle and
 //! right below it, the highest sample pale and the mean power full, what is recorded in red. Each bar is drawn once, a moment before it
-//! comes into view, and Core Animation moves them (`webish::canvas::Row`): between two looks at the sound nothing of ours runs.
-//! Also the clock, the ring around the button that swells with the sound, and a whole recording in one picture.
+//! comes into view, and Core Animation moves them (`webish::gauge::Row`). Also the clock, the ring around the button that swells with the
+//! sound, and a whole recording in one picture. Here all of it gets its place and its colours; the window's thread reads the sound.
 
-use std::cell::{Cell, RefCell};
+use std::{cell::RefCell, ops::Range, sync::{Arc, Mutex}, time::Instant};
 
-use mac_core::{record::Overview, scope::{Level, STEPS}};
+use kurbo::Point;
+use mac_core::{record::Overview, scope::{Level, Scope, STEPS}};
 use wasm_bindgen::JsCast;
 use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement};
-use webish::canvas::{change_row, make_live, no_row, rgba, Bar};
+use webish::{canvas::{letters, make_live, rgba}, gauge::{self, held, Colour, Disc, Gauge, Look, Pieces, Row, Values, Words}};
 
-use super::sound;
+use super::{capture, sound};
 use crate::{dom, graph_render};
 
 /// CSS pixels from one bar to the next, and of a bar. Eight and five on the screen: at 60 frames a second a bar goes on by two each time.
@@ -27,56 +28,55 @@ const ANEW: f64 = 8.0;
 /// Further off than this it jumps.
 const OFF: f64 = 0.12;
 
-thread_local! {
-    static WAVE: RefCell<Option<Wave>> = const { RefCell::new(None) };
-    /// Goes up when the canvases may have another size.
-    static SIZES: Cell<u32> = const { Cell::new(1) };
+thread_local!(static WAVE: RefCell<Option<Wave>> = const { RefCell::new(None) });
+
+/// What the page tells the window's thread.
+#[derive(Default)]
+struct Told {
+    scope: Arc<Scope>,
+    /// Steps that were recorded, each time.
+    recorded: Vec<Range<u64>>,
+    /// The highest sample since the clock began.
+    highest: f32,
+    /// Seconds of a recording that runs, and when that was so.
+    recording: Option<(f64, Instant)>,
 }
 
 /// A canvas that is as large as its place.
 struct Board {
     canvas: HtmlCanvasElement,
     ctx: CanvasRenderingContext2d,
-    /// Its number, if the window shows it by itself.
-    slot: usize,
     /// CSS pixels, and the screen's for one of them.
     size: (f64, f64),
     ratio: f64,
-    measured: u32,
 }
 
 impl Board {
     fn new(name: &str, live: bool) -> Option<Board> {
         let canvas: HtmlCanvasElement = dom::by_id(&web_sys::window()?.document()?, name)?.dyn_into().ok()?;
         let ctx = canvas.get_context("2d").ok()??.dyn_into().ok()?;
-        let slot = if live { make_live(&canvas) } else { usize::MAX };
-        Some(Board { canvas, ctx, slot, size: (0.0, 0.0), ratio: 1.0, measured: 0 })
+        if live {
+            make_live(&canvas);
+        }
+        Some(Board { canvas, ctx, size: (0.0, 0.0), ratio: 1.0 })
     }
 
-    /// Whether it has a size; and whether that is another one than before, when all has to be drawn anew.
-    fn fit(&mut self) -> Option<bool> {
-        let turn = SIZES.get();
-        if self.measured == turn {
-            return (self.size.0 > 0.0).then_some(false);
-        }
+    /// Whether it has another size than before, when all has to be drawn anew.
+    fn fit(&mut self) -> bool {
         let r = self.canvas.get_bounding_client_rect();
-        if r.width() < 1.0 || r.height() < 1.0 {
-            return None;
-        }
-        self.measured = turn;
         let ratio = web_sys::window().map_or(1.0, |w| w.device_pixel_ratio());
-        if (r.width(), r.height()) == self.size && ratio == self.ratio {
-            return Some(false);
+        if r.width() < 1.0 || r.height() < 1.0 || (r.width(), r.height(), ratio) == (self.size.0, self.size.1, self.ratio) {
+            return false;
         }
         (self.size, self.ratio) = ((r.width(), r.height()), ratio);
         self.canvas.set_width((r.width() * ratio).round() as u32);
         self.canvas.set_height((r.height() * ratio).round() as u32);
         let _ = self.ctx.set_transform(ratio, 0.0, 0.0, ratio, 0.0, 0.0);
-        Some(true)
+        true
     }
 
-    fn clear(&self) {
-        self.ctx.clear_rect(0.0, 0.0, self.size.0, self.size.1);
+    fn describe(&self, gauge: Option<Gauge>) {
+        gauge::describe(self.canvas.as_ref(), gauge.filter(|_| self.size.0 > 0.0));
     }
 }
 
@@ -120,12 +120,14 @@ fn goes_on(run: Option<Run>, at: f64, known: f64, late: f64, stands: bool, off: 
     (at - r.since > ANEW * 1000.0).then(|| Run { edge: now, speed: (1.0 - off / ANEW).clamp(0.97, 1.03), since: at })
 }
 
-struct Wave {
-    row: Board,
-    clock: Board,
-    ring: Board,
-    take: Board,
-    head: Board,
+/// The row, as the window's thread goes on with it.
+struct Goes {
+    told: Arc<Mutex<Told>>,
+    begun: Instant,
+    size: (f64, f64),
+    ratio: f64,
+    /// Of left, right and what is recorded.
+    colours: [Colour; 3],
     /// The bar after the last one that is drawn.
     drawn: u64,
     run: Option<Run>,
@@ -133,51 +135,14 @@ struct Wave {
     /// Steps at the last look, and when there were more last.
     steps: u64,
     grew: f64,
-    /// 0: what is captured, 2: Spatial.
-    source: usize,
-    /// Steps that were recorded, each time.
-    recorded: Vec<std::ops::Range<u64>>,
-    /// Theme and colours; those of left, right and what is recorded.
-    light: bool,
-    sides: [&'static str; 2],
-    colours: [[f32; 4]; 3],
-    font: String,
-    shown: String,
-    /// The highest sample since the clock began.
-    highest: f32,
-    overview: Overview,
-    /// How the head goes: the place as a share, and shares a second.
-    playing: Option<(f64, f64)>,
 }
 
-impl Wave {
-    fn red(&self) -> &'static str {
-        if self.light { "#d70015" } else { "#ff453a" }
-    }
-
-    /// Another theme, or another colourway.
-    fn restyle(&mut self) -> bool {
-        let Some(w) = web_sys::window() else { return false };
-        let light = graph_render::is_light(&w);
-        let sides = graph_render::side_colours(light);
-        let changed = (light, sides) != (self.light, self.sides) || self.font.is_empty();
-        if changed {
-            (self.light, self.sides) = (light, sides);
-            self.colours = [sides[0], sides[1], self.red()].map(rgba);
-            if let Ok(Some(style)) = w.get_computed_style(&self.clock.canvas) {
-                self.font = style.get_property_value("font-family").unwrap_or_default();
-            }
-            self.shown.clear();
-        }
-        changed
-    }
-
+impl Goes {
     /// A bar in the canvas's pixels: of each side the highest sample, and over it the mean power.
-    fn bar(&self, n: u64) -> Bar {
-        let scope = &sound::scopes()[self.source];
-        let level = Level::of((n * EACH..(n + 1) * EACH).map(|s| scope.step(s)));
-        let recorded = self.recorded.iter().any(|r| r.start < (n + 1) * EACH && n * EACH < r.end);
-        let (middle, k) = (self.row.size.1 / 2.0, self.row.ratio);
+    fn bar(&self, told: &Told, n: u64) -> Pieces {
+        let level = Level::of((n * EACH..(n + 1) * EACH).map(|s| told.scope.step(s)));
+        let recorded = told.recorded.iter().any(|r| r.start < (n + 1) * EACH && n * EACH < r.end);
+        let (middle, k) = (self.size.1 / 2.0, self.ratio);
         std::array::from_fn(|i| {
             let (side, pale) = (i / 2, i % 2 == 0);
             // Silence is a row of dots.
@@ -188,31 +153,31 @@ impl Wave {
         })
     }
 
-    /// `gap`: seconds until the next look; `None`: there is none.
-    fn look(&mut self, at: f64, gap: Option<f64>, glides: bool) {
-        let scope = sound::scopes()[self.source].clone();
-        let steps = scope.steps();
-        if steps.end == 0 || self.row.slot == usize::MAX {
-            return self.forget();
+    fn look(&mut self, look: &Look, row: &mut Row) {
+        let told = self.told.clone();
+        let told = held(&told);
+        let steps = told.scope.steps();
+        if steps.end == 0 {
+            // Nothing has come in yet.
+            row.bars.clear();
+            (self.drawn, self.run) = (0, None);
+            return;
         }
-        let Some(other) = self.row.fit() else { return };
-        if self.restyle() || other {
-            // Also what cannot be drawn anew, for its levels are no longer held.
-            self.forget();
-        }
+        let at = look.at.saturating_duration_since(self.begun).as_secs_f64() * 1000.0;
         if steps.end != self.steps {
             // Counted from the start of the app, so it only ever goes up.
             (self.steps, self.grew) = (steps.end, at);
         }
-        let (known, wide, late) = (steps.end as f64 / f64::from(STEPS), self.row.size.0, LATE + gap.unwrap_or(0.0));
+        let (known, wide, late) = (steps.end as f64 / f64::from(STEPS), self.size.0, LATE + if look.sounds { look.gap } else { 0.0 });
         if let Some(r) = self.run {
             self.off += 0.05 * (r.now(at) - (known - late) - self.off);
         }
-        let next = match gap {
-            Some(gap) => goes_on(self.run, at, known, late, at - self.grew > 250.0 + 1000.0 * gap, self.off, glides),
-            None => Some(Run { edge: known, speed: 0.0, since: at }),
+        let next = if look.sounds {
+            goes_on(self.run, at, known, late, at - self.grew > 250.0 + 1000.0 * look.gap, self.off, look.glides)
+        } else {
+            Some(Run { edge: known, speed: 0.0, since: at })
         };
-        let (pixels, ratio, seconds) = (RATE as f64 * PITCH, self.row.ratio, wide / (RATE as f64 * PITCH));
+        let (pixels, ratio, seconds) = (RATE as f64 * PITCH, self.ratio, wide / (RATE as f64 * PITCH));
         if next.is_some() {
             self.run = next;
             // It is put right with this.
@@ -222,98 +187,149 @@ impl Wave {
         let oldest = ((edge - seconds) * RATE as f64).floor().max(0.0) as u64;
         let end = steps.end / EACH;
         // Those before a pause in which nobody looked are drawn already, or lost.
-        let new: Vec<(i64, Bar)> = (self.drawn.max(oldest).max(steps.start.div_ceil(EACH))..end).map(|n| (n as i64, self.bar(n))).collect();
+        row.bars.extend((self.drawn.max(oldest).max(steps.start.div_ceil(EACH))..end).map(|n| (n as i64, self.bar(&told, n))));
         self.drawn = end;
-        change_row(self.row.slot, |row| {
-            (row.pitch, row.wide) = (PITCH * ratio, WIDE * ratio);
-            if let Some(r) = next {
-                (row.at, row.speed, row.since) = ((r.edge * pixels - wide) * ratio, r.speed * pixels * ratio, Some(std::time::Instant::now()));
-            }
-            row.bars.extend(new);
-            while row.bars.front().is_some_and(|b| b.0 < oldest as i64) {
-                row.bars.pop_front();
-            }
-        });
+        (row.pitch, row.wide) = (PITCH * ratio, WIDE * ratio);
+        if let Some(r) = next {
+            (row.at, row.speed, row.since) = ((r.edge * pixels - wide) * ratio, r.speed * pixels * ratio, Some(look.at));
+        }
+        while row.bars.front().is_some_and(|b| b.0 < oldest as i64) {
+            row.bars.pop_front();
+        }
+    }
+}
+
+/// The last fifteenth of a second.
+fn level_now(told: &Told, sounds: bool) -> Level {
+    let steps = told.scope.steps();
+    if sounds { Level::of((steps.end.saturating_sub(EACH).max(steps.start)..steps.end).map(|n| told.scope.step(n))) } else { Level::default() }
+}
+
+/// Time and levels.
+fn tell(told: &mut Told, look: &Look, to: &mut Values) {
+    let now = level_now(told, look.sounds);
+    let peak = now.peak[0].max(now.peak[1]);
+    told.highest = told.highest.max(peak);
+    if !look.words {
+        return;
+    }
+    let db = |x: f32| if x > 1e-4 { format!("{:.1}", 20.0 * x.log10()) } else { "-\u{221e}".into() };
+    // Between the reports of a recording, which come once a second.
+    let t = told.recording.map_or(0.0, |(s, at)| s + if look.sounds && s > 0.0 { look.at.saturating_duration_since(at).as_secs_f64().min(1.5) } else { 0.0 });
+    to.words = vec![format!("{}.{}", super::recorder::clock(t as u64), (t * 10.0) as u64 % 10), format!("in {} dB", db(peak)), format!("peak {} dB", db(told.highest))];
+}
+
+/// What all of it is described for: theme, colours of left and right, which sound, whether it is recorded.
+type Shown = (bool, [&'static str; 2], usize, bool);
+
+struct Wave {
+    row: Board,
+    clock: Board,
+    ring: Board,
+    take: Board,
+    head: Board,
+    told: Arc<Mutex<Told>>,
+    /// 0: what is captured, 2: Spatial.
+    source: usize,
+    shown: Option<Shown>,
+    overview: Overview,
+    /// How the head goes: the place as a share, and shares a second.
+    playing: Option<(f64, f64)>,
+}
+
+fn red(light: bool) -> &'static str {
+    if light { "#d70015" } else { "#ff453a" }
+}
+
+impl Wave {
+    /// After a layout, or something else that is to be seen in them: describes them anew if they have another size or look.
+    fn follow(&mut self) {
+        let Some(w) = web_sys::window() else { return };
+        let light = graph_render::is_light(&w);
+        let recording = held(&self.told).recording.is_some();
+        let shown = Some((light, graph_render::side_colours(light), self.source, recording));
+        let (other, known) = (self.shown != shown, self.shown);
+        let sized = [&mut self.row, &mut self.clock, &mut self.ring, &mut self.take, &mut self.head].map(Board::fit);
+        self.shown = shown;
+        // The row goes on as it is when a recording begins: its bars are drawn one by one.
+        if sized[0] || known.is_none_or(|k| (k.0, k.1, k.2) != (light, graph_render::side_colours(light), self.source)) {
+            let sides = graph_render::side_colours(light);
+            let mut goes = Goes { told: self.told.clone(), begun: Instant::now(), size: self.row.size, ratio: self.row.ratio, colours: [sides[0], sides[1], red(light)].map(rgba), drawn: 0, run: None, off: 0.0, steps: 0, grew: 0.0 };
+            self.row.describe(Some(Gauge {
+                read: Some(Box::new(move |look, to| {
+                    goes.look(look, &mut to.row);
+                    None
+                })),
+                ..Default::default()
+            }));
+        }
+        if sized[1] || other {
+            self.describe_clock(&w, light, recording);
+        }
+        if sized[2] || other {
+            let (told, middle, k) = (self.told.clone(), self.ring.size.0 / 2.0, self.ring.ratio);
+            self.ring.describe(recording.then(|| Gauge {
+                discs: vec![Disc { at: Point::new(middle * k, middle * k), radius: LARGEST * k, colour: rgba(if light { "rgba(215, 0, 21, 0.22)" } else { "rgba(255, 69, 58, 0.30)" }) }],
+                values: Values { discs: vec![RING / LARGEST], ..Default::default() },
+                read: Some(Box::new(move |look, to| {
+                    let now = level_now(&held(&told), look.sounds);
+                    to.discs[0] = (RING + (LARGEST - RING) * height(now.rms[0].max(now.rms[1]))) / LARGEST;
+                    None
+                })),
+                ..Default::default()
+            }));
+        }
+        if sized[3] || other {
+            self.show_take(light);
+        }
+        if sized[4] || other {
+            self.show_head(light);
+        }
     }
 
-    /// Nothing has come in yet, or from something else.
-    fn forget(&mut self) {
-        if self.row.slot != usize::MAX {
-            no_row(self.row.slot);
-        }
-        self.drawn = 0;
-        self.run = None;
+    fn describe_clock(&self, w: &web_sys::Window, light: bool, recording: bool) {
+        let family = w.get_computed_style(&self.clock.canvas).ok().flatten().and_then(|s| s.get_property_value("font-family").ok()).unwrap_or_default();
+        let k = self.clock.ratio;
+        let (strong, weak) = if light { ("#2e3436", "#525252") } else { ("#ffffff", "#9a9a9a") };
+        // Figures of one width: nothing moves but what changes.
+        let clock = Arc::new(letters(&format!("600 27px {family}"), "0123456789:.", k, true));
+        let small = Arc::new(letters(&format!("11px {family}"), "0123456789.-\u{221e} indBpeak", k, false));
+        let words = [(clock, 0.0, 25.0, if recording { red(light) } else { strong }, "0:00:00.0"), (small.clone(), 1.0, 43.0, weak, "in -88.8 dB"), (small, 86.0, 43.0, weak, "peak -88.8 dB")];
+        let told = self.told.clone();
+        let mut values = Values::default();
+        tell(&mut held(&told), &Look { at: Instant::now(), since: 0.0, gap: 0.0, glides: false, sounds: false, words: true }, &mut values);
+        self.clock.describe(Some(Gauge {
+            words: words.into_iter().map(|(letters, x, y, colour, longest)| Words { letters, at: Point::new(x * k, y * k), before: 0.0, colour: rgba(colour), longest: longest.into() }).collect(),
+            values,
+            read: Some(Box::new(move |look, to| {
+                tell(&mut held(&told), look, to);
+                None
+            })),
+            ..Default::default()
+        }));
     }
 
-    /// Time and levels, and the ring. `seconds`: of a recording that runs.
-    fn tell(&mut self, seconds: Option<f64>, sounding: bool, texts: bool) {
-        if self.clock.slot == usize::MAX {
-            return;
+    /// Nobody sees the page: its pictures go.
+    fn rest(&mut self) {
+        for b in [&mut self.row, &mut self.clock, &mut self.ring, &mut self.head] {
+            b.size = (0.0, 0.0);
+            b.describe(None);
         }
-        let Some(other) = self.clock.fit() else { return };
-        let restyled = self.restyle();
-        let scope = &sound::scopes()[self.source];
-        let steps = scope.steps();
-        let now = if sounding { Level::of((steps.end.saturating_sub(EACH).max(steps.start)..steps.end).map(|n| scope.step(n))) } else { Level::default() };
-        let peak = now.peak[0].max(now.peak[1]);
-        self.highest = self.highest.max(peak);
-        if texts || other || restyled {
-            let db = |x: f32| if x > 1e-4 { format!("{:.1}", 20.0 * x.log10()) } else { "-\u{221e}".into() };
-            let t = seconds.unwrap_or(0.0);
-            let clock = format!("{}.{}", super::recorder::clock(t as u64), (t * 10.0) as u64 % 10);
-            let levels = [format!("in {} dB", db(peak)), format!("peak {} dB", db(self.highest))];
-            let says = format!("{clock}|{levels:?}|{}", seconds.is_some());
-            if says != self.shown || other {
-                let ctx = &self.clock.ctx;
-                self.clock.clear();
-                let (strong, weak) = if self.light { ("#2e3436", "#525252") } else { ("#ffffff", "#9a9a9a") };
-                ctx.set_text_align("left");
-                ctx.set_text_baseline("alphabetic");
-                ctx.set_fill_style_str(if seconds.is_some() { self.red() } else { strong });
-                ctx.set_font(&format!("600 27px {}", self.font));
-                // Each by itself: figures of one width, and a dozen pictures of letters for all times.
-                let (mut x, figure) = (0.0, ctx.measure("0"));
-                for c in clock.chars() {
-                    let mut c8 = [0; 4];
-                    let c: &str = c.encode_utf8(&mut c8);
-                    let wide = ctx.measure(c);
-                    let room = if c.as_bytes()[0].is_ascii_digit() { figure } else { wide };
-                    let _ = ctx.fill_text(c, x + (room - wide) / 2.0, 25.0);
-                    x += room;
-                }
-                ctx.set_fill_style_str(weak);
-                ctx.set_font(&format!("11px {}", self.font));
-                let _ = ctx.fill_text(&levels[0], 1.0, 43.0);
-                let _ = ctx.fill_text(&levels[1], 86.0, 43.0);
-                self.shown = says;
-            }
-        }
-        if self.ring.fit().is_some() {
-            self.ring.clear();
-            if seconds.is_some() {
-                let ctx = &self.ring.ctx;
-                let middle = self.ring.size.0 / 2.0;
-                ctx.set_fill_style_str(if self.light { "rgba(215, 0, 21, 0.22)" } else { "rgba(255, 69, 58, 0.30)" });
-                ctx.begin_path();
-                let _ = ctx.arc(middle, middle, 26.0 + 11.5 * height(now.rms[0].max(now.rms[1])), 0.0, std::f64::consts::TAU);
-                ctx.fill();
-            }
-        }
+        self.shown = None;
     }
 
     /// The whole recording, as wide as its place.
-    fn show_take(&mut self) {
-        self.restyle();
-        if self.take.fit().is_none() {
+    fn show_take(&mut self, light: bool) {
+        let (ctx, (wide, high)) = (&self.take.ctx, self.take.size);
+        if wide < 1.0 {
             return;
         }
-        let (ctx, (wide, high)) = (&self.take.ctx, self.take.size);
-        self.take.clear();
+        ctx.clear_rect(0.0, 0.0, wide, high);
         let pitch = 4.0;
         let bars = self.overview.bars((wide / pitch) as usize);
         // A short one has fewer levels than there is room for.
         let each = wide / bars.len().max(1) as f64;
-        ctx.set_fill_style_str(self.red());
+        ctx.set_fill_style_str(red(light));
         for (alpha, of) in [(0.42, (|l: &Level, s: usize| l.peak[s]) as fn(&Level, usize) -> f32), (1.0, |l, s| l.rms[s])] {
             ctx.set_global_alpha(alpha);
             ctx.begin_path();
@@ -326,44 +342,36 @@ impl Wave {
         ctx.set_global_alpha(1.0);
     }
 
-    fn show_head(&mut self) {
-        if self.head.slot == usize::MAX {
-            return;
-        }
-        let Some(other) = self.head.fit() else { return };
-        let Some((place, speed)) = self.playing else { return no_row(self.head.slot) };
-        let ((wide, high), ratio, light) = (self.head.size, self.head.ratio, self.light);
-        if other {
-            no_row(self.head.slot);
-        }
+    fn show_head(&mut self, light: bool) {
+        let Some((place, speed)) = self.playing else { return self.head.describe(None) };
+        let ((wide, high), ratio) = (self.head.size, self.head.ratio);
         const LINE: f64 = 2.5;
-        change_row(self.head.slot, |row| {
-            let c = if light { 0.18 } else { 1.0 };
-            row.look += (row.bars.iter().any(|b| b.1[0].2[0] != c)) as u32;
-            row.bars = [(0, [(0.0, (high * ratio) as f32, [c, c, c, 1.0]), Default::default(), Default::default(), Default::default()])].into();
-            // The line goes on, so the edge beside it goes back.
-            (row.pitch, row.wide) = (8.0 * ratio, LINE * ratio);
-            (row.at, row.speed, row.since) = ((LINE / 2.0 - place * wide) * ratio, -speed * wide * ratio, Some(std::time::Instant::now()));
-        });
+        let c = if light { 0.18 } else { 1.0 };
+        let line = [(0.0, (high * ratio) as f32, [c, c, c, 1.0]), Default::default(), Default::default(), Default::default()];
+        // The line goes on, so the edge beside it goes back.
+        let (at, speed) = ((LINE / 2.0 - place * wide) * ratio, -speed * wide * ratio);
+        self.head.describe(Some(Gauge { values: Values { row: Row { bars: [(0, line)].into(), pitch: 8.0 * ratio, wide: LINE * ratio, look: 0, at, speed, since: Some(Instant::now()) }, ..Default::default() }, ..Default::default() }));
     }
 }
+
+/// Of the ring around the button: at rest, and at full scale.
+const RING: f64 = 26.0;
+const LARGEST: f64 = 37.5;
 
 fn with<T>(f: impl FnOnce(&mut Wave) -> T) -> Option<T> {
     WAVE.with_borrow_mut(|w| w.as_mut().map(f))
 }
 
-/// Part of the meters' tick, while the page is seen. `gap`: seconds until the next one, `None`: nothing plays any more. `seconds`: of a
-/// recording that runs.
-pub fn tick(at: f64, gap: Option<f64>, glides: bool, seconds: Option<f64>, texts: bool) {
-    with(|w| {
-        w.look(at, gap, glides);
-        w.tell(seconds, gap.is_some(), texts);
-    });
+/// Another size, theme or state, while the page is seen.
+pub fn follow() {
+    if capture::looks() {
+        with(Wave::follow);
+    }
 }
 
 /// Nobody sees the page: its pictures go.
 pub fn rest() {
-    with(Wave::forget);
+    with(Wave::rest);
 }
 
 /// What is shown: 0: what is captured, 2: Spatial.
@@ -371,45 +379,53 @@ pub fn source(which: usize) {
     with(|w| {
         if w.source != which {
             w.source = which;
-            w.forget();
-            w.recorded.clear();
+            let mut told = held(&w.told);
+            told.recorded.clear();
+            told.scope = sound::scopes()[which].clone();
         }
     });
+    follow();
 }
 
 /// Has anything come in from there?
 pub fn empty() -> bool {
-    with(|w| sound::scopes()[w.source].steps().is_empty()).unwrap_or(true)
+    with(|w| held(&w.told).scope.steps().is_empty()).unwrap_or(true)
 }
 
 /// From here on it is recorded, or no longer.
 pub fn records(on: bool) {
     with(|w| {
-        let now = sound::scopes()[w.source].steps().end;
+        let mut told = held(&w.told);
+        let now = told.scope.steps().end;
+        told.recording = on.then(|| (0.0, Instant::now()));
         if on {
-            w.recorded.push(now..u64::MAX);
-            w.highest = 0.0;
+            told.recorded.push(now..u64::MAX);
+            told.highest = 0.0;
             // Only a minute of it can be seen.
-            let kept = w.recorded.len().saturating_sub(8);
-            w.recorded.drain(..kept);
-        } else if let Some(r) = w.recorded.last_mut().filter(|r| r.end == u64::MAX) {
+            let kept = told.recorded.len().saturating_sub(8);
+            told.recorded.drain(..kept);
+        } else if let Some(r) = told.recorded.last_mut().filter(|r| r.end == u64::MAX) {
             r.end = now;
         }
     });
+    follow();
+}
+
+/// So much is recorded by now.
+pub fn recorded(seconds: f64) {
+    with(|w| held(&w.told).recording = Some((seconds, Instant::now())));
 }
 
 /// The levels begin anew: another capture.
 pub fn begins() {
-    with(|w| w.highest = 0.0);
+    with(|w| held(&w.told).highest = 0.0);
 }
 
 pub fn take(overview: Overview) {
     with(|w| {
         w.overview = overview;
-        // Its place may have been hidden until now.
-        w.take.measured = 0;
-        w.head.measured = 0;
-        w.show_take();
+        let light = web_sys::window().is_some_and(|w| graph_render::is_light(&w));
+        w.show_take(light);
     });
 }
 
@@ -417,17 +433,7 @@ pub fn take(overview: Overview) {
 pub fn head(playing: Option<(f64, f64)>) {
     with(|w| {
         w.playing = playing;
-        w.show_head();
-    });
-}
-
-/// Another size, theme or page: what stands still is drawn anew.
-pub fn laid_out() {
-    SIZES.set(SIZES.get().wrapping_add(1));
-    with(|w| {
-        w.show_take();
-        w.show_head();
-        w.tell(None, false, false);
+        w.show_head(web_sys::window().is_some_and(|w| graph_render::is_light(&w)));
     });
 }
 
@@ -435,10 +441,8 @@ pub fn laid_out() {
 pub fn init(live: bool) {
     let board = |name, live| Board::new(name, live);
     let (Some(row), Some(clock), Some(ring), Some(take), Some(head)) = (board("recLive", live), board("recClock", live), board("recRing", live), board("recTakeBars", false), board("recTakeHead", live)) else { return };
-    WAVE.set(Some(Wave {
-        row, clock, ring, take, head, drawn: 0, run: None, off: 0.0, steps: 0, grew: 0.0, source: 0, recorded: Vec::new(), light: false, sides: ["", ""], colours: [[0.0; 4]; 3], font: String::new(),
-        shown: String::new(), highest: 0.0, overview: Overview::default(), playing: None,
-    }));
+    let told = Told { scope: sound::scopes()[0].clone(), ..Default::default() };
+    WAVE.set(Some(Wave { row, clock, ring, take, head, told: Arc::new(Mutex::new(told)), source: 0, shown: None, overview: Overview::default(), playing: None }));
 }
 
 #[cfg(test)]

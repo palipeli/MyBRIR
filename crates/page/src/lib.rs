@@ -37,6 +37,7 @@ pub fn listen(on: bool) {
 /// The window is seen or not, in front or not: the effects are folded while nobody can turn anything.
 pub fn seen_changed() {
     app::engine::schedule();
+    app::engine::follow();
 }
 
 /// The last samples that were played, for checks.
@@ -78,9 +79,9 @@ pub fn live_layers() {
 /// After each layout: what depends on places and sizes. True if the page has changed by it.
 pub fn laid_out() -> bool {
     let sizes = webish::dom::tell_sizes();
-    let meters = meters::settle();
+    meters::settle();
     let list = app::headphones::settle();
     let capture = app::capture::laid_out();
     let pictures = picture::follow();
-    peq_island::fill_near() || sizes || meters || list || capture || pictures
+    peq_island::fill_near() || sizes || list || capture || pictures
 }

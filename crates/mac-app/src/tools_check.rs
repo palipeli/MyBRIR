@@ -991,3 +991,118 @@ pub fn icons(app: &NSApplication, view: &PageView, dir: &str, check: Check) {
         }
     }
 }
+
+/// The meters, which a thread of their own moves: they go where they are told without a jump, nothing of it wakes the main thread, and at the
+/// end all of them fall.
+pub fn gauges(app: &NSApplication, view: &PageView, other: &mac_core::simulated::Simulated, check: &dyn Fn(bool, String)) {
+    use objc2_core_foundation::{kCFRunLoopCommonModes, CFRunLoop, CFRunLoopActivity, CFRunLoopObserver};
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+    static PASSES: AtomicUsize = AtomicUsize::new(0);
+    unsafe extern "C-unwind" fn pass(_: *mut CFRunLoopObserver, _: CFRunLoopActivity, _: *mut std::ffi::c_void) {
+        PASSES.fetch_add(1, Relaxed);
+    }
+    // SAFETY: no context; a constant of the framework.
+    if let Some((o, l)) = unsafe { CFRunLoopObserver::new(None, CFRunLoopActivity::AfterWaiting.0, true, 0, Some(pass), std::ptr::null_mut()) }.zip(CFRunLoop::main()) {
+        unsafe { l.add_observer(Some(&o), kCFRunLoopCommonModes) };
+    }
+    let press = |name: &str| {
+        page(view, || id(name).call("click", &[])).ok();
+        view.run();
+    };
+    let passes = |seconds: f64| {
+        let (before, t) = (PASSES.load(Relaxed), Instant::now());
+        wait(app, seconds);
+        (PASSES.load(Relaxed) - before) as f64 / t.elapsed().as_secs_f64()
+    };
+    // The check's own loop makes some, too.
+    wait(app, 2.0);
+    let at_rest = passes(3.0);
+    other.plays.store(true, Relaxed);
+    other.lively.store(true, Relaxed);
+    press("liveInputToggleBtn");
+    crate::system::seen(view, true, true);
+    wait(app, 2.0);
+    let slot = |name: &str| page(view, || webish::canvas::slot_of(&id(name))).expect("a live canvas");
+    let (meters, spectrum) = (slot("playerMeters"), slot("spectrumCanvas"));
+    // Three seconds of it, as it is on the screen: how high the left bar stands, and where it was told to go by then. Seen for when the ways
+    // that are over are cleared as well.
+    let area = page(view, || {
+        let r = webish::web::Element::from(id("meterBox").call("querySelector", &["[data-meter-track]".into()]).expect("a track")).get_bounding_client_rect();
+        kurbo::Rect::new(r.left() + r.width() / 2.0 - 1.0, r.top() + 1.0, r.left() + r.width() / 2.0 + 1.0, r.bottom() - 1.0)
+    });
+    let (begun, mut seen, mut told) = (Instant::now(), Vec::new(), Vec::<(f64, f64)>::new());
+    while begun.elapsed().as_secs_f64() < 3.0 {
+        let goes = crate::gauges::shown(meters, |v| v.bars[0]).unwrap_or(-1.0);
+        let t = begun.elapsed().as_secs_f64();
+        if told.last().is_none_or(|l| l.1 != goes) {
+            told.push((t, goes));
+        }
+        if let Some(h) = crate::check::part_of(view, area).map(|i| filled(&i)) {
+            seen.push((0.5 * (t + begun.elapsed().as_secs_f64()), h));
+        }
+        std::thread::sleep(Duration::from_millis(3));
+    }
+    // Where it has to be at a time, if the screen is `late` behind. It may be ahead: it is made for the display's next frame, and a telling is
+    // noticed up to a picture later. The first picture takes long.
+    let gap = 1.0 / 15.0;
+    let want = |t: f64| {
+        let i = told.partition_point(|x| x.0 <= t);
+        (i >= 4).then(|| told[i - 2].1 + (told[i - 1].1 - told[i - 2].1) * ((t - told[i - 1].0) / gap).min(1.0))
+    };
+    let off = |late: f64| {
+        let mut all: Vec<f64> = seen.iter().filter_map(|(t, h)| want(t - late).map(|w| (w - h).abs())).collect();
+        all.sort_by(f64::total_cmp);
+        all
+    };
+    let late = (-25..80).map(|ms| ms as f64 / 1000.0).min_by(|a, b| off(*a).iter().sum::<f64>().total_cmp(&off(*b).iter().sum())).unwrap_or(0.0);
+    let all = off(late);
+    let far = told.windows(2).map(|w| (w[1].1 - w[0].1).abs()).fold(0.0, f64::max);
+    if std::env::var_os("TRACE").is_some() {
+        told.iter().for_each(|(t, h)| println!("told {t:.4} {h:.4}"));
+        seen.iter().for_each(|(t, h)| println!("seen {t:.4} {h:.4}"));
+    }
+    // Two frames of the display are half of a way.
+    let (middle, most) = (all.get(all.len() / 2).copied().unwrap_or(1.0), all.last().copied().unwrap_or(1.0));
+    check(
+        (40..=48).contains(&told.len()) && seen.len() > 60 && far > 0.05 && middle < 0.02 && most < 0.5 * far,
+        format!("the level goes where it is told, without a jump: told {} times in 3 s, by up to {far:.2} of its length; {} looks at the screen, {:.0} ms ahead, off by {middle:.3} in the middle and {most:.3} at most", told.len(), seen.len(), -late * 1e3),
+    );
+    let with_sound = passes(4.0);
+    check(with_sound - at_rest < 5.0, format!("the main thread sleeps meanwhile: {with_sound:.1} passes of its loop a second, {at_rest:.1} with nothing playing"));
+    let (bars, words) = crate::gauges::shown(meters, |v| (v.bars.clone(), v.words.clone())).unwrap_or_default();
+    let points = crate::gauges::shown(spectrum, |v| v.curve.len()).unwrap_or(0);
+    check(bars.len() == 2 && bars.iter().all(|b| *b > 0.1) && words.iter().all(|w| w.starts_with('-') && w.contains('.')) && points == 61, format!("levels {bars:.2?}, {words:?}, a spectrum of {points} points"));
+    // Another range of frequencies, and another theme: described anew, the same sound goes on.
+    page(view, || id("spectrumDetailSelect").set("value", "12"));
+    page(view, || id("spectrumDetailSelect").call("dispatchEvent", &[webish::dom::event("change", true)])).ok();
+    view.run();
+    wait(app, 0.4);
+    let points = crate::gauges::shown(spectrum, |v| v.curve.len()).unwrap_or(0);
+    check(points == 121, format!("twice as fine: {points} points"));
+    // Other apps are quiet: fewer looks. Then nothing plays any more.
+    press("liveInputToggleBtn");
+    wait(app, 2.5);
+    let (bars, words) = crate::gauges::shown(meters, |v| (v.bars.clone(), v.words.clone())).unwrap_or_default();
+    let points = crate::gauges::shown(spectrum, |v| v.curve.len()).unwrap_or(0);
+    check(bars == [0.0; 2] && words == ["-\u{221e}"; 2] && points == 0, format!("at the end all of it has fallen: {bars:?}, {words:?}, {points} points"));
+    let asked = crate::gauges::LOOKS.load(Relaxed);
+    wait(app, 1.0);
+    check(crate::gauges::LOOKS.load(Relaxed) == asked, "and nobody looks any more".into());
+}
+
+/// How much of an upright strip is in colour, from below.
+fn filled(image: &objc2_core_graphics::CGImage) -> f64 {
+    use objc2_core_graphics::*;
+    let (w, h) = (CGImage::width(Some(image)), CGImage::height(Some(image)));
+    let mut data = vec![0u8; 4 * w * h];
+    // SAFETY: the context does not outlive its memory.
+    if let Some(cg) = unsafe { CGBitmapContextCreate(data.as_mut_ptr().cast(), w, h, 8, 4 * w, CGColorSpace::new_device_rgb().as_deref(), CGImageAlphaInfo::PremultipliedLast.0) } {
+        let all = objc2_core_foundation::CGRect { origin: CGPoint { x: 0.0, y: 0.0 }, size: objc2_core_foundation::CGSize { width: w as f64, height: h as f64 } };
+        CGContext::draw_image(Some(&cg), all, Some(image));
+    }
+    let lit = data.chunks_exact(4 * w).filter(|row| {
+        let p = &row[4 * (w / 2)..][..3];
+        p.iter().max().zip(p.iter().min()).is_some_and(|(a, b)| a - b > 50)
+    });
+    lit.count() as f64 / h.max(1) as f64
+}

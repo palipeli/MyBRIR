@@ -8,8 +8,8 @@
 use std::cell::{Cell, RefCell};
 
 use app_core::live as rules;
-use wasm_bindgen::JsCast;
 use mac_core::follow::{Event, Report, Status};
+use webish::gauge::{self, Bar, Gauge, Look, Reader, Values};
 
 use super::{capture, engine::{self, audio_el}, mushra, persist, quick, sound, wave};
 use crate::{args, js::*, layout::tab_is, obj};
@@ -19,9 +19,6 @@ const PREFS_KEY: &str = "pubic.live.v1";
 thread_local! {
     static PREFS: RefCell<Option<J>> = const { RefCell::new(None) };
     static FPS: Cell<i32> = const { Cell::new(10) };
-    static BLINK: Cell<(bool, f64)> = const { Cell::new((true, 0.0)) };
-    static BLINK_TIMER: Cell<Option<gloo_timers::callback::Interval>> = const { Cell::new(None) };
-    static BLINKING: Cell<bool> = const { Cell::new(false) };
     static REPORT: RefCell<Option<Report>> = const { RefCell::new(None) };
     static SOUNDING: Cell<bool> = const { Cell::new(false) };
 }
@@ -63,32 +60,53 @@ pub fn save_prefs(patch: &J) {
 
 // --- The dot on the Live icon ---
 
-/// Yellow while the output is stuck, red while recording, green while sound is
-/// processed. It blinks with the meter tick, sharing its page redraws; a timer runs
-/// only without sound.
-pub fn sync_icon() {
-    let button = id("uiTabBtn-live");
-    let dot = button.find(".live-dot");
-    if !dot.some() {
-        return;
-    }
-    let signal = if is("wedged") { "wedge" } else if is("recording") { "recording" } else if sounding() { "processing" } else { "" };
-    let data = button.get("dataset");
-    if signal.is_empty() { data.delete("signal") } else { data.set("signal", signal) }
-    let still = win().call("matchMedia", args!["(prefers-reduced-motion: reduce)"]).bool("matches");
-    let blinking = !signal.is_empty() && !still;
-    BLINKING.set(blinking);
-    if DOT.with_borrow(Option::is_some) {
-        light_dot(blinking || !signal.is_empty());
-    }
-    if !blinking {
-        BLINK.set((true, 0.0));
-        dot.get("style").set("opacity", "");
-    }
-    let timer = blinking && !sounding();
-    let held = BLINK_TIMER.take();
-    BLINK_TIMER.set(if timer { held.or_else(|| Some(gloo_timers::callback::Interval::new(200, blink))) } else { None });
+thread_local! {
+    /// Its style, its canvas, and what that shows: colour, and whether it blinks.
+    static DOT: RefCell<Option<(J, J, (&'static str, bool))>> = const { RefCell::new(None) };
 }
+
+/// Seconds that it is lit, and dark.
+const BLINK: f64 = 0.45;
+
+/// Yellow while the output is stuck, red while recording, green while sound is processed. It blinks together with the meters, which share
+/// their changes on the screen with it.
+pub fn sync_icon() {
+    let signal = if is("wedged") { "wedge" } else if is("recording") { "recording" } else if sounding() { "processing" } else { "" };
+    let data = id("uiTabBtn-live").get("dataset");
+    if signal.is_empty() { data.delete("signal") } else { data.set("signal", signal) }
+    // The colours are those of the page's styles.
+    let light = doc().get("documentElement").call("getAttribute", args!["data-theme"]).text() == "light";
+    let colour = match signal {
+        "processing" => "#34c759",
+        "recording" => "#ff3b30",
+        "wedge" if light => "#e6a700",
+        "wedge" => "#ffcc00",
+        _ => "",
+    };
+    let now = (colour, !crate::meters::reduced_motion());
+    DOT.with_borrow_mut(|d| {
+        let Some((style, canvas, shown)) = d.as_mut().filter(|d| d.2 != now) else { return };
+        *shown = now;
+        style.set("background", if colour.is_empty() { "" } else { "transparent" });
+        gauge::describe(&canvas.0, (!colour.is_empty()).then(|| {
+            let mut since = std::time::Instant::now();
+            Gauge {
+                bars: vec![Bar { area: kurbo::Rect::new(0.0, 0.0, DOT_SIZE, DOT_SIZE), colours: vec![(0.0, webish::canvas::rgba(colour))] }],
+                values: Values { bars: vec![1.0], ..Default::default() },
+                read: now.1.then(|| Box::new(move |look: &Look, to: &mut Values| {
+                    if look.at.saturating_duration_since(since).as_secs_f64() >= BLINK - 0.01 {
+                        (since, to.bars[0]) = (look.at, 1.0 - to.bars[0]);
+                    }
+                    Some(BLINK)
+                }) as Reader),
+                jumps: true,
+                ..Default::default()
+            }
+        }));
+    });
+}
+
+const DOT_SIZE: f64 = 6.0;
 
 /// The dot as a canvas, for a window that shows what moves apart from the page.
 pub fn draw_dot_by_itself() {
@@ -99,57 +117,8 @@ pub fn draw_dot_by_itself() {
     }
     dot.call("appendChild", args![&canvas]);
     webish::canvas::make_live(&canvas.0);
-    DOT.set(Some((dot.get("style"), canvas.call("getContext", args!["2d"]))));
+    DOT.set(Some((dot.get("style"), canvas, ("", false))));
     sync_icon();
-}
-
-/// Shows or hides the dot. The colours are those of the page's styles.
-fn light_dot(on: bool) {
-    DOT.with_borrow(|d| {
-        let Some((style, ctx)) = d else {
-            return LIVE_DOT_STYLE.with_borrow_mut(|slot| {
-                let style = slot.get_or_insert_with(|| id("uiTabBtn-live").find(".live-dot").get("style"));
-                style.set("opacity", if on { LIT } else { "0" });
-            });
-        };
-        let ctx: &web_sys::CanvasRenderingContext2d = ctx.0.unchecked_ref();
-        ctx.clear_rect(0.0, 0.0, 6.0, 6.0);
-        let light = doc().get("documentElement").call("getAttribute", args!["data-theme"]).text() == "light";
-        let colour = match id("uiTabBtn-live").get("dataset").str("signal").as_str() {
-            "processing" => "#34c759",
-            "recording" => "#ff3b30",
-            "wedge" if light => "#e6a700",
-            "wedge" => "#ffcc00",
-            _ => return style.set("background", ""),
-        };
-        style.set("background", "transparent");
-        if on {
-            ctx.set_fill_style_str(colour);
-            ctx.begin_path();
-            let _ = ctx.arc(3.0, 3.0, 3.0, 0.0, std::f64::consts::TAU);
-            ctx.fill();
-        }
-    });
-}
-
-/// Never quite 1 while it blinks: from or to 1 Chrome rebuilds the layers of the whole
-/// page, 9 ms with the EQ drawer open, else it only passes the number on.
-const LIT: &str = "0.999";
-
-thread_local! {
-    static LIVE_DOT_STYLE: RefCell<Option<J>> = const { RefCell::new(None) };
-    static DOT: RefCell<Option<(J, J)>> = const { RefCell::new(None) };
-}
-
-fn blink() {
-    if quick::hidden() {
-        return;
-    }
-    let (on, at) = BLINK.get();
-    if BLINKING.get() && now() - at >= 450.0 {
-        BLINK.set((!on, now()));
-        light_dot(!on);
-    }
 }
 
 /// `is`: what the dot says: "on", "waits", "error" or nothing.
@@ -321,13 +290,6 @@ fn sync_live_volume() {
 
 // --- Meters and power ---
 
-/// Part of the engine's meter tick.
-pub fn meter_tick(repaint: bool) {
-    if sounding() && !quick::hidden() && repaint {
-        blink();
-    }
-}
-
 pub fn meter_fps() -> i32 {
     FPS.get()
 }
@@ -363,6 +325,7 @@ pub fn look_at_power() {
 fn apply_fps() {
     FPS.set(effective_fps());
     win().set("__liveMeterFps", FPS.get());
+    engine::follow();
 }
 
 async fn sync_wake_lock() {
@@ -482,7 +445,6 @@ fn init_power() {
             super::ash_synth::on_hidden();
             crate::spatial::on_hidden();
             crate::graph_render::on_hidden();
-            crate::meters::on_hidden();
         } else {
             crate::graph_render::on_visible();
             engine::wake_meters();

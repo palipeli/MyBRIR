@@ -1,5 +1,5 @@
-//! What the page knows of the sound: the settings on their way to the service (`sound.rs`), the
-//! analysers the meters read, and the tick that drives all meters.
+//! What the page knows of the sound: the settings on their way to the service (`sound.rs`), and how often the window's thread looks at it
+//! (`webish::gauge`).
 //!
 //! `window.audioEngine` holds the switches, for the islands. Its `ctx` stands for the open output,
 //! with the names of an AudioContext that the page reads.
@@ -8,30 +8,23 @@ use std::cell::Cell;
 
 use app_core::live as rules;
 use gloo_timers::callback::Timeout;
-use mac_core::{chain, follow::{Event, Report, Status}, scope::Analyser, sound::Settings};
+use mac_core::{chain, follow::{Event, Report, Status}, sound::Settings};
 
 use wasm_bindgen::{closure::Closure, JsCast};
 
-use super::{live, player, quick, recorder, sound, wave};
+use super::{live, player, quick, sound, wave};
 use crate::{js::*, layout::tab_is, meters, obj, spectrum};
 
 thread_local! {
     static REBUILD: Cell<Option<Timeout>> = const { Cell::new(None) };
     static TICK: Cell<Option<i32>> = const { Cell::new(None) };
     /// One callback for all ticks, not a new one for each.
-    static TICK_CALL: Closure<dyn FnMut()> = Closure::wrap(Box::new(tick) as Box<dyn FnMut()>);
+    static TICK_CALL: Closure<dyn FnMut()> = Closure::wrap(Box::new(|| {
+        webish::promise::only_shows();
+        TICK.set(None);
+        follow();
+    }) as Box<dyn FnMut()>);
     static LISTENING: Cell<bool> = const { Cell::new(false) };
-    static TICKING: Cell<bool> = const { Cell::new(false) };
-    static METER: Cell<Meter> = const { Cell::new(Meter { was_playing: false, spectrum: false, last: 0.0, audible: 0.0, text: 0.0 }) };
-}
-
-#[derive(Clone, Copy)]
-struct Meter {
-    was_playing: bool,
-    spectrum: bool,
-    last: f64,
-    audible: f64,
-    text: f64,
 }
 
 pub fn audio_el() -> J {
@@ -81,6 +74,7 @@ pub fn sync_fft_tap() {
     if quick::engine(|e| e.fft_tap() == want || e.ctx().is_none()) == Some(false) {
         engine().set("fftTapConnected", want);
     }
+    spectrum::want(want);
     sync_scope();
 }
 
@@ -103,20 +97,6 @@ pub fn fade_dsp(_on: bool) {
     schedule();
 }
 
-/// With the names of an AnalyserNode: the last samples of a side, or the spectrum of both.
-fn analyser(ctx: &J, size: usize, side: Option<usize>) -> J {
-    let a = obj! { "fftSize" => size as u32, "smoothingTimeConstant" => 0.8, "context" => ctx };
-    a.set("getFloatTimeDomainData", web_sys::reader(move |to, _| sound::last(side.unwrap_or(0), to)));
-    if side.is_none() {
-        let mut reader = None;
-        // Made with the first look: 0.2 MB.
-        a.set("getFloatPowerData", web_sys::reader(move |to, keep| {
-            reader.get_or_insert_with(|| Analyser::new(sound::scopes().to_vec(), size)).read_power(keep, to)
-        }));
-    }
-    a
-}
-
 /// Before anything has played nobody knows the output's rate.
 const USUAL_RATE: f64 = 48000.0;
 
@@ -132,9 +112,6 @@ pub fn ensure() -> R {
     }
     ctx.set("decodeAudioData", function(|[bytes, ..]| player::decoded(&bytes).map(Into::into)));
     e.set("ctx", &ctx);
-    for (name, size, side) in [("analyserL", 512, Some(0)), ("analyserR", 512, Some(1)), ("fftAnalyser", 8192, None)] {
-        e.set(name, analyser(&ctx, size, side));
-    }
     show_rate(USUAL_RATE);
     wake_meters();
     apply();
@@ -170,7 +147,7 @@ fn output_is(open: Option<(f64, usize, [f32; 2])>) {
     if ctx.f64("sampleRate") != rate {
         ctx.set("sampleRate", rate);
         show_rate(rate);
-        spectrum::reset();
+        spectrum::follow();
     }
     ctx.set("renderQuantumSize", block as u32);
     ctx.set("baseLatency", before as f64 / 1000.0);
@@ -229,19 +206,16 @@ fn stop_tick() {
 }
 
 fn next_tick(ms: i32) {
-    stop_tick();
     TICK_CALL.with(|f| {
         let timer = web_sys::window().and_then(|w| w.set_timeout_with_callback_and_timeout_and_arguments_0(f.as_ref().unchecked_ref(), ms).ok());
         TICK.set(timer);
     });
 }
 
+/// Something may play that did not, or no longer, or be seen: the meters go on, and how often they are read.
 pub fn wake_meters() {
-    if ctx().is_some() && !TICKING.replace(true) {
-        METER.set(Meter { was_playing: false, audible: now(), ..METER.get() });
-        super::capture::sync_timer();
-        next_tick(0);
-    }
+    super::capture::sync_timer();
+    follow();
 }
 
 /// Above this many readings a second the shapes glide from one to the next with the display's every frame, which the window server
@@ -250,88 +224,37 @@ pub const READINGS: i32 = 15;
 
 const CLIPPED: &str = "lg-pill px-2.5 py-1 text-[10px] font-mono font-bold bg-rose-500/40 border-rose-300/60 text-rose-100 shrink-0 transition";
 
-/// One meter frame. All readouts and the Live icon change in the same page redraw,
-/// texts five times a second. Stops when nothing plays; `wake_meters` starts it.
-fn tick() {
-    webish::promise::only_shows();
-    TICK.set(None);
-    let at = now();
-    let has_ctx = quick::engine(|e| {
-        if e.ctx().is_none() {
-            return false;
-        }
-        e.set_last_meter(at);
-        true
-    }) == Some(true);
-    if !has_ctx {
-        TICKING.set(false);
-        super::capture::sync_timer();
-        return;
-    }
-    let mut m = METER.get();
+/// A sample has reached full scale: the light stays on until somebody has seen it.
+pub fn clipped() {
+    engine().set("clipped", true);
+    id("audioClipLed").set("className", CLIPPED);
+}
+
+/// Tells the window's thread how often the sound is looked at: that depends on what plays, and on who sees it. While the Spatial player
+/// sounds it is a tick indeed, for that counts its time here. Also once a second while the window is seen, for what nobody told.
+pub fn follow() {
+    stop_tick();
     let (playing, hidden) = (playing(), quick::hidden());
-    // Nobody sees it: `visibilitychange` starts it again. The spatial player counts its time here.
-    if hidden && !spatial_playing() {
-        sync_fft_tap();
-        sync_meter_tap();
-        meters::turn_icon(true);
-        TICKING.set(false);
-        return;
-    }
-    let repaint = at - m.text >= 190.0 || !playing;
-    if repaint {
-        m.text = at;
-    }
     // Before they are read.
     sync_fft_tap();
     sync_meter_tap();
-    // Once more after the end, for the resting state. Skip fetching analyser handles when hidden.
-    if (playing || m.was_playing) && !hidden {
-        m.was_playing = playing;
-        let (left, right) = quick::engine(|e| (e.left(), e.right())).unwrap_or((None, None));
-        let peak = meters::draw([left.as_ref(), right.as_ref()], !tab_is("mushra"), repaint);
-        if peak > 3.2e-5 {
-            m.audible = at;
-        }
-        if peak >= 0.99 && quick::engine(|e| e.clipped()) == Some(false) {
-            engine().set("clipped", true);
-            id("audioClipLed").set("className", CLIPPED);
-        }
-    }
-    meters::turn_icon(hidden);
-    live::meter_tick(repaint);
     let background = hidden || !quick::focused();
     let fps = live::meter_fps();
-    // Spatial's stage is drawn with each tick.
-    let glides = fps > READINGS && !background && !spatial_playing() && !meters::reduced_motion();
-    let gap = rules::meter_gap_ms(if glides { READINGS } else { fps }, background, playing && at - m.audible > 2000.0);
-    if tab_is("live") && !hidden {
-        wave::tick(at, playing.then_some(gap / 1000.0), fps >= READINGS && !meters::reduced_motion(), recorder::seconds(at, playing), repaint);
-    }
+    let glides = fps > READINGS && !background && !meters::reduced_motion();
+    let gap = rules::meter_gap_ms(if glides { READINGS } else { fps }, background, false);
+    webish::gauge::set_pace((!hidden).then_some(webish::gauge::Pace { gap: gap / 1000.0, glides, sounds: playing }));
+    meters::turn_icon(hidden);
+    wave::follow();
     if spatial_playing() {
         crate::spatial::tick();
+        next_tick(rules::meter_gap_ms(fps, background, false).max(1.0) as i32);
     }
-    // It fades out after playback. Only fetch the FFT analyser handle when drawing or fading.
-    let show = !hidden && quick::engine(|e| e.fft_tap()) == Some(true) || (!playing && m.spectrum);
-    if show || m.spectrum {
-        let fft = if show { quick::engine(|e| e.fft()).flatten() } else { None };
-        m.spectrum = spectrum::draw(fft.as_ref(), playing, (at - m.last).min(200.0));
-    }
-    m.last = at;
-    METER.set(m);
-    if !playing && !m.was_playing && !m.spectrum {
-        TICKING.set(false);
-        super::capture::sync_timer();
-        return;
-    }
-    webish::canvas::set_glide(if glides { gap / 1000.0 } else { 0.0 });
-    next_tick(gap.max(1.0) as i32);
 }
 
 pub fn init_state() {
     let w = win();
     let e = J::object();
-    for name in ["ctx", "activeBranch", "binauralBranch", "engineInfo", "fftAnalyser", "limiterNode", "brirBufferCache", "objectUrl"] {
+    for name in ["ctx", "activeBranch", "binauralBranch", "engineInfo", "limiterNode", "brirBufferCache", "objectUrl"] {
         e.set(name, NULL);
     }
     for name in ["limiterEnabled", "muted", "clipped", "trackLoaded", "meterTapConnected", "fftTapConnected", "isScrubbing"] {

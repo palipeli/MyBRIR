@@ -4,6 +4,7 @@ pub mod bindgen;
 pub mod canvas;
 pub mod dom;
 pub mod files;
+pub mod gauge;
 pub mod globals;
 pub mod js;
 pub mod net;
