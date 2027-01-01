@@ -110,6 +110,8 @@ pub struct Analyser {
     side: Vec<f32>,
     mixed: Vec<f32>,
     bins: Vec<Complex<f32>>,
+    /// The transform's own work space: without it each read would allocate one.
+    scratch: Vec<Complex<f32>>,
     smooth: Vec<f32>,
 }
 
@@ -121,7 +123,7 @@ impl Analyser {
             let x = TAU * i as f32 / size as f32;
             0.42 - 0.5 * x.cos() + 0.08 * (2.0 * x).cos()
         });
-        Analyser { scopes, window: window.collect(), side: vec![0.0; size], mixed: vec![0.0; size], bins: fft.make_output_vec(), smooth: vec![0.0; size / 2], fft }
+        Analyser { scopes, window: window.collect(), side: vec![0.0; size], mixed: vec![0.0; size], bins: fft.make_output_vec(), scratch: fft.make_scratch_vec(), smooth: vec![0.0; size / 2], fft }
     }
 
     /// `keep`: share of the last read that stays.
@@ -137,7 +139,7 @@ impl Analyser {
         }
         let scale = 1.0 / self.mixed.len() as f32;
         // Fails only for buffers of another length.
-        if self.fft.process(&mut self.mixed, &mut self.bins).is_err() {
+        if self.fft.process_with_scratch(&mut self.mixed, &mut self.bins, &mut self.scratch).is_err() {
             return to.fill(f32::NEG_INFINITY);
         }
         for ((s, c), out) in self.smooth.iter_mut().zip(&self.bins).zip(to) {

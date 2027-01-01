@@ -1337,6 +1337,7 @@ dependencies = [
  "page",
  "peniko",
  "serde_json",
+ "simd",
  "skrifa",
  "stylo_static_prefs",
  "webish",

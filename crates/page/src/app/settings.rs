@@ -11,7 +11,7 @@ use crate::{args, graph_render::{self, Colours}, js::*};
 
 const LOOK: &str = "mybrirLook";
 const OUTPUT: &str = "mybrirOutput";
-const ACCENT: &str = "#ff45fc";
+pub const ACCENT: &str = "#ff45fc";
 /// The page's own colour, light and dark.
 const PLAIN: [&str; 2] = ["#f6f5f4", "#121212"];
 /// Its parts: the name of the tab, and the element.

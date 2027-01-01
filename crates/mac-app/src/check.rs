@@ -64,10 +64,13 @@ pub fn local(data: &str, url: &str) -> webish::net::Parts {
 }
 
 fn taken(view: &PageView) -> Option<CFRetained<CGImage>> {
+    taken_of(&*view.window()?)
+}
+
+fn taken_of(window: &objc2_app_kit::NSWindow) -> Option<CFRetained<CGImage>> {
     extern "C" {
         fn CGWindowListCreateImage(bounds: CGRect, list: u32, window: u32, image: u32) -> *mut CGImage;
     }
-    let window = view.window()?;
     let null = CGRect { origin: CGPoint { x: f64::INFINITY, y: f64::INFINITY }, size: CGSize { width: 0.0, height: 0.0 } };
     // SAFETY: the function gives us the image or null.
     let image = unsafe { CGWindowListCreateImage(null, 1 << 3, window.windowNumber() as u32, 1 | 1 << 3) };
@@ -81,7 +84,13 @@ pub fn shot(view: &PageView, path: &str) {
     if std::env::var_os("MYBRIR_NO_PICTURES").is_some() {
         return;
     }
-    let Some(image) = taken(view) else { return println!("no picture of the window") };
+    if let Some(w) = view.window() {
+        shot_of(&w, path);
+    }
+}
+
+pub fn shot_of(window: &objc2_app_kit::NSWindow, path: &str) {
+    let Some(image) = taken_of(window) else { return println!("no picture of the window") };
     let rep = NSBitmapImageRep::initWithCGImage(NSBitmapImageRep::alloc(), &image);
     // SAFETY: no properties are given.
     if let Some(png) = unsafe { rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new()) } {
@@ -1264,7 +1273,7 @@ fn resize(app: &NSApplication, view: &PageView, dir: &str, check: &dyn Fn(bool, 
 }
 
 /// CPU seconds of the window server so far: what is shown in layers costs it, not us.
-fn window_server() -> f64 {
+pub fn window_server() -> f64 {
     let out = std::process::Command::new("ps").args(["-axo", "time=,comm="]).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
     let time = out.lines().find(|l| l.ends_with("/WindowServer")).and_then(|l| l.split_whitespace().next()).unwrap_or("0").to_string();
     time.split([':', '-']).fold(0.0, |t, x| t * 60.0 + x.parse::<f64>().unwrap_or(0.0))
@@ -1440,6 +1449,9 @@ pub fn run(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated) {
     }
     if std::env::var("MYBRIR_PART").as_deref() == Ok("data") {
         return data(app, view, dir, &check);
+    }
+    if std::env::var("MYBRIR_PART").as_deref() == Ok("menubar") {
+        return crate::menu_check::menubar(app, view, dir, other, &check);
     }
     // The target's own case and nothing before it: live sound, graph and meters shown.
     if std::env::var("MYBRIR_PART").as_deref() == Ok("live") {

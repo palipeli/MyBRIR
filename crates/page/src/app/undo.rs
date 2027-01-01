@@ -243,6 +243,14 @@ pub fn take_back(label: &str) {
     }
 }
 
+/// What was changed so far is a step now, also while the window is hidden and nothing is looked at by itself.
+pub fn step_now() {
+    bump();
+    if !paused() {
+        record();
+    }
+}
+
 fn record() {
     persist::save_settings();
     let now = Snapshot::take();

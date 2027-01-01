@@ -9,6 +9,7 @@ kurbo = "0.13"
 mac-audio = { path = "../mac-audio" }
 mac-core = { path = "../mac-core" }
 page = { path = "../page" }
+simd = { path = "../simd" }
 webish = { path = "../webish" }
 memmap2 = "0.9"
 # The page: styles (Stylo), layout (taffy) and text (parley) of the web app's own HTML and CSS,

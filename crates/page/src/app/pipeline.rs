@@ -144,6 +144,11 @@ const EFFECTS: &[Effect] = &[
     Effect { name: "Mute", title: "Mute", what: "Silence, for one side or both", sided: true, params: &[] },
 ];
 
+/// As the list names it.
+pub(super) fn title_of(name: &str) -> String {
+    effect(name).map_or(name, |e| e.title).into()
+}
+
 fn effect(name: &str) -> Option<&'static Effect> {
     EFFECTS.iter().find(|e| e.name == name || (name == "PEQ" && e.name == "15Band PEQ"))
 }
@@ -474,7 +479,7 @@ fn parameters(stage: &J) -> J {
     stage.get("parameters")
 }
 
-fn set_value(i: usize, key: &str, value: J) {
+pub(super) fn set_value(i: usize, key: &str, value: J) {
     let Some(stage) = stage_at(i) else { return };
     let p = parameters(&stage);
     let _ = js_sys::Reflect::set(&p.0, &key.into(), &value.0);
@@ -485,7 +490,7 @@ fn set_value(i: usize, key: &str, value: J) {
     calc::recalculate(false);
 }
 
-fn toggle(i: usize, on: bool) {
+pub(super) fn toggle(i: usize, on: bool) {
     let Some(stage) = stage_at(i) else { return };
     stage.set("enabled", on);
     let name = stage.str("name");
