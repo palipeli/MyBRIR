@@ -6,7 +6,7 @@ use blitz_dom::NodeId;
 
 use anyrender::{recording::RenderCommand, AntiAliasing, BoxShadowKind, Filter, Glyph, GlyphPixelSnap, MaskMode, NonUniformRoundedRect, NormalizedCoord, PaintRef, PaintScene, RenderContext, Scene};
 use blitz_paint::Again;
-use kurbo::{Affine, BezPath, PathEl, Point, Rect, Shape, Stroke, Vec2};
+use kurbo::{Affine, BezPath, Insets, PathEl, Point, Rect, Shape, Stroke, Vec2};
 use peniko::{BlendMode, Color, Fill, FontData, StyleRef};
 
 use crate::screen::Screen;
@@ -144,8 +144,8 @@ impl Again for Recorder<'_> {
             f.from.push((i as u32, if stays { STAYS } else { way }));
         }
     }
-    fn scrolled(&mut self, node: NodeId, content: Range<usize>, by: Vec2) {
-        self.new.scrolls.push(Scroll { node, from: content.start, to: content.end, by });
+    fn scrolled(&mut self, node: NodeId, content: Range<usize>, by: Vec2, further: Insets) {
+        self.new.scrolls.push(Scroll { node, from: content.start, to: content.end, by, further });
     }
 }
 
@@ -326,6 +326,8 @@ pub struct Scroll {
     from: usize,
     to: usize,
     pub by: Vec2,
+    /// Beyond what is seen of it the content is there so far, too.
+    further: Insets,
 }
 
 /// One that lies over the page's picture in layers of its own, for it is scrolled right now (`slide.rs`). `hole`: where it is seen.
@@ -336,6 +338,8 @@ pub struct Slide {
     to: usize,
     pub by: Vec2,
     pub hole: Rect,
+    /// That, and where its content is there although nobody sees it yet.
+    pub reach: Rect,
 }
 
 impl Slide {
@@ -707,14 +711,17 @@ impl Frame {
                     f.bounds.push(Rect::ZERO);
                     continue;
                 };
-                f.bounds[at] = inside.unwrap_or(Rect::ZERO);
+                // Of what goes on beyond the edge of a list only the list's own part is seen from outside.
+                let own = f.bounds[at];
+                f.bounds[at] = inside.map_or(Rect::ZERO, |r| r.intersect(own));
                 f.bounds.push(f.bounds[at]);
                 f.bounds[at]
             } else {
                 let r = area.intersect(around.last().map_or(everywhere, |a| a.1));
                 f.bounds.push(r);
                 if *k < POP {
-                    around.push((i, r, None));
+                    let further = f.scrolls.iter().find(|s| s.from == i).map_or(Insets::ZERO, |s| s.further);
+                    around.push((i, if r.area() > 0.0 { r + further } else { r }, None));
                     continue;
                 }
                 r
@@ -782,8 +789,11 @@ impl Frame {
             if self.slides.iter().any(|t| t.from <= s.to && s.from <= t.to) {
                 continue;
             }
-            if let Some(hole) = self.plain(&s) {
-                self.slides.push(Slide { node: s.node, from: s.from, to: s.to, by: s.by, hole });
+            if let Some((hole, around)) = self.plain(&s) {
+                let reach = hole + s.further;
+                // What is drawn of it beyond its edge lies in these layers, too. They would be left out there.
+                around.into_iter().for_each(|i| self.bounds[i] = self.bounds[i].union(reach));
+                self.slides.push(Slide { node: s.node, from: s.from, to: s.to, by: s.by, hole, reach });
             }
         }
         self.slides.sort_by_key(|s| s.from);
@@ -791,8 +801,8 @@ impl Frame {
     }
 
     /// Where a scrolled area is seen, if that is a plain box on whole pixels, nothing around it changes how its content looks, and nothing
-    /// in it has layers of its own.
-    fn plain(&self, s: &Scroll) -> Option<Rect> {
+    /// in it has layers of its own. And the layers around it, its own clip the last of them.
+    fn plain(&self, s: &Scroll) -> Option<(Rect, Vec<usize>)> {
         /// Device pixels below which it is not worth it.
         const LEAST: f64 = 10_000.0;
         if self.lives.iter().any(|l| s.from < l.at && l.at < s.to) {
@@ -820,7 +830,7 @@ impl Frame {
             RenderCommand::PushClipLayer(c) => self.holds(i, &c.clip, c.transform, inside),
             RenderCommand::PushLayer(c) => self.holds(i, &c.clip, c.transform, inside),
             _ => false,
-        }).then_some(whole)
+        }).then_some((whole, open.clone()))
     }
 
     /// How high the layers of a hole lie: above what comes before it. What lies on top of it is half a step higher.
@@ -981,6 +991,39 @@ impl Frame {
         out
     }
 
+    /// All that is seen in `area`, one over the other, as it is drawn at once: what is scrolled, too.
+    pub fn all_parts(&self, area: Rect) -> Vec<(Rect, Which)> {
+        let mut out = vec![(area, Which::ALL)];
+        for s in &self.slides {
+            out = out.into_iter().flat_map(|(r, which)| {
+                let i = r.intersect(s.hole);
+                if i.width() <= 0.0 || i.height() <= 0.0 || which.from > s.from || which.until <= s.to {
+                    return vec![(r, which)];
+                }
+                let around = [Rect::new(r.x0, r.y0, r.x1, i.y0), Rect::new(r.x0, i.y1, r.x1, r.y1), Rect::new(r.x0, i.y0, i.x0, i.y1), Rect::new(i.x1, i.y0, r.x1, i.y1)];
+                let mut all: Vec<_> = around.into_iter().filter(|r| r.width() > 0.0 && r.height() > 0.0).map(|r| (r, which)).collect();
+                all.extend([(i, Which { until: s.from, ..which }), (i, s.content()), (i, Which { from: s.to + 1, ..which })]);
+                all
+            }).collect();
+        }
+        out
+    }
+
+    /// The list that this command begins as its clip. Its content is drawn apart, and as far as it reaches: what is around it only cuts.
+    pub fn slide_at(&self, command: usize) -> Option<&Slide> {
+        self.slides.iter().find(|s| s.from == command)
+    }
+
+    /// The command after a list, if it begins here and is none of what is drawn now: the page's own picture has nothing of it.
+    pub fn leaves_out(&self, command: usize, which: Which) -> Option<usize> {
+        self.slide_at(command).filter(|s| which.from <= s.from && s.to < which.until).map(|s| s.to + 1)
+    }
+
+    /// Whether this is what is in a list.
+    pub fn is_content(&self, which: Which) -> bool {
+        self.slides.iter().any(|s| s.content() == which)
+    }
+
     /// Where something lies on top of a hole, on whole pixels; the areas do not overlap.
     pub fn on_top(&self, h: &Hole) -> Vec<Rect> {
         let mut out: Vec<Rect> = Vec::new();
@@ -1047,7 +1090,12 @@ impl Frame {
         let mut skipped = 0usize;
         let (seen_from, until) = self.range(area, which);
         let mut open = 0usize;
+        let (mut next, content) = (0, self.is_content(which));
         for (i, (c, r)) in self.scene.commands.iter().zip(&self.bounds).enumerate().take(until) {
+            next = self.leaves_out(i, which).unwrap_or(next);
+            if i < next || content && i < which.from {
+                continue;
+            }
             let layer = matches!(c, RenderCommand::PushLayer(_) | RenderCommand::PushClipLayer(_) | RenderCommand::PushMaskLayer(_));
             if skipped > 0 {
                 // Inside a layer that is out of sight.
@@ -1100,7 +1148,7 @@ fn one(c: &RenderCommand, s: &mut Screen) {
 mod tests {
     use super::*;
     use anyrender::AntiAliasing;
-    use peniko::{Color, Fill};
+    use peniko::{BlendMode, Color, Fill};
 
     fn boxes(list: &[(f64, f64, u8)]) -> Frame {
         Frame::record(|s| {
@@ -1175,7 +1223,7 @@ mod tests {
                 }
                 let to = r.count();
                 r.pop_layer();
-                r.scrolled(list, from..to, Vec2::new(0.0, by));
+                r.scrolled(list, from..to, Vec2::new(0.0, by), Insets::ZERO);
                 // Something lies over its corner.
                 r.fill(Fill::NonZero, Affine::IDENTITY, Color::new([1.0, 1.0, 1.0, 0.5]), None, &Rect::new(200.0, 300.0, 300.0, 400.0), AntiAliasing::Enabled);
             })
@@ -1192,32 +1240,88 @@ mod tests {
         let own = c.slides[0].as_ref().expect("it goes on");
         assert!(own.iter().all(|r| r.y0 >= 330.0), "{own:?}");
         let mut d = record(&mut b, 112.0, 124.0, Some(8));
+        let res = crate::screen::Resources::default();
+        let whole = crate::screen::picture(300, 400, &res, |s| d.draw(s, all));
         d.let_slide(&[list]);
         let c = d.changes(&b);
         let own = c.slides[0].as_ref().expect("it goes on");
         let place = Rect::new(40.0, 50.0 + 240.0 - 124.0, 240.0, 50.0 + 264.0 - 124.0);
         assert!(c.all().next().is_none() && own.iter().any(|r| r.contains_rect(place)) && own.iter().all(|r| r.y0 >= 330.0 || r.height() < 40.0), "{own:?}");
-        // The page with its hole, the list, and what lies on top, one over the other.
-        let res = crate::screen::Resources::default();
-        let whole = crate::screen::picture(300, 400, &res, |s| d.draw(s, all));
+        // The page with its hole, the list, and what lies on top, one over the other; and the same in one picture.
         let s0 = d.slides[0];
-        let parted = crate::screen::picture(300, 400, &res, |s| {
-            for (r, which) in d.parts(all).into_iter().chain([(s0.hole, s0.content())]).chain(d.on_top(&s0.over()).into_iter().flat_map(|r| d.parts_from(r, s0.over().ends))) {
+        let layers: Vec<_> = d.parts(all).into_iter().chain([(s0.hole, s0.content())]).chain(d.on_top(&s0.over()).into_iter().flat_map(|r| d.parts_from(r, s0.over().ends))).collect();
+        for parts in [layers, d.all_parts(all)] {
+            let parted = crate::screen::picture(300, 400, &res, |s| for (r, which) in parts {
                 s.within(r, |s| d.draw_timed(s, r, which, None));
-            }
-        });
-        let far = whole.iter().zip(&parted).map(|(a, b)| a.abs_diff(*b)).max();
-        assert!(far <= Some(1), "{far:?}");
+            });
+            let far = whole.iter().zip(&parted).map(|(a, b)| a.abs_diff(*b)).max();
+            assert!(far <= Some(1), "{far:?}");
+        }
         // Come to rest: all of its place is drawn into the page again.
         let e = record(&mut d, 124.0, 124.0, Some(8));
         let c = e.changes(&d);
         assert!(c.slides.is_empty() && c.all().any(|r| r.contains_rect(s0.hole)), "{:?}", c.page);
     }
 
+    /// A list within other clips, drawn further than it is seen: what comes into view later is already as it is going to be, and none of it is
+    /// in the page's picture around the list.
+    #[test]
+    fn what_comes_into_view_is_drawn_already() {
+        let list = NodeId::from_u64(7);
+        let all = Rect::new(0.0, 0.0, 300.0, 400.0);
+        let (view, beyond) = (Rect::new(20.0, 50.0, 280.0, 250.0), 120.0);
+        let record = |by: f64, further: f64| {
+            let mut f = Frame::record_after(&mut Frame::default(), &mut Room::default(), |r| {
+                r.fill(Fill::NonZero, Affine::IDENTITY, Color::from_rgb8(20, 30, 60), None, &all, AntiAliasing::Enabled);
+                // The window's own clip, and a card that holds the list.
+                r.push_clip_layer(Fill::NonZero, Affine::IDENTITY, &Rect::new(0.0, 0.0, 300.0, 260.0));
+                r.push_clip_layer(Fill::NonZero, Affine::IDENTITY, &Rect::new(10.0, 40.0, 290.0, 255.0));
+                let from = r.count();
+                r.push_clip_layer(Fill::NonZero, Affine::IDENTITY, &view);
+                for i in 0..30u8 {
+                    let y = 50.0 + i as f64 * 30.0 - by;
+                    if y + 24.0 > view.y0 - further && y < view.y1 + further {
+                        r.fill(Fill::NonZero, Affine::translate((40.0, y)), Color::new([0.1, i as f32 / 30.0, 0.5, 0.6]), None, &Rect::new(0.0, 0.0, 200.0, 24.0), AntiAliasing::Enabled);
+                        // A row's icon is a layer of its own.
+                        r.push_layer(Fill::NonZero, BlendMode::default(), 0.5, Affine::translate((50.0, y + 6.0)), &Rect::new(0.0, 0.0, 12.0, 12.0), None, None);
+                        r.fill(Fill::NonZero, Affine::translate((50.0, y + 6.0)), Color::from_rgb8(200, 8 * i, 9), None, &kurbo::Circle::new((6.0, 6.0), 6.0), AntiAliasing::Enabled);
+                        r.pop_layer();
+                    }
+                }
+                let to = r.count();
+                r.pop_layer();
+                r.scrolled(list, from..to, Vec2::new(0.0, by), Insets::new(0.0, further, 0.0, further));
+                r.pop_layer();
+                r.pop_layer();
+            });
+            f.let_slide(&[list]);
+            f
+        };
+        let res = crate::screen::Resources::default();
+        // Only the list's content, on nothing, row by row.
+        let content = |f: &Frame, r: Rect| {
+            let p = crate::screen::picture(300, 400, &res, |s| s.within(r, |s| f.draw_timed(s, r, f.slides[0].content(), None)));
+            p[1200 * r.y0 as usize..1200 * r.y1 as usize].to_vec()
+        };
+        let now = record(120.0, beyond);
+        let reach = now.slides[0].reach;
+        assert_eq!((now.slides[0].hole, reach), (view, Rect::new(20.0, 50.0 - beyond, 280.0, 250.0 + beyond)));
+        for by in [30.0, 90.0, 120.0, -40.0f64] {
+            let then = record(120.0 + by, 0.0);
+            let (a, b) = (content(&now, view + Vec2::new(0.0, by)), content(&then, view));
+            let far = a.iter().zip(&b).map(|(a, b)| a.abs_diff(*b)).max();
+            assert!(far <= Some(1) && b.iter().any(|v| *v > 0), "{by}: {far:?}");
+        }
+        // And the page's own picture is the same with and without all of that.
+        let page = |f: &Frame| crate::screen::picture(300, 400, &res, |s| for (r, which) in f.parts(all) {
+            s.within(r, |s| f.draw_timed(s, r, which, None));
+        });
+        assert!(page(&now) == page(&record(120.0, 0.0)));
+    }
+
     /// Boxes, clips, borders and shadows that change their size: outside of what is said to have changed, nothing has.
     #[test]
     fn what_did_not_change_is_not_dirty() {
-        use peniko::BlendMode;
         let frame = |w: f64, h: f64, more: bool| Frame::record(|s| {
             let (id, aa, one) = (Affine::IDENTITY, AntiAliasing::Enabled, Fill::NonZero);
             let round = |x: f64, y: f64, w: f64, h: f64, r: f64| kurbo::RoundedRect::new(x, y, x + w, y + h, r);

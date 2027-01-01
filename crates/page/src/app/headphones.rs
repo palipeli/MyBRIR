@@ -13,7 +13,7 @@ use crate::{args, arr, html, js::*, obj, picture, room_preview};
 /// Height of a row, as in `app.css`.
 const ROW: f64 = 30.0;
 /// Rows beyond the visible ones at each end, so that a scrolled list has them before they are seen.
-const MORE: usize = 6;
+const MORE: usize = 14;
 const FORM_KEY: &str = "mybrirHeadphoneForm";
 /// Between the parts of a label. What is in the slot is known by its label, also after an undo or a restart.
 const DOT: &str = " · ";

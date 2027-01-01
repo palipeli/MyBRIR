@@ -476,6 +476,9 @@ impl BaseDocument {
                 }
 
                 self.nodes.bump_geometry_generation();
+                if !self.scrolled.contains(&node_id) {
+                    self.scrolled.push(node_id);
+                }
                 self.queue_scroll_event(ScrollTarget::Node(node_id), timestamp);
                 self.hover_waits = Some(timestamp + HOVER_WAITS);
 
@@ -538,6 +541,32 @@ impl BaseDocument {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
         }
+    }
+
+    /// MyBRIR: what a frame has to do now apart from scrolling, by a name.
+    pub fn waits_for(&self, now: Timestamp) -> Option<&'static str> {
+        // The document's own mark may be left from before; what is marked below the page's first element has marked that, too.
+        let top = self.root_element();
+        let all = [
+            (self.rebuild, "boxes"), (self.relayout, "layout"), (self.has_active_animations, "animations"), (self.has_canvas || self.subdoc_is_animating, "canvas"),
+            (!self.pending_device_changes.is_empty(), "device"), (top.has_dirty_descendants() || top.try_stylo_element_data().and_then(|d| d.get()).is_some_and(|d| !d.hint.is_empty()), "styles"), (top.has_damaged_descendants(), "damage below"),
+            (top.damage().is_some_and(|d| !d.is_empty()), "damage"), (self.hover_waits.is_some_and(|t| now >= t), "hover"),
+            (!matches!(self.scroll_animation, ScrollAnimationState::None | ScrollAnimationState::Glide(_)), "smooth scrolling"),
+        ];
+        all.into_iter().find(|w| w.0).map(|w| w.1)
+    }
+
+    /// MyBRIR: a frame in which nothing but scrolling happens, without styles or layout. What was scrolled since the last call; `None`: something
+    /// else is due as well, and a whole frame is needed (`resolve_frame`).
+    pub fn scroll_frame(&mut self, now: Timestamp) -> Option<Vec<NodeId>> {
+        self.handle_messages();
+        if self.waits_for(now).is_some() {
+            return None;
+        }
+        self.set_frame_time(now);
+        self.resolve_scroll_animation();
+        self.wheel_gesture.resolve_end(self.frame_time);
+        Some(std::mem::take(&mut self.scrolled))
     }
 
     /// MyBRIR: a mouse wheel has turned so far.

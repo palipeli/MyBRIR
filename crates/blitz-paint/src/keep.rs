@@ -13,7 +13,7 @@ use std::{
 use anyrender::{PaintScene, Scene};
 use blitz_dom::node::{ImageData, SpecialElementData};
 use blitz_dom::{ElementData, Node, NodeId, local_name};
-use kurbo::{Affine, Rect, Vec2};
+use kurbo::{Affine, Insets, Rect, Vec2};
 use style::{properties::ComputedValues, servo_arc::Arc as StyleArc};
 
 /// A scene that can take over commands of the frame before.
@@ -22,8 +22,9 @@ pub trait Again: PaintScene {
     fn count(&self) -> usize;
     /// Takes over these commands of the last frame, moved by so many device pixels.
     fn again(&mut self, from: Range<usize>, by: Vec2);
-    /// These are the content of something that can be scrolled, from its clip to the end of that, and how far it is scrolled.
-    fn scrolled(&mut self, _node: NodeId, _content: Range<usize>, _by: Vec2) {}
+    /// These are the content of something that can be scrolled, from its clip to the end of that, how far it is scrolled, and how far beyond
+    /// its edges the content is there as well.
+    fn scrolled(&mut self, _node: NodeId, _content: Range<usize>, _by: Vec2, _further: Insets) {}
 }
 
 /// Nothing is known of a last frame.
@@ -116,6 +117,9 @@ pub struct Kept {
     around: Option<(u64, u32, u32, u64)>,
     /// For checks: elements that were drawn anew in the last frame, and taken over.
     pub drawn: (u32, u32),
+    /// What is being scrolled, and by how many device pixels beyond its edges the content is to be drawn, as far as there is any: to the left
+    /// and above below zero, to the right and below above zero.
+    pub further: Vec<(NodeId, Vec2)>,
 }
 
 impl Kept {

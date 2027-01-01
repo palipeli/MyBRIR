@@ -89,6 +89,7 @@ impl BaseDocument {
 
         self.resolve_scroll_animation();
         self.wheel_gesture.resolve_end(self.frame_time);
+        self.scrolled.clear();
 
         // Resolve overlay scrollbar opacities for this frame, dropping entries whose
         // fade-out has finished (which also sheds entries for removed nodes).

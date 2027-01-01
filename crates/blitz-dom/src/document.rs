@@ -425,6 +425,8 @@ pub struct BaseDocument {
     pub(crate) relayout: bool,
     /// MyBRIR: until then nobody looks what is under the pointer, for a list moves there.
     pub(crate) hover_waits: Option<Timestamp>,
+    /// MyBRIR: what was scrolled since the last frame (`scroll_frame`).
+    pub(crate) scrolled: Vec<NodeId>,
     /// MyBRIR: a mouse wheel moves softly.
     pub glides: bool,
 
@@ -631,6 +633,7 @@ impl BaseDocument {
             rebuild: true,
             relayout: true,
             hover_waits: None,
+            scrolled: Vec::new(),
             glides: true,
             image_cache: HashMap::new(),
             pending_images: HashMap::new(),
@@ -2938,6 +2941,17 @@ impl BaseDocument {
             | custom_widget_is_animating
             | (self.scroll_animation != ScrollAnimationState::None)
             | self.scrollbars_animating()
+    }
+
+    /// MyBRIR: what moves by its styles now, for checks.
+    pub fn animated(&self) -> Vec<(NodeId, String)> {
+        let sets = self.animations.sets.read();
+        let sets = sets.iter().filter(|(_, s)| s.needs_animation_ticks());
+        sets.map(|(k, s)| {
+            let animations: Vec<_> = s.animations.iter().map(|a| format!("{} {:?}", a.name, a.state)).collect();
+            let transitions: Vec<_> = s.transitions.iter().map(|t| format!("{:?} from {:.2} for {:.2}, {:?}", t.property_animation.property_id(), t.start_time, t.property_animation.duration, t.state)).collect();
+            (NodeId::from_u64(k.node.id() as u64), [animations, transitions].concat().join("; "))
+        }).collect()
     }
 
     /// Whether `node_id` currently has any running or pending CSS animations or

@@ -626,6 +626,27 @@ pub fn listens(kind: &str) -> bool {
     WORLD.with(|w| w.listeners.borrow().values().flatten().any(|l| &*l.kind == kind))
 }
 
+thread_local!(static QUIET: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) });
+
+/// Events of this kind concern nobody for now, although somebody listens: none are made. For those that come with each frame.
+pub fn quiet(kind: &'static str, on: bool) {
+    QUIET.with_borrow_mut(|q| {
+        q.retain(|k| *k != kind);
+        if on {
+            q.push(kind);
+        }
+    });
+}
+
+/// Whether anybody on an event's way listens to its kind.
+fn heard(kind: &str, chain: &[NodeId]) -> bool {
+    !QUIET.with_borrow(|q| q.contains(&kind)) && WORLD.with(|w| {
+        let all = w.listeners.borrow();
+        let listens = |who: &Who| all.get(who).is_some_and(|l| l.iter().any(|l| &*l.kind == kind));
+        chain.iter().any(|n| listens(&Who::Node(*n))) || listens(&Who::Document) || listens(&Who::Window)
+    })
+}
+
 /// Calls the listeners along `chain` (the target first), then the document's and the window's.
 fn carry(e: &JsValue, chain: &[Who]) -> bool {
     let Some(event) = e.host_ref::<Event>() else { return false };
@@ -880,7 +901,7 @@ fn place(e: &JsValue, c: &PointerCoords) {
 /// An event of the window. True: the page's own answer to it is not wanted.
 pub fn dispatch(chain: &[NodeId], from: &DomEvent) -> bool {
     let kind = from.name();
-    if !listens(kind) {
+    if !heard(kind, chain) {
         return false;
     }
     let e = event(kind, from.bubbles);

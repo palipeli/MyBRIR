@@ -322,6 +322,21 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
         transform.pre_translate(-self.scrolled_by(node))
     }
 
+    /// MyBRIR: for a layer that is to cut nothing. Larger than the window, for the content of a list is drawn before it comes into view.
+    fn everywhere(&self) -> Rect {
+        const BEYOND: f64 = 8192.0;
+        Rect::new(self.initial_x, self.initial_y, self.initial_x + self.width as f64, self.initial_y + self.height as f64).inflate(BEYOND, BEYOND)
+    }
+
+    /// MyBRIR: how far beyond the edges of what it clips the content of this one is drawn, for a list that is on its way: what comes into
+    /// view next is there already then (`Kept::further`).
+    fn further(&self, node_id: NodeId, node: &Node) -> Insets {
+        let Some(way) = self.kept.as_ref().and_then(|k| k.borrow().further.iter().find(|f| f.0 == node_id).map(|f| f.1)) else { return Insets::ZERO };
+        let (by, l) = (self.scrolled_by(node), node.final_layout());
+        let left = Vec2::new((l.scroll_width() as f64 * self.scale - by.x).ceil().max(0.0), (l.scroll_height() as f64 * self.scale - by.y).ceil().max(0.0));
+        Insets::new((-way.x).clamp(0.0, by.x.max(0.0)), (-way.y).clamp(0.0, by.y.max(0.0)), way.x.clamp(0.0, left.x), way.y.clamp(0.0, left.y))
+    }
+
     /// MyBRIR: by whole device pixels. Lines and letters stay sharp on their way, and are the same pictures at each place.
     fn scrolled_by(&self, node: &Node) -> Vec2 {
         Vec2 {
@@ -346,12 +361,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
             BlendMode::default(),
             1.0 - f32::EPSILON,
             Affine::IDENTITY,
-            &Rect::new(
-                self.initial_x,
-                self.initial_y,
-                self.initial_x + self.width as f64,
-                self.initial_y + self.height as f64,
-            ),
+            &self.everywhere(),
             None,
             None,
             |scene| anyrender_svg::render_svg_tree(scene, tree, transform),
@@ -595,7 +605,8 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
         if let (Some(kept), Some(own)) = (&self.kept, &own) {
             let found = kept.borrow_mut().find(node_id, own, transform);
             if let Some((known, by)) = found {
-                let clip = known.clip.map_or(clip_rect, |c| clip_rect.intersect(screen_transform.transform_rect_bbox(c)));
+                let further = if scrolls { self.further(node_id, node) } else { Insets::ZERO };
+                let clip = known.clip.map_or(clip_rect, |c| clip_rect.intersect(screen_transform.transform_rect_bbox(c)) + further);
                 let begin = scene.count();
                 scene.again(known.before.clone(), by);
                 let from = scene.count();
@@ -604,7 +615,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                 scene.again(known.after.clone(), by);
                 let end = scene.count();
                 if let Some(at) = known.clip_at.filter(|_| scrolls) {
-                    scene.scrolled(node_id, begin + at..to, self.scrolled_by(node));
+                    scene.scrolled(node_id, begin + at..to, self.scrolled_by(node), further);
                 }
                 kept.borrow_mut().again(node_id, known, transform, begin..from, to..end);
                 return;
@@ -633,8 +644,9 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
             };
             clip_box.bounding_box()
         });
+        let further = if scrolls { self.further(node_id, node) } else { Insets::ZERO };
         let child_clip_rect = clip_box.map_or(clip_rect, |c| {
-            clip_rect.intersect(screen_transform.transform_rect_bbox(c))
+            clip_rect.intersect(screen_transform.transform_rect_bbox(c)) + further
         });
 
         // Compute clip-path (if any) and wrap all rendering in a clip layer
@@ -671,12 +683,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
             blend,
             if isolate { 1.0 - f32::EPSILON } else { 1.0 },
             Affine::IDENTITY,
-            &Rect::new(
-                self.initial_x,
-                self.initial_y,
-                self.initial_x + self.width as f64,
-                self.initial_y + self.height as f64,
-            ),
+            &self.everywhere(),
             None,
             None,
         );
@@ -816,7 +823,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
             .maybe_pop_layer(scene, css_clip_layer_pushed);
         let (from, to) = children.get();
         if let Some(at) = clip_at.get().filter(|_| scrolls) {
-            scene.scrolled(node_id, at..to, self.scrolled_by(node));
+            scene.scrolled(node_id, at..to, self.scrolled_by(node), further);
         }
         if let (Some(kept), Some(own)) = (&self.kept, own) {
             kept.borrow_mut().put(node_id, own, transform, begin..from, to..scene.count(), (clip_box, clip_at.get().map(|at| at - begin)));

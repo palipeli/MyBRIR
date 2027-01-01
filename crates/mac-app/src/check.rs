@@ -109,7 +109,7 @@ fn taken_of(window: &objc2_app_kit::NSWindow) -> Option<CFRetained<CGImage>> {
 }
 
 /// A part of the window, in the page's pixels, as it is shown at this moment.
-fn part_of(view: &PageView, part: kurbo::Rect) -> Option<CFRetained<CGImage>> {
+pub fn part_of(view: &PageView, part: kurbo::Rect) -> Option<CFRetained<CGImage>> {
     extern "C" {
         fn CGWindowListCreateImage(bounds: CGRect, list: u32, window: u32, image: u32) -> *mut CGImage;
     }
@@ -138,7 +138,7 @@ pub fn film(app: &NSApplication, view: &PageView, part: kurbo::Rect, seconds: f6
     all.iter().for_each(|(ms, i)| save_picture(i, &format!("{path}-{ms:03}.png")));
 }
 
-fn save_picture(image: &CGImage, path: &str) {
+pub fn save_picture(image: &CGImage, path: &str) {
     let rep = NSBitmapImageRep::initWithCGImage(NSBitmapImageRep::alloc(), image);
     // SAFETY: no properties are given.
     if let Some(png) = unsafe { rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new()) } {
@@ -1254,6 +1254,14 @@ fn drawn(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated, che
                 shot(view, &format!("{dir}/moving-scroll-{}.png", i / 30));
             }
             if i % 6 == 5 {
+                // To where the wheel has turned it by now, the way it goes there by itself, and until nothing else is due: a row that has come
+                // under the pointer is lit with the frame after that.
+                for _ in 0..5 {
+                    view.refresh();
+                    if view.waits().is_none() {
+                        break;
+                    }
+                }
                 while !crate::metal::idle() {
                     wait(app, 0.001);
                 }
@@ -1297,6 +1305,8 @@ fn drawn(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated, che
         real(view, E::LeftMouseUp, (x, y));
         real(view, E::MouseMoved, (5.0, 700.0));
     };
+    // What fades in, as the light on the row under the pointer, is another shade in each frame.
+    page(view, || webish::globals::set_still(true));
     press("libFactoryBtn");
     wait(app, 3.5);
     crate::metal::CLASHES.take();
@@ -1581,6 +1591,9 @@ pub fn run(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated) {
     }
     if std::env::var("MYBRIR_PART").as_deref() == Ok("icons") {
         return crate::tools_check::icons(app, view, dir, &check);
+    }
+    if std::env::var("MYBRIR_PART").as_deref() == Ok("filmed") {
+        return crate::tools_check::filmed(app, view, dir, &check);
     }
     if std::env::var("MYBRIR_PART").as_deref() == Ok("smooth") {
         return crate::tools_check::smooth(app, view, dir, &check);
@@ -2968,6 +2981,14 @@ fn spatial(app: &NSApplication, view: &PageView, dir: &str, part: &dyn Fn(&str, 
     let jumped = until(3.0, &|| (10.0..12.0).contains(&clock("spatialTimeLabel")));
     check(jumped && playing(), format!("a jump: at {}", text("spatialTimeLabel")));
     part("Spatial plays, its stage in view", 4.0);
+    // For a profile.
+    if let Some(s) = std::env::var("MYBRIR_HOLD_LIVE").ok().and_then(|s| s.parse().ok()) {
+        println!("holding");
+        // From the beginning, for it is a short track.
+        slide("spatialSeekRange", "0");
+        wait(app, s);
+        return;
+    }
     // A recording of it, with a pause in it: two parts of a second and a half.
     crate::logic::catch_saved();
     page(view, || id("recSourceSelect").set("value", "spatial"));

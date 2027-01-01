@@ -94,6 +94,8 @@ pub struct State {
     link: RefCell<Option<Retained<CADisplayLink>>>,
     /// The next frame has something to do.
     due: Cell<bool>,
+    /// And that may be something else than what was scrolled (`only_slides`).
+    changed: Cell<bool>,
     /// When the last one was, and until when more are expected.
     last: Cell<Option<Instant>>,
     until: Cell<Instant>,
@@ -522,6 +524,7 @@ impl PageView {
 
     pub fn send(&self, data: UiEventData) {
         let s = self.ivars();
+        let wheel = matches!(data, UiEventData::Wheel(_));
         {
             // A dialog of the logic's own is open.
             let (Ok(mut doc), Ok(mut logic)) = (s.doc.try_borrow_mut(), s.logic.try_borrow_mut()) else { return };
@@ -536,9 +539,17 @@ impl PageView {
             EventDriver::new(&mut *doc, Pass(&mut **logic)).handle_ui_event(UiEvent::new(data, self.now()));
         }
         self.end_marked();
-        self.look();
+        if !wheel {
+            self.look();
+        }
         self.ran();
-        self.soon();
+        if wheel {
+            // If the page has an answer to it, that has asked for more.
+            s.due.set(true);
+            self.clock();
+        } else {
+            self.soon();
+        }
     }
 
     /// Runs what is due in the logic.
@@ -900,6 +911,7 @@ impl PageView {
         if f.width < 1.0 || s.size.replace(size) == size {
             return;
         }
+        s.changed.set(true);
         s.sized.set(Instant::now());
         {
             let mut doc = s.doc.borrow_mut();
@@ -922,6 +934,7 @@ impl PageView {
 
     /// `refresh` with the display's next frame, once for all that happens before.
     pub fn soon(&self) {
+        self.ivars().changed.set(true);
         self.ivars().due.set(true);
         self.clock();
     }
@@ -952,6 +965,40 @@ impl PageView {
         settle_later();
     }
 
+    /// A frame in which lists were scrolled and nothing else has happened: their layers move. False: a whole frame is needed.
+    fn only_slides(&self) -> bool {
+        let s = self.ivars();
+        let begun = Instant::now();
+        if s.changed.get() || PROOF.get().is_some() || !s.slides.borrow().any() || s.slides.borrow().over() {
+            return false;
+        }
+        let Ok(mut doc) = s.doc.try_borrow_mut() else { return false };
+        let Some(moved) = doc.scroll_frame(self.now()) else { return false };
+        let (size, mut painter) = (s.size.get(), s.painter.borrow_mut());
+        // As `blitz-paint` has it: whole device pixels.
+        let by = |n: NodeId| doc.get_node(n).map(|n| kurbo::Vec2::new((n.scroll_offset().x * size.scale).round(), (n.scroll_offset().y * size.scale).round()));
+        if !s.slides.borrow_mut().follow(&moved, by, size.scale / ZOOM, &mut painter) {
+            return false;
+        }
+        if !painter.is_empty() {
+            painter.flush(&Frame::default(), &s.res.borrow(), None);
+        }
+        // A wheel that still turns.
+        if doc.is_animating() {
+            s.due.set(true);
+        }
+        s.last.set(Some(begun));
+        s.until.set(begun + std::time::Duration::from_millis(GOES_ON as u64));
+        FRAMES.with_borrow_mut(|f| f.iter_mut().for_each(|f| f.push((begun, begun.elapsed().as_secs_f64()))));
+        true
+    }
+
+    /// For checks: what the next frame has to do, by a name.
+    pub fn waits(&self) -> Option<&'static str> {
+        let doc = self.ivars().doc.borrow();
+        if self.ivars().changed.get() { Some("page") } else { doc.waits_for(self.now()) }
+    }
+
     /// Lays out what has changed and has it drawn.
     pub fn refresh(&self) {
         let s = self.ivars();
@@ -961,8 +1008,20 @@ impl PageView {
             }
             return;
         }
+        if self.only_slides() {
+            return;
+        }
+        WHOLE.set(WHOLE.get() + 1);
+        // `MYBRIR_WHY=1`: why a whole frame is drawn.
+        if std::env::var_os("MYBRIR_WHY").is_some() {
+            let doc = s.doc.borrow();
+            let named = |n: NodeId| doc.get_node(n).and_then(|n| n.element_data()).map_or("?".into(), |e| format!("{}#{} .{}", e.name.local, e.attr(LocalName::from("id")).unwrap_or(""), e.attr(LocalName::from("class")).unwrap_or("")));
+            let animated: Vec<_> = doc.animated().into_iter().map(|(n, what)| format!("{}: {what}", named(n))).collect();
+            println!("whole: {:?} {}{}{} {animated:?}", doc.waits_for(self.now()), if s.changed.get() { "changed " } else { "" }, if s.slides.borrow().any() { "scrolled " } else { "" }, if s.slides.borrow().over() { "over" } else { "" });
+        }
         let begun = Instant::now();
         let (Ok(mut doc), Ok(mut logic)) = (s.doc.try_borrow_mut(), s.logic.try_borrow_mut()) else { return s.due.set(true) };
+        let only_scrolled = !s.changed.replace(false) && doc.waits_for(self.now()).is_none();
         logic.frame(&mut doc);
         doc.handle_messages();
         doc.resolve_frame(self.now());
@@ -987,6 +1046,7 @@ impl PageView {
         if kept.0 != last.number || last.rests() {
             kept.1.forget();
         }
+        kept.1.further = s.slides.borrow().further();
         let mut next = Frame::record_after(&mut last, &mut s.room.borrow_mut(), |scene| paint_scene_again(scene, &mut doc, w, h, &mut kept.1));
         kept.0 = next.number;
         // For checks: the same from nothing. What the page's canvases show has not changed since.
@@ -1020,7 +1080,7 @@ impl PageView {
             s.lives.borrow_mut().canvases(&layer, size.scale / ZOOM, &next, &res, &mut painter);
             let empty = s.tiles.borrow_mut().show(&layer, (w, h), size.scale / ZOOM, &next, dirty, &mut painter);
             s.lives.borrow_mut().on_top(&layer, size.scale / ZOOM, &next, &changes, &mut painter);
-            slides.show(&layer, size.scale / ZOOM, &next, &changes, &mut painter);
+            slides.show(&layer, size.scale / ZOOM, &next, &changes, only_scrolled, &mut painter);
             s.veils.borrow_mut().show(&layer, size.scale / ZOOM, &next, &changes, &mut painter);
             // What changes with the window's edge is shown together with it, if there is time for that in this frame.
             let changes = s.sized.get().elapsed().as_millis() < 100 && !first;
@@ -1040,8 +1100,11 @@ impl PageView {
         *s.frame.borrow_mut() = next;
         // The display calls only while something moves.
         let before = s.last.replace(Some(Instant::now()));
-        if doc.is_animating() || logic.wants_frame() {
-            self.soon();
+        let wants = logic.wants_frame();
+        if doc.is_animating() || wants {
+            s.changed.set(s.changed.get() || wants);
+            s.due.set(true);
+            self.clock();
             // Something may move for minutes in a small part of the window.
             if s.looked.get().elapsed().as_secs() >= 4 {
                 s.looked.set(Instant::now());
@@ -1081,6 +1144,8 @@ thread_local! {
     pub static DRAWN: Cell<(u32, u32)> = const { Cell::new((0, 0)) };
     /// Seconds of the longest frame, for checks.
     pub static LONGEST: Cell<f64> = const { Cell::new(0.0) };
+    /// For checks: frames that were more than lists on their way.
+    pub static WHOLE: Cell<u32> = const { Cell::new(0) };
     /// For checks: when each frame began, and how long it took.
     pub static FRAMES: RefCell<Option<Vec<(Instant, f64)>>> = const { RefCell::new(None) };
 }
@@ -1365,7 +1430,7 @@ pub fn open(mtm: MainThreadMarker, doc: BaseDocument, logic: Box<dyn Logic>, tit
     let state = State {
         behind: behind.clone(), picture: picture.clone(), backdrops, shown: Cell::new(None),
         doc: RefCell::new(doc), logic: RefCell::new(logic), frame: RefCell::default(), res: RefCell::default(), tiles: RefCell::default(), lives: RefCell::default(), slides: RefCell::default(), veils: RefCell::default(), kept: RefCell::default(), room: RefCell::default(), painter: RefCell::default(),
-        sized: Cell::new(Instant::now()), size: Cell::new(Size { width: 0.0, height: 0.0, scale: 2.0, dark: true }), buttons: Cell::new(MouseEventButtons::None), begun: Instant::now(), link: RefCell::default(), due: Cell::new(false), last: Cell::default(), until: Cell::new(Instant::now()), spent: Cell::default(), away: Cell::new(false), covered: Cell::default(), small: RefCell::default(), looked: Cell::new(Instant::now()), hint: RefCell::default(), said: RefCell::default(), marked: RefCell::default(),
+        sized: Cell::new(Instant::now()), size: Cell::new(Size { width: 0.0, height: 0.0, scale: 2.0, dark: true }), buttons: Cell::new(MouseEventButtons::None), begun: Instant::now(), link: RefCell::default(), due: Cell::new(false), changed: Cell::new(true), last: Cell::default(), until: Cell::new(Instant::now()), spent: Cell::default(), away: Cell::new(false), covered: Cell::default(), small: RefCell::default(), looked: Cell::new(Instant::now()), hint: RefCell::default(), said: RefCell::default(), marked: RefCell::default(),
     };
     let view = PageView::alloc(mtm).set_ivars(Rc::new(state));
     // SAFETY: the superclass's initializer.
@@ -1430,6 +1495,7 @@ impl PageView {
     pub fn bring_back(&self) {
         let s = self.ivars();
         if s.away.replace(false) {
+            s.changed.set(true);
             // It goes in the moment in which the large one is there.
             if let Some(small) = s.small.take() {
                 s.painter.borrow_mut().remove(small);
@@ -1487,15 +1553,23 @@ impl PageView {
     /// For checks: the last frame drawn in one go, against what the layers show of it together. Values that are more than a few steps
     /// apart, the largest distance, a place for that, and how many lists had layers of their own. Without what lives on canvases.
     pub fn as_one(&self) -> Result<(usize, u32, [usize; 2], usize), String> {
-        use crate::{frame::Which, metal::{Metal, To}, tiles};
+        use crate::{metal::{Metal, To}, tiles};
         use objc2_io_surface::IOSurfaceLockOptions as Lock;
         let (s, size) = (self.ivars(), self.state().size.get());
         let (w, h) = ((size.width * size.scale).round() as usize, (size.height * size.scale).round() as usize);
+        // Lists may have gone on since the last whole frame: what was shown until now has to be right for where they are.
+        let any = s.slides.borrow().any();
+        let on_their_way = any.then(|| {
+            let shown = self.own_pixels();
+            s.changed.set(true);
+            self.refresh();
+            shown
+        });
         // After some seconds at rest its commands are gone: then there is nothing to compare with.
         if s.frame.borrow().rests() {
             return Ok((0, 0, [0, 0], 0));
         }
-        let (frame, res, shown) = (s.frame.borrow(), s.res.borrow(), self.own_pixels());
+        let (frame, res, shown) = (s.frame.borrow(), s.res.borrow(), on_their_way.unwrap_or_else(|| self.own_pixels()));
         const SIDE: usize = 1024;
         let areas: Vec<_> = (0..h).step_by(SIDE).flat_map(|y| (0..w).step_by(SIDE).map(move |x| (x, y))).map(|(x, y)| kurbo::Rect::new(x as f64, y as f64, (x + SIDE).min(w) as f64, (y + SIDE).min(h) as f64)).collect();
         let (mut off, mut most, mut place) = (0, 0, [0, 0]);
@@ -1505,7 +1579,7 @@ impl PageView {
         for area in areas {
             let to = tiles::surface(area.width() as u32, area.height() as u32).ok_or("no surface")?;
             let ready = gpu.prepare(&frame, &res, &[area]);
-            gpu.draw(&frame, &ready, &[To { surface: &to, area, parts: &[(area, Which::ALL)], onto: false }])?;
+            gpu.draw(&frame, &ready, &[To { surface: &to, area, parts: &frame.all_parts(area), onto: false }])?;
             // SAFETY: the memory is only read between lock and unlock, within its size.
             unsafe {
                 to.lock(Lock::ReadOnly, std::ptr::null_mut());
@@ -1527,6 +1601,9 @@ impl PageView {
                 }
                 to.unlock(Lock::ReadOnly, std::ptr::null_mut());
             }
+        }
+        if off > 0 && std::env::var_os("MYBRIR_WHY").is_some() {
+            println!("WRONG: {off} values at {place:?}");
         }
         // `DUMP=DIR`: both, if they differ, as they are in memory.
         if let (Ok(dir), true) = (std::env::var("DUMP"), off > 0) {

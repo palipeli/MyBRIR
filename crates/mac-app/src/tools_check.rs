@@ -719,23 +719,20 @@ pub fn smooth(app: &NSApplication, view: &PageView, _: &str, check: Check) {
             }
             at
         });
-        let at = || page(view, || list.get("scrollTop").number());
-        let (from, threads, begun) = (at(), Threads::now(), Instant::now());
+        let node = webish::dom::node_of(&list);
+        let at = || node.and_then(|n| view.state().doc.borrow().get_node(n).map(|n| n.scroll_offset().y)).unwrap_or(0.0);
         FRAMES.set(Some(Vec::new()));
-        let (mut sent, mut places) = (0u32, vec![(0.0, from)]);
-        let mut seen = 0;
         println!("({name})");
-        while begun.elapsed().as_secs_f64() < long {
-            while (sent as f64) < begun.elapsed().as_secs_f64() * 120.0 {
-                // A second down, a second up again.
-                wheel(view, x, y, if begun.elapsed().as_secs_f64() % 2.0 < 1.0 { -6.0 } else { 6.0 });
-                sent += 1;
-            }
-            wait(app, 0.001);
-            let n = FRAMES.with_borrow(|f| f.as_ref().map_or(0, Vec::len));
-            if n > seen {
-                seen = n;
-                places.push((begun.elapsed().as_secs_f64(), at()));
+        // Two screens' refreshes of it are under way before it is measured.
+        let (mut sent, mut places, mut from, mut threads, mut begun) = (0u32, Vec::new(), at(), Threads::now(), Instant::now());
+        while (sent as f64) < long * 120.0 {
+            // A second down, a second up again. Sleeps until the next one, as the app does: what the test costs is not to be counted.
+            wheel(view, x, y, if sent % 240 < 120 { -6.0 } else { 6.0 });
+            sent += 1;
+            wait(app, (sent as f64 / 120.0 - begun.elapsed().as_secs_f64()).max(0.0005));
+            places.push((begun.elapsed().as_secs_f64(), at()));
+            if sent == 1 {
+                (from, threads, begun) = (from.min(at()), Threads::now(), Instant::now());
             }
         }
         let cost = Threads::now().since(&threads);
@@ -743,13 +740,14 @@ pub fn smooth(app: &NSApplication, view: &PageView, _: &str, check: Check) {
         let mut took: Vec<f64> = frames.iter().map(|f| f.1 * 1e3).collect();
         let late = frames.windows(2).filter(|w| (w[1].0 - w[0].0).as_secs_f64() > 0.025).count();
         // How uneven the steps are, against the mean of them.
+        let whole = crate::window::WHOLE.replace(0);
         let steps: Vec<f64> = places.windows(2).filter(|w| w[1].0 > 0.2 && w[1].0 < 0.9).map(|w| (w[1].1 - w[0].1).abs()).collect();
         let mean = steps.iter().sum::<f64>() / steps.len().max(1) as f64;
         let uneven = (steps.iter().map(|s| (s - mean).powi(2)).sum::<f64>() / steps.len().max(1) as f64).sqrt() / mean.max(1e-9);
         let far = places.iter().fold(0f64, |m, p| m.max((p.1 - from).abs()));
         let (anew, over) = crate::window::DRAWN.get();
         println!("     {name}: {anew} elements drawn anew in the last frame, {over} taken over");
-        println!("     {name}: {:.0} frames a second, {late} gaps; {:.1} ms in the middle, {:.1} for nine of ten, {:.1} at most; steps of {mean:.1} px, uneven by {:.0}%; {cost}",
+        println!("     {name}: {:.0} frames a second, {whole} of them whole, {late} gaps; {:.1} ms in the middle, {:.1} for nine of ten, {:.1} at most; steps of {mean:.1} px, uneven by {:.0}%; {cost}",
             frames.len() as f64 / long, middle(&mut took, 0.5), middle(&mut took, 0.9), middle(&mut took, 1.0), 100.0 * uneven);
         check(far > 200.0, format!("{name} went {far:.0} px"));
     };
@@ -854,6 +852,47 @@ pub fn smooth(app: &NSApplication, view: &PageView, _: &str, check: Check) {
     }
     println!("     it closes {:.0} ms after the pointer has gone", begun.elapsed().as_secs_f64() * 1e3);
     wait(app, 1.0);
+}
+
+/// A list on its way, as it is on the screen: `MYBRIR_PART=filmed`. It goes at an even pace, and a narrow column of it is looked at again and
+/// again. From one look to the next all of it has gone as far as the time says, nothing of it is missing, and it never stands still or jumps.
+pub fn filmed(app: &NSApplication, view: &PageView, dir: &str, check: Check) {
+    crate::system::seen(view, true, true);
+    // In front, or macOS shows it less often.
+    if let Some(w) = view.window() {
+        w.orderFrontRegardless();
+    }
+    wait(app, 2.5);
+    let list = page(view, || first("#effeTuneWorkbenchContainer").call("closest", &[".drawer-body".into()]).unwrap_or_default());
+    let r = page(view, || {
+        let r = list.call("getBoundingClientRect", &[]).unwrap_or_default();
+        ["left", "top", "right", "bottom"].map(|k| r.get(k).number())
+    });
+    let high = page(view, || window().get("innerHeight").number());
+    let (x, y) = ((r[0] + r[2]) / 2.0, (r[1] + r[3].min(high)) / 2.0);
+    real(view, E::MouseMoved, (x, y));
+    // From the numbers of the rows to their kinds.
+    let strip = kurbo::Rect::new(r[0] + 20.0, r[1] + 8.0, r[0] + 300.0, r[3].min(high) - 8.0);
+    let node = webish::dom::node_of(&list);
+    let at = || node.and_then(|n| view.state().doc.borrow().get_node(n).map(|n| n.scroll_offset().y)).unwrap_or(0.0);
+    let pace = std::env::var("PACE").ok().and_then(|p| p.parse::<f64>().ok()).unwrap_or(12.0);
+    let (begun, mut looks, mut sent) = (Instant::now(), Vec::new(), 0u32);
+    while begun.elapsed().as_secs_f64() < 2.2 && at() < 2400.0 {
+        // With each refresh of the display, as a trackpad's events come.
+        while (sent as f64) < begun.elapsed().as_secs_f64() * 60.0 {
+            wheel(view, x, y, -pace);
+            sent += 1;
+        }
+        wait(app, 0.002);
+        if let Some(i) = crate::check::part_of(view, strip) {
+            looks.push((begun.elapsed().as_secs_f64(), at(), i));
+        }
+    }
+    let (n, far) = (looks.len(), at());
+    for (k, (t, a, i)) in looks.iter().enumerate() {
+        crate::check::save_picture(i, &format!("{dir}/film-{k:03}-{:.1}-{a:.1}.png", t * 1e3));
+    }
+    check(n > 40 && far > 500.0, format!("{n} looks at a list that went {far:.0} px at {pace} a frame"));
 }
 
 /// Every icon on every page can be seen: some of its pixels differ clearly from what is around it. On the accent's buttons outlined ones were

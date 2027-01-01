@@ -453,6 +453,8 @@ fn set_popover(pops: &Popovers, index: usize, open: bool) {
         let _ = p.pop.class_list().add_1("hidden");
     }
     let _ = p.button.set_attribute("aria-expanded", if open { "true" } else { "false" });
+    // Only an open one wants to know of scrolling (`wire_popovers`).
+    webish::dom::quiet("scroll", !pops.list.iter().any(is_open));
 }
 
 /// Under the button, kept inside the viewport.
@@ -589,6 +591,7 @@ fn wire_popovers(window: &Window, doc: &Document) {
     // Scrolling anything outside an open popover closes it (capture phase:
     // scroll events do not bubble).
     let ps = pops.clone();
+    webish::dom::quiet("scroll", true);
     dom::on_capture(&dom::window_js(window), "scroll", move |ev| {
         let target = dom::reflect_get(&ev, "target").dyn_into::<web_sys::Node>().ok();
         for index in 0..ps.list.len() {

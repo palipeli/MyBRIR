@@ -510,7 +510,7 @@ impl Metal {
         let mut open: Vec<(Rect, Vec<u32>, u32, Kind)> = Vec::new();
         // Layers in which nothing is to be drawn, one in the other.
         let mut skipped = 0usize;
-        for (c, seen) in frame.list() {
+        for (i, (c, seen)) in frame.list().enumerate() {
             let opens = matches!(c, RenderCommand::PushLayer(_) | RenderCommand::PushClipLayer(_) | RenderCommand::PushMaskLayer(_));
             let closes = matches!(c, RenderCommand::PopLayer);
             if skipped > 0 || !closes && !areas.iter().any(|a| a.overlaps(*seen)) {
@@ -537,6 +537,9 @@ impl Metal {
                         now.0 = within.intersect(Rect::new(d.bounds[0] as f64, d.bounds[1] as f64, d.bounds[2] as f64, d.bounds[3] as f64));
                         // All around the shape is clipped as well: `within` does that.
                     }
+                }
+                if let Some(s) = frame.slide_at(i) {
+                    (now.0, now.1) = (s.reach, Vec::new());
                 }
                 step.kind = Kind::Clip;
                 // The end of a transition may fall short by a rounding error.
@@ -821,7 +824,13 @@ impl Metal {
         let mut layers = 0usize;
         // Within a layer that is out of sight.
         let mut skipped = 0usize;
+        // After a list that is scrolled, for which there are layers of its own.
+        let mut next = 0;
         for (i, ((c, seen), step)) in frame.list().zip(&ready.steps).enumerate().take(until) {
+            next = frame.leaves_out(i, which).unwrap_or(next);
+            if i < next {
+                continue;
+            }
             let push = matches!(c, RenderCommand::PushLayer(_) | RenderCommand::PushClipLayer(_) | RenderCommand::PushMaskLayer(_));
             if skipped > 0 {
                 skipped += push as usize;
@@ -1121,6 +1130,11 @@ impl Painter {
     /// This layer goes with the next `flush`.
     pub fn remove(&mut self, layer: Retained<CALayer>) {
         self.gone.push(layer);
+    }
+
+    /// Nothing is to be done with the next `flush`.
+    pub fn is_empty(&self) -> bool {
+        self.jobs.is_empty() && self.gone.is_empty() && self.moved.is_empty() && self.back.is_empty()
     }
 
     /// Fills all that was added from `frame`. `until`: waits for it, but not longer; it is on the screen when this returns, or
