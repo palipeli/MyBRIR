@@ -7,6 +7,7 @@ use std::sync::{Arc, OnceLock};
 
 use ash_core::session::{Session, AZIMS, DF_HALF, ELEVS, HRIR};
 
+use crate::average::{self, Bins, Pair, Setting, Tables};
 use crate::crew::Crew;
 use crate::{butterworth, round, Measured, Plan, Reference, Result, Shared, FS};
 
@@ -122,6 +123,7 @@ pub fn needs_reference(m: &Measured, opts: &GridOpts) -> bool {
 }
 
 pub struct Inputs<'a> {
+    pub tables: &'a Tables,
     pub listener: &'a Measured,
     pub opts: &'a GridOpts,
     pub reference: Option<&'a Reference>,
@@ -161,14 +163,19 @@ pub fn build(crew: &mut Crew, i: Inputs, out: &mut [f32], say: &mut dyn FnMut(f6
     let mut ctf = None;
     if !opts.preprocessed {
         say(0.55, "Stage 2/6: HRIR diffuse-field EQ (raw SOFA workflow)...");
-        let sums = crew.each(pairs.chunks(PART * PAIR).zip(uses.weight.chunks(PART)), |s, (pairs, weight)| {
-            let mut sum = vec![0.0f32; DF_HALF];
-            s.pairs.clear();
-            s.pairs.extend_from_slice(pairs);
-            s.pairs_db_sum(weight, &mut sum);
+        // Measurements that count the same number of times go together.
+        let mut order: Vec<usize> = (0..uses.used.len()).collect();
+        order.sort_by_key(|&i| uses.weight[i]);
+        let parts: Vec<&[usize]> = order.chunk_by(|&a, &b| uses.weight[a] == uses.weight[b]).flat_map(|same| same.chunks(PART)).collect();
+        let bins = Bins::new(&[]);
+        let setting = Setting { tables: i.tables, bins: &bins, modes: None, rooms: &[], gain: 1.0 };
+        let sums = crew.each(parts.into_iter(), |_, part| {
+            let ears = part.iter().map(|&i| pairs[i * PAIR..][..PAIR].split_at(HRIR));
+            let mut sum = average::sum(&setting, &ears.map(|(l, r)| Pair { ears: [l, r], room: None }).collect::<Vec<_>>());
+            sum.iter_mut().for_each(|v| *v *= uses.weight[part[0]] as f32);
             sum
         });
-        let average = mean(sums, (DIRS * 2) as f64);
+        let average = bins.spread(&mean(sums, (DIRS * 2) as f64));
         let dirs = rounded(m, &uses.used);
         let adjust = if is_sparse(m, &dirs) {
             say(0.78, "Stage 2/6: Sparse-direction CTF adjustment filter...");
@@ -201,7 +208,7 @@ pub fn build(crew: &mut Crew, i: Inputs, out: &mut [f32], say: &mut dyn FnMut(f6
 
 /// Sums of parts, always in the same order, over `count`.
 pub fn mean(parts: Vec<Vec<f32>>, count: f64) -> Vec<f64> {
-    let mut all = vec![0.0f64; DF_HALF];
+    let mut all = vec![0.0f64; parts.first().map_or(DF_HALF, Vec::len)];
     for part in parts {
         all.iter_mut().zip(part).for_each(|(a, v)| *a += v as f64);
     }

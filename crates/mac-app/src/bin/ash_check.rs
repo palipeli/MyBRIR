@@ -4,10 +4,10 @@
 //! `golden/README.md` names; `tests/ash-golden.sh` takes it from a local repository.
 //! `ash-check DATA --sofa FILE OUT`: with a listener from a SOFA file; the four channels to OUT.
 //! `REPEAT=n`: generate again, with nothing kept, for times. `MEMORY=1`: MB before, right after and
-//! up to 20 s after a generation.
+//! up to 20 s after a generation, the largest while the data was loaded and while it ran, and its CPU time.
 use std::time::{Duration, Instant};
 
-use mac_app::{check::local, page::{load, name, Size}};
+use mac_app::{check::{local, usage}, page::{load, name, Size}};
 use serde_json::Value;
 use webish::{dom, net, object, promise, JsValue};
 
@@ -66,6 +66,21 @@ fn saved(b: &[u8]) -> (Vec<f32>, [u32; 3]) {
         _ => panic!("{bits} bits"),
     };
     (samples, [word(24, 4), word(22, 2), bits])
+}
+
+/// Largest footprint in MB since the last call.
+fn most() -> f64 {
+    extern "C" {
+        fn proc_pid_rusage(pid: i32, flavor: i32, info: *mut u64) -> i32;
+        fn proc_reset_footprint_interval(pid: i32) -> i32;
+    }
+    let (mut info, pid) = ([0u64; 64], std::process::id() as i32);
+    // SAFETY: larger than `rusage_info_v4`, whose last number but one this is.
+    unsafe {
+        proc_pid_rusage(pid, 4, info.as_mut_ptr());
+        proc_reset_footprint_interval(pid);
+    }
+    info[35] as f64 / 1048576.0
 }
 
 fn check(data: &str, key: &str, exp: &Value, sofa: Option<(&str, &str)>) -> bool {
@@ -141,6 +156,7 @@ fn check(data: &str, key: &str, exp: &Value, sofa: Option<(&str, &str)>) -> bool
             set(&format!("ash{side}ElevSelect"), &of("elev", 0.0));
             id(&format!("ash{side}GainInput")).set("value", of("gain_db", 0.0));
         }
+        most();
         let _ = dom::window().call("wantAshDatasets", &[]);
     });
     let listener = || dom::window().get("ashState").get("loadedListenerSofa").get("loadedListenerKey").text();
@@ -156,6 +172,10 @@ fn check(data: &str, key: &str, exp: &Value, sofa: Option<(&str, &str)>) -> bool
         println!("{when}: {}", text.lines().find_map(|l| l.split_once("Footprint: ").map(|(_, r)| r.split(" (").next().unwrap_or(r).to_string())).unwrap_or_default());
     };
     memory("before");
+    if std::env::var_os("MEMORY").is_some() {
+        println!("while the data was loaded: at most {:.1} MB", most());
+    }
+    let cpu = usage().0;
     let repeat: usize = std::env::var("REPEAT").ok().and_then(|r| r.parse().ok()).unwrap_or(1);
     let mut times = Vec::new();
     for _ in 0..repeat {
@@ -173,6 +193,9 @@ fn check(data: &str, key: &str, exp: &Value, sofa: Option<(&str, &str)>) -> bool
             return false;
         }
         times.push(begun.elapsed().as_secs_f64() * 1e3);
+    }
+    if std::env::var_os("MEMORY").is_some() {
+        println!("while it ran: at most {:.1} MB; {:.0} ms of CPU each", most(), (usage().0 - cpu) * 1e3 / repeat as f64);
     }
     memory("right after");
     if std::env::var_os("MEMORY").is_some() {
