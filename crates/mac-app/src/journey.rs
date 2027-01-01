@@ -71,6 +71,8 @@ struct Step {
     answer: Option<f64>,
     longest: f64,
     frames: u32,
+    /// Of the heap what is in use at its end, in MB: the rest of what it takes is free and not given back yet.
+    used: f64,
 }
 
 struct Person<'a> {
@@ -108,7 +110,9 @@ impl Person<'_> {
             if !e.is_truthy() {
                 return None;
             }
-            let r = e.call("getBoundingClientRect", &[]).unwrap_or_default();
+            // With a label around it that can be clicked as well.
+            let label = e.call("closest", &[".tick".into()]).ok().filter(JsValue::is_truthy);
+            let r = label.as_ref().unwrap_or(&e).call("getBoundingClientRect", &[]).unwrap_or_default();
             let n = |k: &str| r.get(k).number();
             let all = kurbo::Rect::new(n("left"), n("top"), n("right"), n("bottom"));
             let mut seen = all.intersect(kurbo::Rect::new(0.0, 0.0, window().get("innerWidth").number(), window().get("innerHeight").number()));
@@ -247,7 +251,14 @@ impl Person<'_> {
         f(self);
         wait(self.app, look);
         let to = self.recorder.begun.elapsed().as_secs_f64();
-        self.steps.push(Step { journey: self.journey, name: name.into(), from, to, answer: self.answer, longest: crate::window::LONGEST.get() * 1e3, frames: self.view.state().spent.take().0 });
+        self.steps.push(Step { journey: self.journey, name: name.into(), from, to, answer: self.answer, longest: crate::window::LONGEST.get() * 1e3, frames: self.view.state().spent.take().0, used: crate::check::heap().0 });
+    }
+
+    /// The question whether to store the datasets, if it is there.
+    fn not_now(&mut self) {
+        if page(self.view, || id("dataAskNo").call("getBoundingClientRect", &[]).unwrap_or_default().get("width").number()) > 1.0 {
+            self.click("#dataAskNo");
+        }
     }
 
     /// Whether the page says an error, or what it says has to be.
@@ -315,7 +326,7 @@ pub fn usability(app: &NSApplication, view: &PageView, dir: &str, other: &Simula
         p.journey = "room";
         p.step("the drawer opened", 1.0, |p| p.click("[data-drawer=room]"));
         // The question about the datasets comes with its first opening.
-        p.step("asked once, answered", 0.6, |p| if page(p.view, || id("dataAskNo").call("getBoundingClientRect", &[]).unwrap_or_default().get("width").number()) > 1.0 { p.click("#dataAskNo") });
+        p.step("asked once, answered", 0.6, |p| p.not_now());
         p.step("the list of rooms", 0.8, |p| p.click("[data-room-open=space]"));
         p.step("searched by name", 0.8, |p| {
             p.click("#roomSearch");
@@ -376,6 +387,9 @@ pub fn usability(app: &NSApplication, view: &PageView, dir: &str, other: &Simula
                 p.says("the track does not play".into());
             }
         });
+        // It may come here as well, if the room's part was left out.
+        p.not_now();
+        wait(p.app, 0.4);
         p.step("the stage turned", 1.0, |p| {
             let Some(r) = p.place("#spatialSpeakerStage") else { return };
             let c = r.center();
@@ -434,13 +448,13 @@ pub fn usability(app: &NSApplication, view: &PageView, dir: &str, other: &Simula
     let table: String = samples.iter().map(|[t, m, c]| format!("{t:.3},{m:.2},{c:.4}\n")).collect();
     let _ = std::fs::write(format!("{dir}/usage.csv"), format!("seconds,megabytes,processor_seconds\n{table}"));
     let mut lines = String::from("journey,step,from,to,answer_ms,longest_frame_ms,frames,processor_percent,megabytes_most,megabytes_end\n");
-    println!("     {:<10} {:<32} {:>9} {:>9} {:>7} {:>8} {:>8} {:>8}", "journey", "step", "answer ms", "frame ms", "frames", "CPU %", "MB most", "MB end");
+    println!("     {:<10} {:<32} {:>9} {:>9} {:>7} {:>8} {:>8} {:>8} {:>8}", "journey", "step", "answer ms", "frame ms", "frames", "CPU %", "MB most", "MB end", "of heap");
     for s in &p.steps {
         let within: Vec<&Sample> = samples.iter().filter(|x| x[0] >= s.from && x[0] <= s.to).collect();
         let (Some(a), Some(b)) = (within.first(), within.last()) else { continue };
         let (cpu, most) = (100.0 * (b[2] - a[2]) / (b[0] - a[0]).max(1e-3), within.iter().map(|x| x[1]).fold(0.0, f64::max));
         let answer = s.answer.map_or("-".into(), |a| format!("{a:.0}"));
-        println!("     {:<10} {:<32} {:>9} {:>9.0} {:>7} {:>8.1} {:>8.1} {:>8.1}", s.journey, s.name, answer, s.longest, s.frames, cpu, most, b[1]);
+        println!("     {:<10} {:<32} {:>9} {:>9.0} {:>7} {:>8.1} {:>8.1} {:>8.1} {:>8.1}", s.journey, s.name, answer, s.longest, s.frames, cpu, most, b[1], s.used);
         lines += &format!("{},\"{}\",{:.3},{:.3},{},{:.1},{},{cpu:.2},{most:.1},{:.1}\n", s.journey, s.name, s.from, s.to, s.answer.map_or(String::new(), |a| format!("{a:.1}")), s.longest, s.frames, b[1]);
     }
     let _ = std::fs::write(format!("{dir}/steps.csv"), lines);

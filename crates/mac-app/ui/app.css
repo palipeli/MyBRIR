@@ -21,6 +21,13 @@ table.eq-rows th:nth-child(4) { width: 17.407%; }
 table.eq-rows th:nth-child(5) { width: 22.662%; }
 table.eq-rows th:nth-child(6) { width: 13.126%; }
 table.eq-rows th:nth-child(7) { width: 12.081%; }
+/* Its box is 11 points wide, as in the web app: what can be clicked is 21. */
+.tick { display: inline-flex; padding: 6px; margin: -6px; vertical-align: top; }
+/* Eight columns: with the widths above the last one, with the button that removes a filter, lay outside of the card. */
+table.apo-rows th:nth-child(1), table.apo-rows th:nth-child(2) { width: 7%; }
+table.apo-rows th:nth-child(3), table.apo-rows th:nth-child(4) { width: 14%; }
+table.apo-rows th:nth-child(5), table.apo-rows th:nth-child(6), table.apo-rows th:nth-child(7) { width: 16%; }
+table.apo-rows th:nth-child(8) { width: 10%; }
 /* A box in a line of its own: no room for a descender, as with Chrome's own controls. */
 td > select, td > input { vertical-align: top; }
 input[type=text].font-semibold:not(.w-full) { width: 176px; }
@@ -381,16 +388,18 @@ input, textarea, #settingsLicenceText, .data-credits, [contenteditable] { user-s
 .pv-key-raw::before { color: var(--text-secondary); }
 /* ---- Auto EQ: its strength and range, above the cards of the Parametric EQ panel (owner, 2027-01-01) ---- */
 /* Each part has its place, whatever it says: nothing may move under the hand that drags. */
-.aeq { display: grid; grid-template-columns: auto auto minmax(0, 1fr) 236px auto; align-items: center; gap: 8px 18px; padding: 8px 12px; }
+/* What does not fit goes into the next line: a drawer beside the panel leaves it less than the window's width tells. */
+.aeq { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; padding: 8px 12px; }
+#autoEqNote { flex: 0 1 236px; }
 .aeq.hidden { display: none; }
 #autoEqReset[hidden] { visibility: hidden; }
 .aeq-part { display: flex; align-items: center; gap: 10px; font-size: 12px; color: var(--text-secondary); }
 .aeq-part>b { font-weight: 600; color: var(--text-primary); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .aeq-strength>input { width: 150px; }
 .aeq-strength>b { width: 62px; }
-.aeq-freq { min-width: 0; }
-@media (max-width: 1400px) { .aeq { grid-template-columns: auto auto minmax(0, 1fr) auto; } #autoEqNote { grid-area: 2 / 2 / 3 / 4; } #autoEqReset { grid-area: 1 / 4; } }
-@media (max-width: 760px) { .aeq { grid-template-columns: auto minmax(0, 1fr) auto; } .aeq-freq { grid-area: 2 / 1 / 3 / 4; } #autoEqNote { grid-area: 3 / 1 / 4 / 4; } #autoEqReset { grid-area: 1 / 3; } .aeq-strength>input { width: 100%; min-width: 60px; } }
+.aeq-freq { flex: 1 1 300px; min-width: 260px; }
+@media (min-width: 1401px) { #autoEqNote { order: 1; } #autoEqReset { order: 2; } }
+@media (max-width: 760px) { .aeq-strength { flex: 1 1 240px; } .aeq-strength>input { flex: 1 1 60px; width: auto; min-width: 60px; } }
 .aeq-freq>b { width: 128px; }
 #autoEqRange { position: relative; flex: 1 1 0; min-width: 120px; height: 24px; margin: 0 9px; cursor: default; touch-action: none; }
 #autoEqRange::before { content: ""; position: absolute; left: -9px; right: -9px; top: 9px; height: 6px; border-radius: 3px; background: var(--trough-bg); border: 1px solid var(--line); }

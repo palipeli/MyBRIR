@@ -234,7 +234,7 @@ const SIZES: [(f64, f64); 5] = [(1440.0, 900.0), (1280.0, 720.0), (1100.0, 860.0
 
 /// The pages with what opens on each: a click for each step, from the page at rest.
 const PLACES: [(&str, &[&str]); 4] = [
-    ("analyze", &["", "[data-drawer=room]", "[data-room-open=space]", "#roomBack", "[data-room-open=listener]", "#roomBack", "[data-room-open=speakers]", "#roomBack", "[data-room-open=more]", "#roomBack", "[data-drawer=files]", "[data-drawer=surround][data-tabs=analyze]", "[data-drawer=peq]", "#tabApoWorkbench", "#tabEffeTuneWorkbench", "#displayPopoverBtn", "#sumPopoverBtn", "#effetunePopoverBtn", "#settingsBtn"]),
+    ("analyze", &["", "[data-drawer=room]", "[data-room-open=space]", "#roomBack", "[data-room-open=listener]", "#roomBack", "[data-room-open=speakers]", "#roomBack", "[data-room-open=more]", "#roomBack", "[data-drawer=files]", "[data-drawer=surround][data-tabs=analyze]", "[data-drawer=peq]", "#tabApoWorkbench", "[data-call=addApoFilterRow]", "#tabEffeTuneWorkbench", "#displayPopoverBtn", "#sumPopoverBtn", "#effetunePopoverBtn", "#settingsBtn"]),
     ("live", &["", "#settingsBtn", "#settingsPanel [data-value=backup]"]),
     ("mushra", &["", "[data-drawer=setup]"]),
     ("spatial", &["", "[data-drawer=renderer]", "[data-drawer=playlist]", "[data-drawer=spatial-details]"]),

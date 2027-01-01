@@ -29,8 +29,8 @@ fn main() {
     if let Some(folder) = std::env::var_os("MYBRIR_SAVED").filter(|_| checked.is_some()) {
         webish::files::keep_in(folder.into());
     }
-    // But for the one of memory: what is saved counts there, in a new folder of its own.
-    if let Some(dir) = checked.as_ref().filter(|_| std::env::var("MYBRIR_PART").as_deref() == Ok("memory")) {
+    // But for those of memory: what is saved counts there, in a new folder of its own. Without one, all that is downloaded stays in memory.
+    if let Some(dir) = checked.as_ref().filter(|_| matches!(std::env::var("MYBRIR_PART").as_deref(), Ok("memory" | "usability"))) {
         let saved = std::path::Path::new(dir).join(format!("saved-{}", std::process::id()));
         std::fs::create_dir_all(&saved).expect("a folder for the check");
         webish::files::keep_in(saved);

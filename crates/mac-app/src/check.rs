@@ -51,7 +51,7 @@ pub fn usage() -> (f64, f64) {
 }
 
 /// The heap: MB in use, and held for later.
-fn heap() -> (f64, f64) {
+pub fn heap() -> (f64, f64) {
     #[repr(C)]
     #[derive(Default)]
     struct Statistics {
