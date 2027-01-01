@@ -94,8 +94,8 @@ The look may now leave the web app's: `tests/mac-page-logic.py` still guards cur
   - Sizes of the pinned commit: 199 rooms 606.0 MB, 18 ready-made heads 66.4 MB, 23 shared tables 12.2 MB (they come with either).
   - `net::Request` has a first byte, a tag and "exact"; the app has one `NSURLSession` for all requests. Both servers answer with 206 and an ETag (tried
     with one small request each). ASH-Toolset's newest commit, `c0f7d4d`, has the same files as the pinned one (2027-01-01).
-  - **A ready-made head that is stored is now used before a SOFA file that would have to be downloaded** (upstream's order is SOFA first); a stored or cached
-    SOFA file still wins. The Room panel says which. How far both are apart has not been measured. `golden/` is not touched by it.
+  - Which head is used: SOFA stored on purpose, then ready-made stored on purpose, then upstream's order (SOFA, ready-made). The cache of single downloads does not
+    count: ready-made and SOFA differ by up to 5.9 dB in single third-octaves, 0.9 dB rms (golden G1 against G1u, `SADIE-KU-100`). Said in Settings, Data.
   - ASH's table names sources and citations of the rooms, but no licence; the credits say so.
   - The question comes only with a folder to store in: checks without one never see it. A check that calls `keep_in` does, at the first opening of the Room drawer.
   - `MYBRIR_PART=data` (needs `target/ash-data`, `ASH_TOOLSET`), simulated servers: all pass. 178 rooms in 3.5 s from the local copy, sums checked; at some

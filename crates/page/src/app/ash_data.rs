@@ -1046,12 +1046,9 @@ pub async fn load_listener() {
     if listener.bool("npyPath") {
         sources.push(("npy", repo(&listener.str("npyPath"))));
     }
-    // What is here comes before what has to be loaded.
-    let here = |kind: &str, url: &str| {
-        let url = String::from(js_sys::encode_uri(url));
-        datasets::have(&url) || webish::files::has(FILES.db, FILES.store, &url) || webish::files::has(PARSED.db, PARSED.store, &listener_key(kind, &url, flip))
-    };
-    sources.sort_by_key(|(kind, url)| !here(kind, url));
+    // What the user stored on purpose comes first, SOFA before ready-made. The two differ by up to 6 dB in single third-octaves
+    // (golden G1 and G1u), so what only happens to be in the cache must not decide.
+    sources.sort_by_key(|(_, url)| !datasets::have(&String::from(js_sys::encode_uri(url))));
     let _loading = Loading::new();
     pill("Fetching SOFA...");
     info(&format!("Downloading {name}..."));
