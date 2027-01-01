@@ -112,6 +112,10 @@ possible, below the targets. Simulated sound only, as before.
     The sound thread is the convolution and little else. Blocks of 1,024 frames bring 0.13 points in the background, not 0.5: no way to 0.4% either (`BLOCK=playback LIVE=hidden`)
   - Spatial: 10 MB of its own, twelve speakers' responses and 1.4 s of decoded sound, which halves the time of decoding. The rest is the open window
   - Found by random use: the remove button of an Equalizer APO filter lay outside of its card; controls of the Auto EQ row lay over each other where a drawer left it little room
+  - **Left, and the first thing to do next:** the check "closed" in `MYBRIR_PART=window` fails now and then, also alone (41.2 -> 35.6 MB; 0.3.1b: 37.5 -> 27.7). If all of the window was drawn anew within some
+    seconds before it is closed, about 15 old pictures, 6.5 MB, are still the window server's ("owned, unmapped" in `footprint`), and `empty_old` does not find them, for this process has let go of them. With six
+    seconds of rest before it (`HOLD=before`) all comes back. Idea, not tried: mark a picture volatile (`IOSurfaceSetPurgeable`) in the moment nothing of ours has it any more. 0.4.0b was published with
+    this, and says so
   - **Seen, not done:** the hint of an empty field (`placeholder`: "Search rooms") is not drawn, in any version. `blitz-dom` does not know it
 
 ## Next, after 0.3.1b (written down at the owner's wish, 2027-01-01; not begun)
