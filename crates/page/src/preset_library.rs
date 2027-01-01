@@ -616,6 +616,24 @@ fn init(window: &Window) -> bool {
         });
     }
 
+    // The presets of a backup (`app/snapshots.rs`): those that are not here are added, none is replaced.
+    let w = window.clone();
+    js::expose_async("mergePresetLibrary", move |[record, ..]| {
+        let w = w.clone();
+        async move {
+            let mut all = load_entries(&w).await;
+            for e in parse_entries(&record.0) {
+                if !all.iter().any(|o| o.id == e.id) {
+                    all.push(e);
+                }
+            }
+            save_entries(&w, &all).await;
+            sync_state(&w, &all);
+            entries.set(all);
+            js::DONE
+        }
+    });
+
     // Buttons (host markup stays in index.html).
     if let Some(btn) = dom::by_id(&doc, "libSaveBtn") {
         let w = window.clone();

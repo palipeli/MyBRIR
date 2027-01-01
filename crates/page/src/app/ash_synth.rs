@@ -619,6 +619,12 @@ pub fn want() -> J {
     }).clone())
 }
 
+/// As at the start: room and listener are read when they are asked for, and choices that are brought back load nothing.
+pub fn forget() {
+    WANTED.set(None);
+    win().set("ashDatasetsWanted", NULL);
+}
+
 pub async fn want_loaded() {
     if !ash().bool("loadedListenerSofa") {
         let _ = want().wait().await;

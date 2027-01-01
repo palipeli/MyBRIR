@@ -104,13 +104,29 @@ The look may now leave the web app's: `tests/mac-page-logic.py` still guards cur
 
 ### 4. Backup
 
-- [ ] **4.1 Snapshots** in the app: name, date, restore, rename, delete; the state before a restore is kept
-- [ ] **4.2 Backup to a file and restore from it**: settings, presets, room choices, loaded BRIR and files; checked before anything is replaced
+- [x] **4.1 Snapshots** in the app: name, date, restore, rename, delete; the state before a restore is kept
+- [x] **4.2 Backup to a file and restore from it**: settings, presets, room choices, loaded BRIR and files; checked before anything is replaced
+  - Files are in `app/vault.rs` (store, tar, checks, exchange; needs no page), the page's part and the buttons in `app/snapshots.rs`. In the app's folder:
+    `snapshots/list/ID.json` and `snapshots/files/SHA-256`, each content once, taken in as an APFS clone. Hashing 1.9 GB/s (`sha2` with the ARM instructions)
+  - **In a snapshot** (`vault::SETTINGS`, `vault::VALUES`; name a new setting there and read it again in `snapshots::reload`): the seven settings of page, live
+    input, look, output, spectrum detail and recorder; current effects, headphones, target, graph, Spatial levels (`historyV1` without its undo steps); BRIR samples;
+    the loaded files, own SOFA, room, target and sub; Spatial's room set; backgrounds
+  - **Not in it**: which page and drawers are open, the room list's order, players' tracks and covers (media), downloads (the backup names them), whether live input runs,
+    undo steps (a restore empties them; the snapshot "Before restore" is the way back), the preset library (in a backup, if chosen: added, none replaced)
+  - A restore reads everything again in the running page, no restart: all values as before, sound within 0.02 dB, live input goes on. It is staged, then
+    exchanged after one renaming; if the app ends in between, the next start finishes it (`snapshots::finish`, before anything is read)
+  - `.mybrirbackup` is a plain tar: `manifest.json`, `files/SHA-256`. Refused before anything changes: other or newer format, wrong sums or sizes, names that are
+    not known, links, additional files, nesting without end, a BRIR with unequal channels or samples that are no numbers. Number settings are limited to their fields
+  - `MYBRIR_PART=backup`: restore 0.06-0.17 s, backup of 0.8 MB below 0.05 s. `MYBRIR_SAVED=DIR` opens any check with (a copy of) saved data
+  - Large files that are chosen or dropped are cloned and mapped, no longer read into memory (`webish::files::taken`)
 
 ### 5. Effects
 
-- [ ] **5.1 Template**: Volume; IR Reverb; section "Main corrections" (two 15-band PEQs); section "Channel corrections" (right PEQ, left PEQ, balance), all flat
-- [ ] **5.2 Default of a first start**, saved setups untouched; "Reset" in the Effects menu, can be undone
+- [x] **5.1 Template**: Volume; IR Reverb; section "Main corrections" (two 15-band PEQs); section "Channel corrections" (right PEQ, left PEQ, balance), all flat
+- [x] **5.2 Default of a first start**, saved setups untouched; "Reset" in the Effects menu, can be undone
+  - `pipeline::template`. The room is all wet with the dry signal off, as in the factory preset: the defaults of an added IR Reverb (-15 dB, dry on) would hide a BRIR
+  - Before this, a first start had no effects at all (0.2.1a loads the factory preset only by its button), and "Clear all" leaves none: it still does
+  - A saved state decides, also one without effects: checked with states as 0.2.1a writes them. Reset is one step of undo (`undo::as_step`); its message offers Undo (`toast::offer`)
 
 ### 6. Interface
 

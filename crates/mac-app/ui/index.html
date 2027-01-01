@@ -30,7 +30,7 @@
     <div id="settingsPanel" class="lg-panel lg-modal-card" role="dialog" aria-modal="true" aria-label="Settings">
       <div class="bar">
         <h2 class="ws-title">Settings</h2>
-        <div id="settingsPages" class="lg-trough lg-segmented inline-flex items-center gap-1 p-1"><div class="lg-seg-thumb" data-tint="purple"></div><button type="button" class="lg-seg-btn px-3 py-1 text-xs font-medium text-slate-300 hover:text-white" data-set="page" data-value="look" aria-pressed="false">Appearance</button><button type="button" class="lg-seg-btn px-3 py-1 text-xs font-medium text-slate-300 hover:text-white" data-set="page" data-value="sound" aria-pressed="false">Sound engine</button><button type="button" class="lg-seg-btn px-3 py-1 text-xs font-medium text-slate-300 hover:text-white" data-set="page" data-value="data" aria-pressed="false">Data</button><button type="button" class="lg-seg-btn px-3 py-1 text-xs font-medium text-slate-300 hover:text-white" data-set="page" data-value="about" aria-pressed="false">Licence and contributing</button></div>
+        <div id="settingsPages" class="lg-trough lg-segmented inline-flex items-center gap-1 p-1"><div class="lg-seg-thumb" data-tint="purple"></div><button type="button" class="lg-seg-btn px-3 py-1 text-xs font-medium text-slate-300 hover:text-white" data-set="page" data-value="look" aria-pressed="false">Appearance</button><button type="button" class="lg-seg-btn px-3 py-1 text-xs font-medium text-slate-300 hover:text-white" data-set="page" data-value="sound" aria-pressed="false">Sound engine</button><button type="button" class="lg-seg-btn px-3 py-1 text-xs font-medium text-slate-300 hover:text-white" data-set="page" data-value="data" aria-pressed="false">Data</button><button type="button" class="lg-seg-btn px-3 py-1 text-xs font-medium text-slate-300 hover:text-white" data-set="page" data-value="backup" aria-pressed="false">Backup</button><button type="button" class="lg-seg-btn px-3 py-1 text-xs font-medium text-slate-300 hover:text-white" data-set="page" data-value="about" aria-pressed="false">Licence and contributing</button></div>
         <button id="settingsClose" type="button" class="lg-btn px-3 py-1.5 text-xs font-semibold" title="Close (Esc)">Close</button>
       </div>
       <div class="set-body">
@@ -133,6 +133,27 @@
           <p class="text-[11px] text-slate-400">From sofacoustics.org, by dataset. Each has a licence and credits of its own.</p>
           <div id="dataSofa" class="data-list"></div>
         </div>
+      </div>
+      <div id="settingsBackup" class="set-grid" hidden>
+        <div class="lg-subcard p-4 space-y-3" data-wide>
+          <h3 class="flex items-center gap-2 text-sm font-semibold text-white"><span class="fold-dot bg-purple-400"></span>Snapshots</h3>
+          <p class="text-[11px] text-slate-400">A snapshot keeps everything as it is now: effects, target and graph, room and listener, the loaded BRIR and your other files, speaker levels, sound engine, colours and backgrounds. Files that several snapshots share take their space once.</p>
+          <div class="snap-new"><label for="snapshotName">Name (optional)</label><input id="snapshotName" type="text" maxlength="120" class="lg-input px-3 py-1.5 text-xs" /><button id="snapshotCreate" type="button" class="lg-btn px-3 py-1.5 text-xs font-semibold">Create snapshot</button></div>
+          <div id="snapshotList" class="snap-list"></div>
+        </div>
+        <div class="lg-subcard p-4 space-y-3">
+          <h3 class="flex items-center gap-2 text-sm font-semibold text-white"><span class="fold-dot bg-sky-400"></span>Back up to a file</h3>
+          <p class="text-[11px] text-slate-400">One file with everything as it is now, for another Mac or to keep. Downloaded rooms and heads are not in it, only which ones you had.</p>
+          <label class="set-row cursor-pointer"><span>All snapshots, too</span><input id="backupSnapshots" type="checkbox" checked class="w-3.5 h-3.5 rounded accent-purple-400 cursor-pointer" /></label>
+          <label class="set-row cursor-pointer"><span>The preset library, too</span><input id="backupPresets" type="checkbox" checked class="w-3.5 h-3.5 rounded accent-purple-400 cursor-pointer" /></label>
+          <button id="backupSave" type="button" class="lg-btn px-3 py-1.5 text-xs font-semibold">Back up to file…</button>
+        </div>
+        <div class="lg-subcard p-4 space-y-3">
+          <h3 class="flex items-center gap-2 text-sm font-semibold text-white"><span class="fold-dot bg-emerald-400"></span>Restore from a file</h3>
+          <p class="text-[11px] text-slate-400">The file is checked completely before anything is replaced. What is there now becomes a snapshot first, so that you can go back. Snapshots and presets in the file are added to yours.</p>
+          <label id="backupRestoreLabel" class="lg-btn inline-flex px-3 py-1.5 text-xs font-semibold cursor-pointer"><input id="backupFile" type="file" accept=".mybrirbackup" class="hidden" />Restore from file…</label>
+        </div>
+        <p id="backupStatus" class="set-end text-[11px] text-slate-300" role="status"></p>
       </div>
       <div id="settingsAbout" class="set-grid" hidden>
         <div class="lg-subcard p-4 space-y-3">
@@ -1632,7 +1653,7 @@
                       </div>
                     </div>
                     <div id="utilityPipelineList" class="fx-list"></div>
-                    <div class="fx-add"><span>Add</span><div id="effectAddList"></div></div>
+                    <div class="fx-add"><span>Add</span><div id="effectAddList"></div></div><div class="fx-end"><button type="button" id="effectsReset" class="lg-btn" title="Back to the flat template: volume, room, main and channel corrections. Your BRIR stays, and Undo brings the effects back">Reset</button></div>
                   </div>
                 </div>
               </div>

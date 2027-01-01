@@ -72,7 +72,7 @@ pub fn sample_rate() -> f64 {
     if fs > 0.0 { fs } else { 48000.0 }
 }
 
-fn initial() -> J {
+pub fn initial() -> J {
     let s = from_value(&json!({
         "sampleRate": 48000,
         "iemLoaded": false,

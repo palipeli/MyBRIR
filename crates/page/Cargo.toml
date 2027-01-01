@@ -31,3 +31,4 @@ wide.workspace = true
 futures-util = { version = "0.3.34", default-features = false, features = ["std", "async-await", "async-await-macro", "channel"] }
 futures-channel = "0.3.34"
 libc = "0.2"
+memmap2 = "0.9"

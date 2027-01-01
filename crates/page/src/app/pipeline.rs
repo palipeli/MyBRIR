@@ -8,7 +8,7 @@ use js_sys::Set;
 use serde_json::json;
 use wasm_bindgen::JsCast;
 
-use super::{brir, calc, files};
+use super::{brir, calc, files, toast, undo};
 use crate::{args, js::*, obj};
 
 /// Give the stage a full set of band parameters, in place.
@@ -575,6 +575,53 @@ fn enable_all(on: bool) {
     calc::recalculate(false);
 }
 
+// ---- the template ----
+
+const TEMPLATE: &str = "Flat template";
+const RESET: &str = "effects reset";
+
+/// What a first start opens with, and "Reset" goes back to: every stage there, none of them heard. The room is all wet, as
+/// headphones need it; without a loaded BRIR its stage does nothing.
+fn template() -> J {
+    let peq = |channel: Option<&str>| {
+        let stage = new_peq();
+        if let Some(c) = channel {
+            stage.set("channel", c);
+        }
+        stage
+    };
+    let volume = from_value(&json!({ "name": "Volume", "enabled": true, "parameters": { "vl": 0 } }));
+    let room = json!({ "dw": 0, "de": false, "dl": 0, "pd": 0, "co": 0, "dt": 100, "tr": 100, "dc": false, "cm": "auto" });
+    let reverb = from_value(&json!({ "name": "IR Reverb", "enabled": true, "parameters": room, "_origIrParams": room }));
+    let section = |name: &str| from_value(&json!({ "name": "Section", "enabled": true, "parameters": { "cm": name } }));
+    let balance = from_value(&json!({ "name": "Stereo Balance", "enabled": true, "parameters": { "bl": 0 } }));
+    let stages: J = [
+        volume, reverb,
+        section("Main corrections"), peq(None), peq(None),
+        section("Channel corrections"), peq(Some("R")), peq(Some("L")), balance,
+    ].into_iter().collect();
+    obj! { "name" => TEMPLATE, "pipeline" => stages }
+}
+
+/// The loaded BRIR, the headphones and the target stay.
+pub fn use_template() {
+    let s = state();
+    s.set("preset", template());
+    s.set("presetFileName", TEMPLATE);
+    for key in ["treeExpandedPeqs", "treeCollapsedSections"] {
+        s.set(key, Set::new(&wasm_bindgen::JsValue::UNDEFINED));
+    }
+    if s.bool("brirLoaded") {
+        brir::analyze();
+    }
+    files::refresh_all();
+}
+
+fn reset() {
+    undo::as_step(RESET, use_template);
+    toast::offer("The effects are back to the flat template.", "success", "Undo", || undo::take_back(RESET));
+}
+
 fn act(e: &J, clicked: bool) {
     let el = e.get("target").call("closest", args!["[data-act]"]);
     let data = el.get("dataset");
@@ -637,6 +684,7 @@ pub fn init() {
         add_section();
         render();
     });
+    id("effectsReset").on("click", |_| reset());
     id("addSectionBtn").on("click", |_| add_section());
     id("addPeqBlockBtn").on("click", |_| add_peq());
     id("bypassAllDspBtn").on("click", |_| enable_all(false));

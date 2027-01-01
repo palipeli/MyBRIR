@@ -211,6 +211,38 @@ pub fn without_step(change: impl FnOnce()) {
     save_soon();
 }
 
+/// A change that is one step under its own name, however soon after another one.
+pub fn as_step(label: &str, change: impl FnOnce()) {
+    if paused() {
+        return change();
+    }
+    record();
+    let before = Snapshot::take();
+    change();
+    let now = Snapshot::take();
+    let changed = !before.same(&now);
+    set_last(now);
+    if changed {
+        HISTORY.with_borrow_mut(|h| {
+            push(&mut h.undo, before, label.into());
+            h.redo.clear();
+            h.pushed_at = crate::js::now();
+        });
+        sync_buttons();
+        save_soon();
+    }
+}
+
+/// Takes back the last step if it is still the one with this name.
+pub fn take_back(label: &str) {
+    poll();
+    if HISTORY.with_borrow(|h| h.undo.last().is_some_and(|s| s.label == label)) {
+        step(true);
+    } else {
+        toast("Something else was changed since then. Undo above the graph takes back one step at a time.", "info");
+    }
+}
+
 fn record() {
     persist::save_settings();
     let now = Snapshot::take();
@@ -359,6 +391,65 @@ async fn save() {
     if DIRTY.get() {
         save_soon();
     }
+}
+
+/// Nothing is written while this lives: what is on the disk is being replaced.
+pub struct Held;
+
+impl Held {
+    pub fn new() -> Held {
+        SAVING.set(true);
+        Held
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        SAVING.set(false);
+    }
+}
+
+/// The state as it is stored in the history, with its BRIR in the store.
+pub async fn current() -> R<J> {
+    if !paused() {
+        record();
+    }
+    for _ in 0..20 {
+        while SAVING.get() {
+            sleep(30).await;
+        }
+        let written = {
+            let _held = Held::new();
+            write().await
+        };
+        written?;
+        let stored: HashSet<String> = persist::keys("brirBlobs").await.into_iter().collect();
+        let mut fresh = HashMap::new();
+        let now = stored_form(&Snapshot::take(), &stored, &mut fresh);
+        // Another BRIR meanwhile: again.
+        if fresh.is_empty() {
+            return Ok(now);
+        }
+    }
+    Err(error("the BRIR keeps changing"))
+}
+
+/// As at a first start, before `restore`: what the state to come does not name must not stay.
+pub fn clear() {
+    let (s, first) = (state(), super::state::initial());
+    for key in IEM_KEYS.iter().chain(&SETTINGS).chain(&BRIR) {
+        s.set(key, first.get(key));
+    }
+    HISTORY.with_borrow_mut(|h| {
+        h.undo.clear();
+        h.redo.clear();
+    });
+    sync_buttons();
+}
+
+/// Written soon, with what may have changed while nothing was.
+pub fn keep() {
+    save_soon();
 }
 
 async fn write() -> R<()> {
@@ -517,6 +608,9 @@ pub async fn restore() {
             brir::load_kept(&raw, &blob).await;
         }
         apply(current).await;
+    } else if !state().bool("preset") {
+        // A first start.
+        super::pipeline::use_template();
     }
     persist::restore_listener(&settings.get("listener")).await;
     toast::quiet(false);

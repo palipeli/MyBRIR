@@ -29,6 +29,10 @@ fn main() {
     let checked = args.iter().position(|a| a == "--check").and_then(|i| args.get(i + 1)).cloned();
     // Checks neither read nor change the user's settings.
     let keep = std::env::var_os("HOME").filter(|_| checked.is_none()).map(|h| std::path::Path::new(&h).join("Library/Application Support/MyBRIR"));
+    // `MYBRIR_SAVED`: a check that opens with saved data, always a copy.
+    if let Some(folder) = std::env::var_os("MYBRIR_SAVED").filter(|_| checked.is_some()) {
+        webish::files::keep_in(folder.into());
+    }
     // Checks hear and play nothing: another app is simulated.
     let simulated = checked.is_some().then(|| mac_core::simulated::Simulated::default());
     let (system, silent) = (simulated.clone(), simulated.is_some());

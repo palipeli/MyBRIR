@@ -179,8 +179,8 @@ fn kind_of(name: &str) -> &'static str {
 
 fn read(path: &std::path::Path) -> Option<JsValue> {
     let name = path.file_name()?.to_string_lossy().into_owned();
-    match std::fs::read(path) {
-        Ok(b) => Some(files::file(&name, kind_of(&name), b)),
+    match files::taken(path, &name, kind_of(&name)) {
+        Ok(f) => Some(f),
         Err(e) => {
             eprintln!("{}: {e}", path.display());
             None

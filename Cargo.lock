@@ -1866,6 +1866,7 @@ dependencies = [
  "libc",
  "mac-audio",
  "mac-core",
+ "memmap2",
  "serde",
  "serde_json",
  "spatial",

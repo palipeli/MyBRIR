@@ -6,7 +6,7 @@ use std::cell::RefCell;
 use mac_core::sound::{Limit, Output};
 use serde::{Deserialize, Serialize};
 
-use super::{datasets, engine, files, persist};
+use super::{datasets, engine, files, persist, snapshots};
 use crate::{args, graph_render::{self, Colours}, js::*};
 
 const LOOK: &str = "mybrirLook";
@@ -335,11 +335,14 @@ fn show_sound() {
     text_of("settingsEngine", &format!("Now: {} · {}", id("liveLatencyReadout").str("textContent").trim(), id("audioCtxRateBadge").str("textContent").trim()));
 }
 
+const PAGES: [(&str, &str); 4] = [("look", "settingsLook"), ("sound", "settingsSound"), ("backup", "settingsBackup"), ("about", "settingsAbout")];
+
 fn page(which: &str) {
     for (name, el) in PAGES {
         id(el).set("hidden", name != which);
     }
     datasets::shown(which == "data");
+    if which == "backup" { snapshots::show() } else { snapshots::hide() }
     pressed("page", which);
 }
 
@@ -409,12 +412,35 @@ fn use_picture(i: usize, file: J) {
     edit(|l| l.picture[i] = "file".into());
 }
 
+/// Within the limits of its fields, whoever wrote it.
+fn limited(mut s: Saved) -> Saved {
+    for (name, value) in numbers(&mut s) {
+        let el = id(name);
+        *value = value.clamp(parse_float(&el.str("min")), parse_float(&el.str("max")));
+    }
+    s
+}
+
 /// Before the first picture of the page: nothing is to change its colour after it.
 pub fn begin() {
+    let look: Look = read(LOOK);
+    take(look != Look::default());
+}
+
+/// The store has other settings now.
+pub fn read_again() {
+    FILES.set([None, None]);
+    take(true);
+    show_look();
+    show_sound();
+    engine::schedule();
+}
+
+fn take(pictures: bool) {
     NOW.set(read(LOOK));
-    SOUND.set(read(OUTPUT));
+    SOUND.set(limited(read(OUTPUT)));
     let look = NOW.with_borrow(Clone::clone);
-    apply(&look, look != Look::default());
+    apply(&look, pictures);
     if look.picture.iter().any(|p| p == "file") {
         spawn(async move {
             for i in 0..2 {

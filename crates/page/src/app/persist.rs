@@ -31,7 +31,7 @@ async fn open() -> R<Rc<Rexie>> {
         return Ok(db);
     }
     let db = Rc::new(
-        Rexie::builder("pubicBriqPersistV1")
+        Rexie::builder(super::vault::DB)
             .version(1)
             .add_object_store(ObjectStore::new("kv"))
             .add_object_store(ObjectStore::new("files"))
@@ -287,6 +287,26 @@ pub async fn restore_slots(brir_known: bool) {
             files::load(slot, list).await;
         }
     }
+}
+
+/// The user's own files are not in use any more; those that are kept come back with `restore_uploads`.
+pub fn forget_uploads() {
+    let ash = win().get("ashState");
+    for key in ["loadedRoomIr", "loadedListenerSofa", "userRoomTargetFir", "userSubChs"] {
+        ash.set(key, NULL);
+    }
+    for select in ["ashRoomTargetSelect", "ashLfExtSelect"] {
+        let own = id(select).find("option[value=\"user\"]");
+        if own.some() {
+            own.call("remove", &[]);
+        }
+    }
+    text_of("ashRoomStatusPill", "Not loaded");
+    text_of("ashListenerStatusPill", "Not loaded");
+    text_of("ashSofaMetaBox", "Ready: pick a listener or upload a .sofa file");
+    files::sync_room_slot();
+    // What was saved last is no longer what is kept.
+    SAVED.set(String::new());
 }
 
 async fn upload(key: &str) -> Option<J> {

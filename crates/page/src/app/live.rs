@@ -397,18 +397,18 @@ fn refresh_details() {
     win().call("refreshLiveDetails", &[]);
 }
 
-fn init_routing() {
-    if let Some(db) = prefs().get("inputGainDb").0.as_f64() {
-        id("liveInputGainSlider").set("value", num_text(db));
-        text_of("liveInputGainLabel", &format!("{} dB", signed(db, 1)));
-    }
-    if let Some(db) = prefs().get("liveOutputGainDb").0.as_f64() {
-        set("outputGainDb", db.clamp(-60.0, 12.0));
-    }
-    if prefs().bool("liveMuted") {
-        set("muted", true);
-    }
+fn show_routing() {
+    let number = |key: &str| prefs().get(key).0.as_f64().unwrap_or(0.0);
+    let db = number("inputGainDb").clamp(-24.0, 24.0);
+    id("liveInputGainSlider").set("value", num_text(db));
+    text_of("liveInputGainLabel", &format!("{} dB", signed(db, 1)));
+    set("outputGainDb", number("liveOutputGainDb").clamp(-60.0, 12.0));
+    set("muted", prefs().bool("liveMuted"));
     sync_live_volume();
+}
+
+fn init_routing() {
+    show_routing();
     id("liveInputToggleBtn").on("click", |_| if is("wantActive") { stop() } else { start() });
     id("liveResetAudioBtn").on("click", |_| reset());
     id("liveInputRefreshBtn").on("click", |_| {
@@ -444,20 +444,33 @@ fn init_routing() {
     show_status("Live input idle", false);
 }
 
-fn init_power() {
+/// The same setting twice, once next to the spectrum.
+const RATES: [&str; 2] = ["liveMeterRateSelect", "graphRateSelect"];
+
+fn show_power() {
     let p = prefs();
     let shown = |key: &str, allowed: &[i32]| js_string(&p.get(key).0).parse().ok().filter(|v| allowed.contains(v));
-    if let Some(v) = shown("irLatency", &[0, 128, 256, 512, 1024]) {
-        id("liveIrLatencySelect").set("value", v.to_string());
-    }
-    // The same setting twice, once next to the spectrum.
-    const RATES: [&str; 2] = ["liveMeterRateSelect", "graphRateSelect"];
-    if let Some(v) = shown("meterFps", &[60, 30, 20, 15, 10, 5]) {
-        id(RATES[0]).set("value", v.to_string());
-    }
+    id("liveIrLatencySelect").set("value", shown("irLatency", &[0, 128, 256, 512, 1024]).map_or("preset".into(), |v| v.to_string()));
+    id(RATES[0]).set("value", shown("meterFps", &[60, 30, 20, 15, 10, 5]).unwrap_or(10).to_string());
     id(RATES[1]).set("value", value_of(RATES[0]));
     id("livePowerSaverCheck").set("checked", p.bool("powerSaver"));
     id("liveKeepAwakeCheck").set("checked", p.bool("keepAwake"));
+}
+
+/// The preferences in the store are other ones now. Whether live input runs stays as it is.
+pub fn read_again() {
+    PREFS.set(None);
+    show_routing();
+    show_power();
+    apply_fps();
+    refresh_details();
+    win().call("refreshLiveControlLabels", &[]);
+    spawn(sync_wake_lock());
+    engine::schedule();
+}
+
+fn init_power() {
+    show_power();
     // Always so here: the device is given back while nothing plays.
     id("liveSuspendIdleCheck").set("checked", true);
 

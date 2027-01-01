@@ -108,7 +108,17 @@ def ours(html):
     settings = settings[:at] + part("settings-data") + settings[at:] + part("data-ask")
     # Over everything, like the page's own dialogs, which come first.
     at = html.rindex("\n", 0, html.index('<div id="pasteModal"')) + 1
+    settings = section(settings, "backup", "Backup", part("settings-backup"))
     return html[:at] + settings + html[at:]
+
+
+def section(html, value, name, body):
+    """One more section of the settings, before the last one, "Licence and contributing": its tab, and what it shows."""
+    tab = html.index('<button type="button"', html.rindex("</button>", 0, html.index('data-value="about"')))
+    button = html[tab:html.index("</button>", tab)].rsplit(">", 1)[0].replace('"about"', f'"{value}"')
+    html = f'{html[:tab]}{button}>{name}</button>{html[tab:]}'
+    at = html.rindex("\n", 0, html.index('<div id="settingsAbout"')) + 1
+    return html[:at] + body + html[at:]
 
 
 def surround(html):
@@ -127,7 +137,7 @@ def effects(html):
     at = html.index('<span class="text-[10px] font-mono text-slate-400">+ stage:</span>')
     row = html[html.rindex("<div", 0, at):at]
     i = html.rindex("<div", 0, at)
-    return html[:i] + '<div class="fx-add"><span>Add</span><div id="effectAddList"></div></div>' + without(html[i:], row, "div")
+    return html[:i] + '<div class="fx-add"><span>Add</span><div id="effectAddList"></div></div><div class="fx-end"><button type="button" id="effectsReset" class="lg-btn" title="Back to the flat template: volume, room, main and channel corrections. Your BRIR stays, and Undo brings the effects back">Reset</button></div>' + without(html[i:], row, "div")
 
 
 def png(html):

@@ -151,6 +151,11 @@ pub fn clear_cache() {
     }
 }
 
+/// The names of the downloads that are on this Mac.
+pub fn downloaded() -> Vec<String> {
+    webish::files::keys(FILES.db, FILES.store)
+}
+
 const PARSED_VERSION: f64 = 2.0;
 
 async fn parsed(key: &str) -> Option<J> {

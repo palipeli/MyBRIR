@@ -29,8 +29,11 @@ pub mod simd;
 pub(crate) mod sound;
 mod state;
 pub(crate) mod settings;
+mod snapshots;
 pub mod toast;
 pub(crate) mod undo;
+mod vault;
+mod sha256;
 
 use crate::js::*;
 
@@ -40,6 +43,7 @@ pub use settings::{mirror as live_mirror, mirrored as live_mirrored};
 
 /// Before the islands: they read the state and call these functions.
 pub fn init() {
+    snapshots::finish();
     state::init();
     engine::init_state();
     live::init_state();
@@ -64,6 +68,7 @@ pub fn init() {
     ash_synth::init();
     mushra::init();
     settings::init();
+    snapshots::init();
     undo::init();
 }
 

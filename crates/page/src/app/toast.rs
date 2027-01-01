@@ -11,6 +11,16 @@ pub fn quiet(on: bool) {
 
 /// A toast with `replace` replaces the previous one of that id.
 pub fn show(text: &str, kind: &str, replace: Option<&str>) {
+    make(text, kind, replace, None);
+}
+
+/// With a button that does something about it, for as long as the toast is there. It stays longer than the others.
+pub fn offer(text: &str, kind: &str, button: &str, act: impl Fn() + 'static) {
+    make(text, kind, None, Some((button, Box::new(act))));
+}
+
+#[allow(clippy::type_complexity)]
+fn make(text: &str, kind: &str, replace: Option<&str>, button: Option<(&str, Box<dyn Fn()>)>) {
     let container = id("toastContainer");
     if !container.some() || QUIET.get() {
         return;
@@ -30,6 +40,19 @@ pub fn show(text: &str, kind: &str, replace: Option<&str>) {
     };
     look(&el, "0", "translateY(10px) scale(0.96)");
     el.set("textContent", text);
+    let stays = if button.is_some() { 8000 } else { 3600 };
+    if let Some((name, act)) = button {
+        let b = create("button");
+        b.call("setAttribute", args!["type", "button"]);
+        b.set("className", "toast-act");
+        b.set("textContent", name);
+        el.call("appendChild", args![&b]);
+        let toast = el.clone();
+        b.on("click", move |_| {
+            toast.call("remove", &[]);
+            act();
+        });
+    }
     if let Some(name) = replace {
         id(name).call("remove", &[]);
         el.set("id", name);
@@ -37,7 +60,7 @@ pub fn show(text: &str, kind: &str, replace: Option<&str>) {
     container.call("appendChild", args![&el]);
     let shown = el.clone();
     after(20, move || look(&shown, "1", "translateY(0) scale(1)"));
-    after(3600, move || {
+    after(stays, move || {
         look(&el, "0", "translateY(8px) scale(0.96)");
         after(260, move || {
             el.call("remove", &[]);
