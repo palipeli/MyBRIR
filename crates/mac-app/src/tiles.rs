@@ -323,7 +323,7 @@ impl Tiles {
 
     /// Tiles that were not drawn for some seconds give back what they have more than once: the same pixels in less than half the memory.
     /// In small steps, for the sake of what moves meanwhile. True: there are more.
-    pub fn compact(&mut self, lives: &mut crate::live::Lives) -> bool {
+    pub fn compact(&mut self, lives: &mut crate::live::Lives, veils: &mut crate::veil::Veils) -> bool {
         if compact::HELD.load(std::sync::atomic::Ordering::Relaxed) {
             return false;
         }
@@ -339,7 +339,7 @@ impl Tiles {
             true => compact::LAYER_MOVING,
             false => compact::LAYER,
         };
-        let mut all: Vec<&mut Tile> = self.tiles.iter_mut().chain(lives.tops_mut()).collect();
+        let mut all: Vec<&mut Tile> = self.tiles.iter_mut().chain(lives.tops_mut()).chain(veils.tops_mut()).collect();
         if all.iter().any(|t| t.due(price(t))) {
             let mut cuts = Cuts::default();
             CATransaction::begin();

@@ -1133,6 +1133,12 @@ pub fn as_new(app: &NSApplication, view: &PageView, dir: &str, what: &str, holes
             kurbo::Rect::new(a.0 * k - 4.0, a.1 * k - 4.0, b.0 * k + 4.0, b.1 * k + 4.0)
         }));
     }
+    // All layers together against one drawing of the same frame. A few letters may be Core Graphics' own: parts of a pixel.
+    match view.as_one() {
+        Ok((off, far, ..)) if off < 1000 && far < 64 || off == 0 => {}
+        Ok((off, far, at, slides)) => check(false, format!("{what}: in its layers it is not as drawn at once: {off} values, up to {far}, at {at:?}, {slides} lists scrolled")),
+        Err(e) => check(false, e),
+    }
     // The app's memory on the Capture page is another number each second.
     let k = view.state().size.get().scale;
     let (from, to) = (place(view, "liveDetailHeap", 0.0, 0.0), place(view, "liveDetailHeap", 1.0, 1.0));

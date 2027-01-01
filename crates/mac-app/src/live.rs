@@ -15,7 +15,7 @@ use objc2_io_surface::{IOSurfaceLockOptions, IOSurfaceRef};
 use objc2_quartz_core::*;
 use peniko::{color::Srgb, Color, GradientKind};
 
-use crate::{frame::{Frame, Hole, Live, Which}, screen::Resources, metal::{Painter, Pool}, tiles::{Picture, Tile, SIDE}};
+use crate::{frame::{Changes, Frame, Hole, Live, Which}, screen::Resources, metal::{Painter, Pool}, tiles::{Picture, Tile, SIDE}};
 
 /// A command as a layer.
 enum Piece {
@@ -592,12 +592,12 @@ impl Lives {
     }
 
     /// Has `painter` fill what the page has on top of the canvases, where that has changed.
-    pub fn on_top(&mut self, parent: &CALayer, scale: f64, frame: &Frame, dirty: &[Rect], painter: &mut Painter) {
+    pub fn on_top(&mut self, parent: &CALayer, scale: f64, frame: &Frame, changes: &Changes, painter: &mut Painter) {
         let mut used = 0;
         for (s, l) in self.all.iter_mut().filter_map(|s| frame.lives.iter().find(|l| l.slot == s.live.slot).map(|l| (s, l))) {
             s.high = frame.height(&l.over());
             s.holder.setZPosition(s.high);
-            used += cover(&mut s.top, &l.over(), parent, scale, frame, dirty, painter, &self.spare);
+            used += cover(&mut s.top, &l.over(), parent, scale, frame, changes.at(l.over().ends, frame), painter, &self.spare);
         }
         if used > 0 {
             self.spare.frame(used);

@@ -178,6 +178,14 @@ impl ElementCx<'_, '_> {
         frame: &CssBox,
         sides: [BorderSide; 4],
     ) {
+        // MyBRIR: most elements have a border of no width ("border: 0 solid"). Each was a shape without area and as large as the element, half
+        // of all commands; and when a dialog's came, all of the window was drawn for it.
+        let widths = frame.border_width;
+        if [widths.x0, widths.y0, widths.x1, widths.y1].iter().all(|w| *w <= 0.0) {
+            return;
+        }
+        let radii = &frame.border_radii;
+        let sharp = [radii.top_left, radii.top_right, radii.bottom_right, radii.bottom_left].iter().all(|r| r.x <= 0.0 || r.y <= 0.0);
         // Fast path: a uniform-width, single-color solid border whose corners are
         // all circular arcs (equal x and y radius — sharp rectangles, ordinary
         // rounded rectangles and circles all qualify) can be drawn as a single
@@ -267,7 +275,8 @@ impl ElementCx<'_, '_> {
         let edges = [Edge::Top, Edge::Right, Edge::Bottom, Edge::Left];
         for (edge, side) in edges.into_iter().zip(sides) {
             let color = side.color;
-            if color.components[3] <= 0.0 {
+            // In a round corner an edge without width still has a part of its neighbour's.
+            if color.components[3] <= 0.0 || sharp && frame.edge_width(edge) <= 0.0 {
                 continue;
             }
 

@@ -101,6 +101,7 @@ fn main() {
     let t = Instant::now();
     let mut frame = Frame::record(|s| paint_scene(s, &mut doc, 1.0, w as u32, h as u32, 0, 0));
     println!("recorded {} commands in {:.1} ms", frame.len(), ms(t));
+    frame.count().into_iter().for_each(|(what, n)| println!("  {n:5} {what}"));
     std::fs::write(&a[4], picture(w, h, &mut Resources::default(), |s| frame.draw(s, Rect::new(0.0, 0.0, w as f64, h as f64)))).unwrap();
     // `TILES`: tile by tile, as the window does it, against all at once with nothing left out. Rounding at a
     // tile's edge gives up to 3 of 255; something missing gives far more.

@@ -29,10 +29,22 @@ impl Recorder {
         let (begun, samples, stop) = (Instant::now(), Arc::<Mutex<Vec<Sample>>>::default(), Arc::<AtomicBool>::default());
         let (to, stopped) = (samples.clone(), stop.clone());
         let thread = std::thread::Builder::new().name("recorder".into()).spawn(move || {
+            // `PEAK=MB STEP=NAME`: stops all of it as soon as such a step takes more, for `footprint` and `malloc_history`; `kill -CONT` goes on.
+            let env = |k: &str| std::env::var(k).ok();
+            let mut peak = env("PEAK").and_then(|p| p.parse::<f64>().ok()).zip(env("STEP"));
             while !stopped.load(Relaxed) {
                 let (cpu, memory) = usage();
                 to.lock().unwrap().push([begun.elapsed().as_secs_f64(), memory, cpu]);
-                std::thread::sleep(Duration::from_millis(50));
+                if peak.as_ref().is_some_and(|(most, step)| memory > *most && NOW.lock().unwrap().contains(step.as_str())) {
+                    extern "C" {
+                        fn kill(process: i32, signal: i32) -> i32;
+                    }
+                    println!("stopped at {memory:.1} MB, process {}", std::process::id());
+                    peak = None;
+                    // SAFETY: SIGSTOP, to this process.
+                    unsafe { kill(std::process::id() as i32, 17) };
+                }
+                std::thread::sleep(Duration::from_millis(if peak.is_some() { 4 } else { 50 }));
             }
         });
         Recorder { begun, samples, stop, thread: thread.ok() }
@@ -46,6 +58,9 @@ impl Recorder {
         std::mem::take(&mut self.samples.lock().unwrap())
     }
 }
+
+/// The step that is being done.
+static NOW: Mutex<String> = Mutex::new(String::new());
 
 struct Step {
     journey: &'static str,
@@ -225,6 +240,7 @@ impl Person<'_> {
     /// Something is done, and then looked at for some seconds.
     fn step(&mut self, name: &str, look: f64, f: impl FnOnce(&mut Self)) {
         let from = self.recorder.begun.elapsed().as_secs_f64();
+        *NOW.lock().unwrap() = name.into();
         crate::window::LONGEST.set(0.0);
         self.view.state().spent.take();
         self.answer = None;

@@ -12,7 +12,7 @@ use objc2_core_foundation::{CFRetained, CGPoint, CGRect, CGSize};
 use objc2_foundation::*;
 use objc2_quartz_core::{CADisplayLink, CATransaction};
 
-use crate::{frame::{Frame, Room}, live::Lives, metal::Painter, page::Size, screen::Resources, slide::Slides, tiles::Tiles};
+use crate::{frame::{Frame, Room}, live::Lives, metal::Painter, page::Size, screen::Resources, slide::Slides, tiles::Tiles, veil::Veils};
 
 /// The page is always shown at 80% of its size, as with a browser's zoom (owner, 2026-12-31).
 pub const ZOOM: f64 = 0.8;
@@ -78,6 +78,7 @@ pub struct State {
     tiles: RefCell<Tiles>,
     lives: RefCell<Lives>,
     slides: RefCell<Slides>,
+    veils: RefCell<Veils>,
     /// What the painter knows of the elements in the frame with this number.
     pub kept: RefCell<(u64, Kept)>,
     room: RefCell<Room>,
@@ -913,9 +914,13 @@ impl PageView {
 
     /// `refresh` with the display's next frame, once for all that happens before.
     pub fn soon(&self) {
-        let s = self.ivars();
-        s.due.set(true);
-        let mut link = s.link.borrow_mut();
+        self.ivars().due.set(true);
+        self.clock();
+    }
+
+    /// The display's own clock goes, if it does not yet.
+    fn clock(&self) {
+        let mut link = self.ivars().link.borrow_mut();
         if link.is_none() {
             // SAFETY: the method exists above; the mode is a constant of the framework.
             let l = unsafe { self.displayLinkWithTarget_selector(self, sel!(tick:)) };
@@ -927,10 +932,12 @@ impl PageView {
     /// Nothing moves any more: the display's clock stops, and what was only for that goes.
     fn still(&self) {
         let s = self.ivars();
-        let Some(l) = s.link.borrow_mut().take() else { return };
-        l.invalidate();
+        if let Some(l) = s.link.borrow_mut().take() {
+            l.invalidate();
+        }
         s.tiles.borrow_mut().rest();
         s.lives.borrow_mut().rest();
+        s.veils.borrow_mut().rest();
         RESTS.set(objc2::rc::Weak::from(self));
         give_back_soon();
         rest_later();
@@ -992,8 +999,9 @@ impl PageView {
         } else {
             next.let_slide(&slides.look(&last, &next));
         }
+        next.find_veils(kurbo::Rect::new(0.0, 0.0, w as f64, h as f64));
         let changes = next.changes(&last);
-        let dirty = &changes.page;
+        let dirty = changes.at(0, &next);
         s.room.borrow_mut().take(last);
         let compared = begun.elapsed().as_secs_f64() * 1e3;
         if let Some(layer) = self.layer() {
@@ -1003,8 +1011,9 @@ impl PageView {
             // First what has its own frame, then this one's: tiles and what lies on the live canvases go together.
             s.lives.borrow_mut().canvases(&layer, size.scale / ZOOM, &next, &res, &mut painter);
             let empty = s.tiles.borrow_mut().show(&layer, (w, h), size.scale / ZOOM, &next, dirty, &mut painter);
-            s.lives.borrow_mut().on_top(&layer, size.scale / ZOOM, &next, dirty, &mut painter);
-            slides.show(&layer, size.scale / ZOOM, &next, &changes.slides, dirty, &mut painter);
+            s.lives.borrow_mut().on_top(&layer, size.scale / ZOOM, &next, &changes, &mut painter);
+            slides.show(&layer, size.scale / ZOOM, &next, &changes, &mut painter);
+            s.veils.borrow_mut().show(&layer, size.scale / ZOOM, &next, &changes, &mut painter);
             // What changes with the window's edge is shown together with it, if there is time for that in this frame.
             let changes = s.sized.get().elapsed().as_millis() < 100 && !first;
             let most = std::time::Duration::from_micros(if changes { 14_500 } else { 1_000_000 });
@@ -1034,10 +1043,13 @@ impl PageView {
         } else if slide || doc.needs_wakeup_at().is_some() || before.is_some_and(|t| t.elapsed().as_millis() < GOES_ON) {
             // One of many, as when it is scrolled: a new clock for each would cost more, and come a frame late now and then.
             s.until.set(Instant::now() + std::time::Duration::from_millis(GOES_ON as u64));
+            // A frame that was drawn at once, without the clock, has to come to rest as well.
+            self.clock();
         } else if !s.due.get() {
             self.still();
         }
         if std::env::var_os("MYBRIR_TIMES").is_some() {
+            let dirty: Vec<_> = changes.all().collect();
             let area: f64 = dirty.iter().map(|r| r.area()).sum();
             if std::env::var("MYBRIR_TIMES").as_deref() == Ok("2") {
                 println!("       {:?}", dirty.iter().map(|r| [r.x0, r.y0, r.x1, r.y1].map(|v| v as i32)).collect::<Vec<_>>());
@@ -1077,7 +1089,7 @@ fn laid_over(a: u32, b: u32) -> u32 {
 impl State {
     /// What lies over the page's own picture, from below to above, without what lives on canvases.
     fn over_it(&self, slides: &Slides) -> Vec<crate::tiles::Picture> {
-        let mut all: Vec<_> = self.lives.borrow().tops().chain(slides.pictures()).collect();
+        let mut all: Vec<_> = self.lives.borrow().tops().chain(slides.pictures()).chain(self.veils.borrow().pictures()).collect();
         all.sort_by(|a, b| a.0.total_cmp(&b.0));
         all.into_iter().map(|p| p.1).collect()
     }
@@ -1217,7 +1229,10 @@ fn compact_later(milliseconds: u64) {
     let _ = dispatch2::DispatchQueue::main().after(at, || {
         let Some(v) = RESTS.with_borrow(objc2::rc::Weak::load) else { return };
         let s = v.ivars();
-        let more = s.tiles.try_borrow_mut().is_ok_and(|mut t| s.lives.try_borrow_mut().is_ok_and(|mut l| t.compact(&mut l)));
+        let more = match (s.tiles.try_borrow_mut(), s.lives.try_borrow_mut(), s.veils.try_borrow_mut()) {
+            (Ok(mut t), Ok(mut l), Ok(mut v)) => t.compact(&mut l, &mut v),
+            _ => false,
+        };
         if more {
             compact_later(20);
         }
@@ -1341,7 +1356,7 @@ pub fn open(mtm: MainThreadMarker, doc: BaseDocument, logic: Box<dyn Logic>, tit
     let backdrops = RefCell::new([Backdrop { picture: light, strength: 1.0, colour: [0.965, 0.961, 0.957] }, Backdrop { picture: dark, strength: 1.0, colour: [0.071; 3] }]);
     let state = State {
         behind: behind.clone(), picture: picture.clone(), backdrops, shown: Cell::new(None),
-        doc: RefCell::new(doc), logic: RefCell::new(logic), frame: RefCell::default(), res: RefCell::default(), tiles: RefCell::default(), lives: RefCell::default(), slides: RefCell::default(), kept: RefCell::default(), room: RefCell::default(), painter: RefCell::default(),
+        doc: RefCell::new(doc), logic: RefCell::new(logic), frame: RefCell::default(), res: RefCell::default(), tiles: RefCell::default(), lives: RefCell::default(), slides: RefCell::default(), veils: RefCell::default(), kept: RefCell::default(), room: RefCell::default(), painter: RefCell::default(),
         sized: Cell::new(Instant::now()), size: Cell::new(Size { width: 0.0, height: 0.0, scale: 2.0, dark: true }), buttons: Cell::new(MouseEventButtons::None), begun: Instant::now(), link: RefCell::default(), due: Cell::new(false), last: Cell::default(), until: Cell::new(Instant::now()), spent: Cell::default(), away: Cell::new(false), covered: Cell::default(), small: RefCell::default(), looked: Cell::new(Instant::now()), hint: RefCell::default(), said: RefCell::default(), marked: RefCell::default(),
     };
     let view = PageView::alloc(mtm).set_ivars(Rc::new(state));
@@ -1389,6 +1404,7 @@ impl PageView {
         s.tiles.borrow_mut().clear(off);
         s.lives.borrow_mut().clear(off);
         s.slides.borrow_mut().clear(off);
+        s.veils.borrow_mut().clear(off);
         s.frame.take();
         s.room.take();
         if s.painter.borrow_mut().rest(true) {
@@ -1436,7 +1452,7 @@ impl PageView {
         // Without what lies on the live canvases, which is over the others. What is scrolled is put over the page.
         let s = self.ivars();
         let tiles: Vec<_> = s.tiles.borrow().pictures().map(|p| (false, p)).collect();
-        for (over, p) in tiles.into_iter().chain(s.slides.borrow().pictures().into_iter().map(|(_, p)| (true, p))) {
+        for (over, p) in tiles.into_iter().chain(s.slides.borrow().pictures().into_iter().chain(s.veils.borrow().pictures()).map(|(_, p)| (true, p))) {
             let ([x, y, kw, kh], [x0, y0, x1, y1]) = (p.kept, [p.area.x0, p.area.y0, p.area.x1, p.area.y1].map(|v| v as usize));
             // SAFETY: the memory is only read between lock and unlock, within its size.
             unsafe {
@@ -1460,20 +1476,19 @@ impl PageView {
     pub fn as_one(&self) -> Result<(usize, u32, [usize; 2], usize), String> {
         use crate::{frame::Which, metal::{Metal, To}, tiles};
         use objc2_io_surface::IOSurfaceLockOptions as Lock;
-        thread_local!(static GPU: RefCell<Option<Metal>> = const { RefCell::new(None) });
         let (s, size) = (self.ivars(), self.state().size.get());
         let (w, h) = ((size.width * size.scale).round() as usize, (size.height * size.scale).round() as usize);
         let (frame, res, shown) = (s.frame.borrow(), s.res.borrow(), self.own_pixels());
         const SIDE: usize = 1024;
         let areas: Vec<_> = (0..h).step_by(SIDE).flat_map(|y| (0..w).step_by(SIDE).map(move |x| (x, y))).map(|(x, y)| kurbo::Rect::new(x as f64, y as f64, (x + SIDE).min(w) as f64, (y + SIDE).min(h) as f64)).collect();
         let (mut off, mut most, mut place) = (0, 0, [0, 0]);
+        let mut whole = shown.clone();
+        // A new one each time: letters and shadows are known by their addresses, and `Resources` may have others there by now.
+        let mut gpu = Metal::new()?;
         for area in areas {
             let to = tiles::surface(area.width() as u32, area.height() as u32).ok_or("no surface")?;
-            GPU.with_borrow_mut(|g| {
-                let gpu = match g { Some(g) => g, None => g.insert(Metal::new()?) };
-                let ready = gpu.prepare(&frame, &res, &[area]);
-                gpu.draw(&frame, &ready, &[To { surface: &to, area, parts: &[(area, Which::ALL)], onto: false }])
-            })?;
+            let ready = gpu.prepare(&frame, &res, &[area]);
+            gpu.draw(&frame, &ready, &[To { surface: &to, area, parts: &[(area, Which::ALL)], onto: false }])?;
             // SAFETY: the memory is only read between lock and unlock, within its size.
             unsafe {
                 to.lock(Lock::ReadOnly, std::ptr::null_mut());
@@ -1482,6 +1497,7 @@ impl PageView {
                     for (x, right) in line.iter().enumerate() {
                         let at = [area.x0 as usize + x, area.y0 as usize + y];
                         let is = shown[at[1] * w + at[0]];
+                        whole[at[1] * w + at[0]] = *right;
                         if is == *right || frame.lives.iter().any(|l| l.hole.contains((at[0] as f64, at[1] as f64))) {
                             continue;
                         }
@@ -1495,6 +1511,14 @@ impl PageView {
                 to.unlock(Lock::ReadOnly, std::ptr::null_mut());
             }
         }
+        // `DUMP=DIR`: both, if they differ, as they are in memory.
+        if let (Ok(dir), true) = (std::env::var("DUMP"), off > 0) {
+            for (name, p) in [("layers", &shown), ("once", &whole)] {
+                let bytes: Vec<u8> = p.iter().flat_map(|p| p.to_le_bytes()).collect();
+                std::fs::write(format!("{dir}/{name}-{w}x{h}.bgra"), bytes).map_err(|e| e.to_string())?;
+            }
+            println!("     {} veils, live {:?}", frame.veils.len(), frame.lives.iter().map(|l| l.hole).collect::<Vec<_>>());
+        }
         Ok((off, most, place, frame.slides.len()))
     }
 
@@ -1507,8 +1531,8 @@ impl PageView {
     /// Bytes of all pictures of the window, for checks.
     pub fn pictures(&self) -> usize {
         let (tiles, lives) = (self.ivars().tiles.borrow(), self.ivars().lives.borrow());
-        let slides = self.ivars().slides.borrow();
-        crate::tiles::bytes(tiles.surfaces().chain(lives.surfaces()).chain(slides.surfaces())) + tiles.spare() + lives.spare() + slides.spare()
+        let (slides, veils) = (self.ivars().slides.borrow(), self.ivars().veils.borrow());
+        crate::tiles::bytes(tiles.surfaces().chain(lives.surfaces()).chain(slides.surfaces()).chain(veils.surfaces())) + tiles.spare() + lives.spare() + slides.spare() + veils.spare()
     }
 
     pub fn state(&self) -> &Rc<State> {

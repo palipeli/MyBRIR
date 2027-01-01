@@ -32,6 +32,8 @@ pub struct Frame {
     pub scrolls: Vec<Scroll>,
     /// What is scrolled now, and has layers of its own for that.
     pub slides: Vec<Slide>,
+    /// What dims all that comes before it, in their order.
+    pub veils: Vec<Veil>,
     /// All over which something else lies, as it was drawn.
     holes: Vec<Hole>,
     /// Draws what is hidden, too: for checks.
@@ -352,6 +354,31 @@ impl Slide {
     }
 }
 
+/// One colour over all of the window, under a dialog: a layer of its own (`veil.rs`).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Veil {
+    at: usize,
+    colour: Color,
+    pub area: Rect,
+}
+
+impl Veil {
+    pub fn over(&self) -> Hole {
+        Hole { area: self.area, begins: self.at, ends: self.at + 1 }
+    }
+
+    /// The same one in another frame.
+    pub fn same(&self, other: &Veil) -> bool {
+        (self.colour, self.area) == (other.colour, other.area)
+    }
+
+    /// As a pixel, multiplied by its alpha.
+    pub fn pixel(&self) -> u32 {
+        let [r, g, b, a] = self.colour.components;
+        [b * a, g * a, r * a, a].into_iter().enumerate().fold(0, |p, (i, v)| p | ((v * 255.0).round() as u32) << (8 * i))
+    }
+}
+
 /// A part of the window over which something of its own lies. The page's picture ends there before the command `begins`; what comes from
 /// `ends` on lies on top again.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -374,10 +401,22 @@ impl Which {
 
 /// Where a frame looks different from the last one.
 pub struct Changes {
-    /// The page's picture, or what lies on top of something.
-    pub page: Vec<Rect>,
+    /// In the page's picture and what lies on top of something there, up to the first veil; then between that and the next one, and so on.
+    page: Vec<Vec<Rect>>,
     /// For each of `Frame::slides` its content, if it was there before; else all of it is new. What has only moved with it is not in it.
     pub slides: Vec<Option<Vec<Rect>>>,
+}
+
+impl Changes {
+    /// For what is drawn from this command of the frame on, up to the next veil.
+    pub fn at(&self, command: usize, frame: &Frame) -> &[Rect] {
+        &self.page[frame.veils.iter().filter(|v| v.at < command).count()]
+    }
+
+    /// All of them.
+    pub fn all(&self) -> impl Iterator<Item = &Rect> {
+        self.page.iter().flatten()
+    }
 }
 
 /// Areas become one if that adds little, so that hardly anything is drawn twice.
@@ -658,22 +697,32 @@ impl Frame {
         draw(&mut r);
         r.measure();
         let mut f = r.new;
-        // Nothing is seen outside the layers around it.
-        let mut around: Vec<Rect> = Vec::new();
+        // Nothing is seen outside the layers around it. And a layer is only as large as what is in it: one for something that is drawn apart
+        // from the rest, or that lets through what is behind it, is as large as the window by itself. When one came or went, all was drawn.
+        let mut around: Vec<(usize, Rect, Option<Rect>)> = Vec::new();
         let everywhere = Rect::new(-1e6, -1e6, 1e6, 1e6);
-        f.bounds.extend(f.kinds.iter().zip(&f.areas).map(|(k, area)| {
-            let within = around.last().copied().unwrap_or(everywhere);
-            match *k {
-                POP => around.pop().unwrap_or(Rect::ZERO),
-                k => {
-                    let r = area.intersect(within);
-                    if k < POP {
-                        around.push(r);
-                    }
-                    r
+        for (i, (k, area)) in f.kinds.iter().zip(&f.areas).enumerate() {
+            let seen = if *k == POP {
+                let Some((at, _, inside)) = around.pop() else {
+                    f.bounds.push(Rect::ZERO);
+                    continue;
+                };
+                f.bounds[at] = inside.unwrap_or(Rect::ZERO);
+                f.bounds.push(f.bounds[at]);
+                f.bounds[at]
+            } else {
+                let r = area.intersect(around.last().map_or(everywhere, |a| a.1));
+                f.bounds.push(r);
+                if *k < POP {
+                    around.push((i, r, None));
+                    continue;
                 }
+                r
+            };
+            if let Some(a) = around.last_mut().filter(|_| seen.area() > 0.0) {
+                a.2 = Some(a.2.map_or(seen, |r| r.union(seen)));
             }
-        }));
+        }
         thread_local!(static NUMBER: std::cell::Cell<u64> = const { std::cell::Cell::new(0) });
         NUMBER.set(NUMBER.get() + 1);
         f.number = NUMBER.get();
@@ -691,8 +740,38 @@ impl Frame {
     }
 
     fn dig(&mut self) {
-        self.holes = self.lives.iter().map(Live::over).chain(self.slides.iter().map(Slide::over)).collect();
+        self.holes = self.lives.iter().map(Live::over).chain(self.slides.iter().map(Slide::over)).chain(self.veils.iter().map(Veil::over)).collect();
         self.holes.sort_by_key(|h| h.begins);
+    }
+
+    /// Finds what dims a page of this size.
+    pub fn find_veils(&mut self, window: Rect) {
+        /// Before that there is nothing yet that could be dimmed: a page's own ground.
+        const LEAST: usize = 64;
+        let mut veils = Vec::new();
+        for (i, c) in self.scene.commands.iter().enumerate().skip(LEAST).filter(|(i, _)| self.bounds[*i].contains_rect(window)) {
+            let RenderCommand::Fill(c) = c else { continue };
+            let anyrender::Paint::Solid(colour) = &c.brush else { continue };
+            let alpha = colour.components[3];
+            let all = c.transform.transform_rect_bbox(c.shape.bounding_box());
+            if alpha <= 0.0 || alpha >= 1.0 || !crate::veil::covers(all, window) || !holds(&c.shape, c.transform, window.inset(-0.01)) {
+                continue;
+            }
+            // What is around it has to let it through as it is, all over the window.
+            let mut open = Vec::new();
+            for j in 0..i {
+                match self.kinds[j] {
+                    POP => drop(open.pop()),
+                    o if o < POP => open.push(j),
+                    _ => {}
+                }
+            }
+            if open.iter().all(|&j| self.forms[j].is_some_and(|f| f.inner.inflate(0.01, 0.01).contains_rect(window))) {
+                veils.push(Veil { at: i, colour: *colour, area: window });
+            }
+        }
+        self.veils = veils;
+        self.dig();
     }
 
     /// These are scrolled, the last one first: they get layers of their own, where that is possible.
@@ -753,6 +832,25 @@ impl Frame {
         self.bounds.len()
     }
 
+    /// For checks: how many commands there are of each kind, and how many of them draw nothing.
+    pub fn count(&self) -> std::collections::BTreeMap<String, usize> {
+        let mut all = std::collections::BTreeMap::new();
+        for (c, r) in self.list() {
+            let kind = ["layer", "clip", "mask", "end", "line", "fill", "text", "shadow"][kind(c) as usize];
+            let clear = |b: &anyrender::Paint| matches!(b, anyrender::Paint::Solid(c) if c.components[3] <= 0.0);
+            let why = match c {
+                RenderCommand::Fill(c) if clear(&c.brush) => ", clear",
+                RenderCommand::Fill(c) if c.shape.area().abs() < 1e-3 => ", no area",
+                RenderCommand::Stroke(c) if clear(&c.brush) => ", clear",
+                RenderCommand::BoxShadow(c) if c.color.components[3] <= 0.0 => ", clear",
+                _ if r.area() <= 0.0 && kind != "end" => ", out of sight",
+                _ => "",
+            };
+            *all.entry(format!("{kind}{why}")).or_insert(0) += 1;
+        }
+        all
+    }
+
     /// For checks: where this is not the same as `other`, which was recorded from nothing. Places may differ by what numbers are rounded.
     pub fn differs(&self, other: &Frame) -> Option<String> {
         let (a, b) = (&self.scene.commands, &other.scene.commands);
@@ -811,33 +909,48 @@ impl Frame {
 
     /// Areas that look different after `old`, few and possibly larger than needed.
     pub fn changed_from(&self, old: &Frame) -> Vec<Rect> {
-        self.changes(old).page
+        self.changes(old).page.concat()
     }
 
-    /// The same, with what is scrolled by itself.
+    /// The commands from one veil to the next.
+    fn levels(&self) -> Vec<Range<usize>> {
+        let ends = self.veils.iter().map(|v| v.at).chain([self.kinds.len()]);
+        ends.zip([0].into_iter().chain(self.veils.iter().map(|v| v.at + 1))).map(|(to, from)| from..to).collect()
+    }
+
+    /// The same, by what has layers of its own.
     pub fn changes(&self, old: &Frame) -> Changes {
         let digests: Vec<Digest> = if old.digests.is_empty() { Vec::new() } else { self.scene.commands.iter().map(digest).collect() };
         let pairs = Pairs { old, new: self, digests };
-        let mut page = Dirty::default();
         let was: Vec<Option<&Slide>> = self.slides.iter().map(|s| old.slides.iter().find(|o| o.goes_on(s))).collect();
-        // Where one begins or ends, all of its place.
-        self.slides.iter().zip(&was).filter(|(_, was)| was.is_none()).for_each(|(s, _)| page.mark(s.hole));
-        old.slides.iter().filter(|o| !self.slides.iter().any(|s| o.goes_on(s))).for_each(|o| page.mark(o.hole));
-        let (mut i, mut j) = (0, 0);
-        let slides = self.slides.iter().zip(was).map(|(s, was)| {
-            // In another order than before: all of it is drawn anew.
-            let o = was?;
-            if o.from + 1 < i || s.from + 1 < j {
-                return Some(vec![s.hole]);
+        let mut slides: Vec<Option<Vec<Rect>>> = vec![None; self.slides.len()];
+        let (levels, old_levels) = (self.levels(), old.levels());
+        let page = levels.iter().enumerate().map(|(k, new)| {
+            let mut page = Dirty::default();
+            // What lay on a veil that has gone is not there any more, whatever it was.
+            let before = old_levels.get(k).cloned().unwrap_or(0..0);
+            let within = |s: &Slide, r: &Range<usize>| r.start <= s.from && s.to < r.end;
+            // Where one begins or ends, all of its place.
+            self.slides.iter().zip(&was).filter(|(s, was)| within(s, new) && was.is_none_or(|o| !within(o, &before))).for_each(|(s, _)| page.mark(s.hole));
+            old.slides.iter().filter(|o| within(o, &before) && !self.slides.iter().any(|s| o.goes_on(s) && within(s, new))).for_each(|o| page.mark(o.hole));
+            let (mut i, mut j) = (before.start, new.start);
+            for (own, (s, was)) in slides.iter_mut().zip(self.slides.iter().zip(&was)).filter(|(_, (s, _))| within(s, new)) {
+                let Some(o) = was.filter(|o| within(o, &before)) else { continue };
+                if o.from + 1 < i || s.from + 1 < j {
+                    // In another order than before: all of it is drawn anew.
+                    *own = Some(vec![s.hole]);
+                    continue;
+                }
+                let mut dirty = Dirty::default();
+                pairs.compare(i..o.from + 1, j..s.from + 1, Vec2::ZERO, &mut page);
+                pairs.compare(o.from + 1..o.to, s.from + 1..s.to, o.by - s.by, &mut dirty);
+                (i, j) = (o.to, s.to);
+                *own = Some(dirty.0);
             }
-            let mut own = Dirty::default();
-            pairs.compare(i..o.from + 1, j..s.from + 1, Vec2::ZERO, &mut page);
-            pairs.compare(o.from + 1..o.to, s.from + 1..s.to, o.by - s.by, &mut own);
-            (i, j) = (o.to, s.to);
-            Some(own.0)
+            pairs.compare(i..before.end, j..new.end, Vec2::ZERO, &mut page);
+            page.0
         }).collect();
-        pairs.compare(i..old.kinds.len(), j..self.kinds.len(), Vec2::ZERO, &mut page);
-        Changes { page: page.0, slides }
+        Changes { page, slides }
     }
 
     /// Draws what can be seen within `area`.
@@ -871,7 +984,9 @@ impl Frame {
     /// Where something lies on top of a hole, on whole pixels; the areas do not overlap.
     pub fn on_top(&self, h: &Hole) -> Vec<Rect> {
         let mut out: Vec<Rect> = Vec::new();
-        for (i, (c, r)) in self.scene.commands.iter().zip(&self.bounds).enumerate().skip(h.ends) {
+        // What comes from the next veil on lies on that.
+        let until = self.veils.iter().map(|v| v.at).find(|at| *at >= h.ends).unwrap_or(self.len());
+        for (i, (c, r)) in self.scene.commands.iter().zip(&self.bounds).enumerate().take(until).skip(h.ends) {
             let nothing = match c {
                 RenderCommand::PushLayer(_) | RenderCommand::PushClipLayer(_) | RenderCommand::PushMaskLayer(_) | RenderCommand::PopLayer => true,
                 RenderCommand::Fill(c) => matches!(&c.brush, anyrender::Paint::Solid(c) if c.components[3] <= 0.0),
@@ -1072,7 +1187,7 @@ mod tests {
         let mut b = record(&mut a, 100.0, 112.0, None);
         b.let_slide(&[list]);
         let c = b.changes(&a);
-        assert!(c.page.is_empty(), "{:?}", c.page);
+        assert!(c.all().next().is_none(), "{:?}", c.page);
         // A row has come in at the end: only there something is new.
         let own = c.slides[0].as_ref().expect("it goes on");
         assert!(own.iter().all(|r| r.y0 >= 330.0), "{own:?}");
@@ -1081,7 +1196,7 @@ mod tests {
         let c = d.changes(&b);
         let own = c.slides[0].as_ref().expect("it goes on");
         let place = Rect::new(40.0, 50.0 + 240.0 - 124.0, 240.0, 50.0 + 264.0 - 124.0);
-        assert!(c.page.is_empty() && own.iter().any(|r| r.contains_rect(place)) && own.iter().all(|r| r.y0 >= 330.0 || r.height() < 40.0), "{own:?}");
+        assert!(c.all().next().is_none() && own.iter().any(|r| r.contains_rect(place)) && own.iter().all(|r| r.y0 >= 330.0 || r.height() < 40.0), "{own:?}");
         // The page with its hole, the list, and what lies on top, one over the other.
         let res = crate::screen::Resources::default();
         let whole = crate::screen::picture(300, 400, &res, |s| d.draw(s, all));
@@ -1096,7 +1211,7 @@ mod tests {
         // Come to rest: all of its place is drawn into the page again.
         let e = record(&mut d, 124.0, 124.0, Some(8));
         let c = e.changes(&d);
-        assert!(c.slides.is_empty() && c.page.iter().any(|r| r.contains_rect(s0.hole)), "{:?}", c.page);
+        assert!(c.slides.is_empty() && c.all().any(|r| r.contains_rect(s0.hole)), "{:?}", c.page);
     }
 
     /// Boxes, clips, borders and shadows that change their size: outside of what is said to have changed, nothing has.

@@ -14,7 +14,7 @@ use objc2_core_foundation::{CFRetained, CGPoint, CGRect, CGSize};
 use objc2_io_surface::IOSurfaceRef;
 use objc2_quartz_core::{CALayer, CATransaction};
 
-use crate::{frame::{Frame, Slide}, live::{cg, cover}, metal::{Painter, Pool}, tiles::{Picture, Tile}};
+use crate::{frame::{Changes, Frame, Slide}, live::{cg, cover}, metal::{Painter, Pool}, tiles::{Picture, Tile}};
 
 /// Device pixels that a picture is long, the way it is scrolled. Across it is as wide as the list.
 const LONG: f64 = 256.0;
@@ -109,9 +109,8 @@ impl Slides {
         self.all.iter().any(|s| !self.moved.iter().any(|m| m.node == s.now.node && m.last.elapsed() < LINGERS))
     }
 
-    /// `changed`: for each of the frame's slides what looks different in it, apart from having moved. `page`: the same of the page.
-    #[allow(clippy::too_many_arguments)]
-    pub fn show(&mut self, parent: &CALayer, scale: f64, frame: &Frame, changed: &[Option<Vec<Rect>>], page: &[Rect], painter: &mut Painter) {
+    pub fn show(&mut self, parent: &CALayer, scale: f64, frame: &Frame, changes: &Changes, painter: &mut Painter) {
+        let changed = &changes.slides;
         if self.all.is_empty() && frame.slides.is_empty() {
             return;
         }
@@ -134,7 +133,7 @@ impl Slides {
             s.high = frame.height(&f.over());
             s.holder.setZPosition(s.high);
             s.go(*f, ways, c.as_deref(), scale, painter, &self.spare);
-            covered += cover(&mut s.top, &f.over(), parent, scale, frame, page, painter, &self.spare);
+            covered += cover(&mut s.top, &f.over(), parent, scale, frame, changes.at(f.over().ends, frame), painter, &self.spare);
         }
         CATransaction::commit();
         if self.all.is_empty() {

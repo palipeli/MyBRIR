@@ -85,6 +85,21 @@ possible, below the targets. Simulated sound only, as before.
     a swipe keeps its direction, rows do not light up while they pass under the pointer (a click looks anew)
   - Menus: open 2-7 ms after the pointer has come from another one, before 121-126, the first one after 44; all drawn after 230 ms, before 920-1,000; closed after 180, before 300
   - Found on the way: a text that scrolls by itself went twice as far as it was scrolled, so that the licence's second half could not be read (`blitz-paint`)
+- [ ] **H9. Less memory and CPU** (N1 to N5 below; the owner asked for it with 0.4). Figures: `quick` build, simulated sound, MB. With all of 0.4's features the release build is where 0.3.1b was
+  (live 44 for 43, all opened 49 for 46, closed 33 for 38)
+  - **Peaks were pictures, not data.** Stopped at the top of a room's generation (`PEAK=MB`; in the usability run also `STEP=NAME`): 60 of 123 MB pictures of the window, 12 the GPU's, 19 the generator's
+  - **What dims the page under a dialog is a layer of its own** (`veil.rs`): one colour, and the dialog in pictures of its own on it. Nothing under it is drawn when it comes or goes.
+    `Frame` knows the order of all that has layers of its own (`Hole`, `Which`, `Changes`), so that lists, live canvases and dialogs can lie over each other in any way
+  - **A border without width was drawn**, for every element, as large as the element ("border: 0 solid"): 226 of 1,639 commands, and for a dialog's frame the whole window was new. The picture without them is the
+    same bit for bit. And a layer counts only as large as what is in it: one for `isolation` or an opacity was as large as the window
+
+      | At most | 0.3.1b | Now |
+      |---|---|---|
+      | A room is made (`ONLY=room`) | 126 | 94 |
+      | The settings open | 160 | 110 |
+      | The effects menu closes | 122 | 99 |
+      | Speakers moved apart | 121 | 105 |
+      | Spatial's stage turned | 147 | 148 |
 
 ## Next, after 0.3.1b (written down at the owner's wish, 2027-01-01; not begun)
 
