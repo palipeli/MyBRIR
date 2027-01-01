@@ -2352,6 +2352,9 @@ fn memory(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated, ch
         id("ashSpaceSelect").set("value", "AS-043");
         ["input", "change"].iter().for_each(|k| drop(id("ashSpaceSelect").call("dispatchEvent", &[webish::dom::event(k, true)])));
     });
+    wait(app, 0.5);
+    // The question whether to store the datasets, which comes with the first opening of the Room drawer.
+    press("#dataAskNo");
     press("#uiTabBtn-spatial");
     let (x, y) = place(view, "spatialSpeakerStage", 0.5, 0.5);
     view.files_at(Some(CGPoint { x, y }), Some(vec![song.into()]));
@@ -2362,7 +2365,10 @@ fn memory(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated, ch
     while !plays() && Instant::now() < end {
         wait(app, 0.05);
     }
-    check(plays(), "Spatial plays".into());
+    if !plays() {
+        shot(view, &format!("{dir}/silent.png"));
+    }
+    check(plays(), format!("Spatial plays: {}", page(view, || id("spatialStatusLine").get("textContent").text())));
     let spatial = stage("Spatial plays, its stage in view", 6.0);
     press("#spatialPlayPauseBtn");
     check(!plays(), "Spatial has stopped".into());
@@ -2398,8 +2404,9 @@ fn closed(app: &NSApplication, view: &PageView, dir: &str, check: &dyn Fn(bool, 
     let Some(window) = view.window() else { return };
     wait(app, 4.0);
     let before = settled();
-    // macOS itself composes a window that was at rest for some seconds a little differently (up to 8 of 255, also with one and the same
-    // picture of ours): so both are looked at after the same rest. Nothing moves by itself here: nothing plays.
+    // macOS itself composes a window that is at rest for some seconds a little differently (up to 8 of 255, also with one and the same
+    // picture of ours), and when it begins to is not ours to know. So both are looked at after the same rest, and again if need be:
+    // they are never the same by chance.
     let rested = |whole: bool| {
         crate::compact::HELD.store(whole, Relaxed);
         view.state().frame.take();
@@ -2407,9 +2414,16 @@ fn closed(app: &NSApplication, view: &PageView, dir: &str, check: &dyn Fn(bool, 
         wait(app, 6.0);
         (view.pictures(), pixels(view))
     };
-    let (whole, compact) = (rested(true), rested(false));
-    let off = whole.1.zip(compact.1).map(|(a, b)| a.2.chunks(4).zip(b.2.chunks(4)).filter(|(a, b)| a != b).count());
-    check(off == Some(0) && compact.0 < whole.0 * 3 / 4, format!("at rest the window's picture takes {:.1} for {:.1} MB: {off:?} pixels differ", compact.0 as f64 / 1048576.0, whole.0 as f64 / 1048576.0));
+    let (mut off, mut sizes) = (None, (0, 0));
+    for _ in 0..3 {
+        let (whole, compact) = (rested(true), rested(false));
+        off = whole.1.zip(compact.1).map(|(a, b)| a.2.chunks(4).zip(b.2.chunks(4)).filter(|(a, b)| a != b).count());
+        sizes = (compact.0, whole.0);
+        if off == Some(0) {
+            break;
+        }
+    }
+    check(off == Some(0) && sizes.0 < sizes.1 * 3 / 4, format!("at rest the window's picture takes {:.1} for {:.1} MB: {off:?} pixels differ", sizes.0 as f64 / 1048576.0, sizes.1 as f64 / 1048576.0));
     wait(app, 5.0);
     // Covered for a moment: nothing happens. For longer: a small picture is left, and the large one is back at once.
     crate::system::seen(view, false, false);

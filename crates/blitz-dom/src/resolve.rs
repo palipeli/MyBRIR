@@ -158,6 +158,9 @@ impl BaseDocument {
         self.clear_damage_and_dirty_flags(doc_node_id);
         timer.record_time("c_damage");
 
+        self.release_hidden();
+        timer.record_time("hidden");
+
         // Re-resolve the hover node from the pointer position against the fresh
         // layout. This must run *after* the damage/dirty flags are cleared
         // above, so that the restyle hint and ancestor `dirty_descendants`
@@ -196,6 +199,33 @@ impl BaseDocument {
         timer.record_time("subdocs");
 
         timer.print_times(&format!("Resolve({}): ", self.id()));
+    }
+
+    /// MyBRIR: gives back what was laid out below elements that are not displayed any more. Stylo has cleared the styles of
+    /// their descendants by then, so all of it is built anew when they are shown again, whether it is still here or not.
+    fn release_hidden(&mut self) {
+        for hidden in std::mem::take(&mut self.hidden_nodes) {
+            // It may be gone, or shown again, by now.
+            if !self.nodes.get(hidden).is_some_and(|n| n.display_style().is_some_and(|d| d.is_none())) {
+                continue;
+            }
+            self.iter_subtree_mut(hidden, |id, doc| {
+                for anonymous in std::mem::take(&mut doc.nodes[id].anonymous_blocks) {
+                    doc.deallocate_anonymous_block(anonymous);
+                }
+                // Those above it in the layout may have been among the anonymous boxes.
+                if id != hidden {
+                    doc.nodes[id].layout_parent.set(None);
+                    doc.nodes[id].oof_containing_block.set(None);
+                }
+                let pseudos = [doc.nodes[id].before(), doc.nodes[id].after()];
+                for id in pseudos.into_iter().flatten().chain([id]) {
+                    if let Some(node) = doc.nodes.get_mut(id) {
+                        node.release_layout();
+                    }
+                }
+            });
+        }
     }
 
     fn resolve_transforms(&mut self, node_id: NodeId, resolve_all: bool) -> Rect {

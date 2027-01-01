@@ -977,11 +977,12 @@ impl Painter {
     }
 
     /// Nothing was drawn for a while: what the GPU needs for it (letters, shadows, pipelines, 15 MB) goes until then.
-    /// `now`: nothing more will be drawn.
-    pub fn rest(&mut self, now: bool) {
+    /// `now`: nothing more will be drawn. True: it has gone.
+    pub fn rest(&mut self, now: bool) -> bool {
         if BATCHES.with_borrow(VecDeque::is_empty) && (now || self.used.is_none_or(|t| t.elapsed().as_secs() >= 3)) {
             self.gpu = None;
         }
+        self.wanted && self.gpu.is_none()
     }
 
     /// This layer goes with the next `flush`.

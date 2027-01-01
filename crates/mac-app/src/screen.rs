@@ -61,6 +61,13 @@ impl Resources {
         self.get().tidy();
     }
 
+    /// Nothing is drawn for a while: with the fonts goes what macOS keeps of each of their letters (5 MB after all pages were seen).
+    /// Not while `Metal` is there, which knows its letters by the fonts' places in memory.
+    pub fn rest(&self) {
+        let mut s = self.get();
+        (s.fonts, s.faces) = Default::default();
+    }
+
     fn get(&self) -> std::sync::MutexGuard<'_, Store> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }

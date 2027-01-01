@@ -678,6 +678,7 @@ impl PageView {
         } else if let Some(l) = s.link.borrow_mut().take() {
             l.invalidate();
             s.tiles.borrow_mut().rest();
+            s.lives.borrow_mut().rest();
             RESTS.set(objc2::rc::Weak::from(self));
             give_back_soon();
             rest_later();
@@ -826,7 +827,8 @@ fn compact_later(milliseconds: u64) {
     let Ok(at) = dispatch2::DispatchTime::try_from(std::time::Duration::from_millis(milliseconds)) else { return };
     let _ = dispatch2::DispatchQueue::main().after(at, || {
         let Some(v) = RESTS.with_borrow(objc2::rc::Weak::load) else { return };
-        let more = v.ivars().tiles.try_borrow_mut().is_ok_and(|mut t| t.compact());
+        let s = v.ivars();
+        let more = s.tiles.try_borrow_mut().is_ok_and(|mut t| s.lives.try_borrow_mut().is_ok_and(|mut l| t.compact(&mut l)));
         if more {
             compact_later(20);
         }
@@ -839,7 +841,9 @@ fn rest_later() {
     let _ = dispatch2::DispatchQueue::main().after(at, || {
         if let Some(v) = RESTS.with_borrow(objc2::rc::Weak::load) {
             if let Ok(mut p) = v.ivars().painter.try_borrow_mut() {
-                p.rest(false);
+                if p.rest(false) {
+                    v.ivars().res.borrow().rest();
+                }
             }
             compact_later(20);
             give_back_soon();
@@ -979,10 +983,13 @@ impl PageView {
             }
         }
         s.away.set(true);
-        s.tiles.borrow_mut().clear();
-        s.lives.borrow_mut().clear();
+        let off = !window.isVisible();
+        s.tiles.borrow_mut().clear(off);
+        s.lives.borrow_mut().clear(off);
         s.frame.take();
-        s.painter.borrow_mut().rest(true);
+        if s.painter.borrow_mut().rest(true) {
+            s.res.borrow().rest();
+        }
         give_back_in(1);
     }
 

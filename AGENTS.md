@@ -68,10 +68,21 @@ The look may now leave the web app's: `tests/mac-page-logic.py` still guards cur
   - `MYBRIR_NO_PICTURES=1 MYBRIR_PART=memory mybrir --check DIR`, about 90 s: footprint, heap in use and held, and all pictures (surfaces) of the window after
     each stage; `STAGE_HOLD=NAME` holds a stage for a minute (`footprint`, `malloc_history`). Needs `target/ash-data` (`cp -c -R` it from the main folder).
   - Not in it: the peak of a generation (2.3 has it), 50 steps of undo (an undo step needs a second each)
-- [ ] **1.2 Give back what nobody sees**: covered window, `Lives::on_top`, Spatial after stop, covers (old plan, step 2)
-- [ ] **1.3 The window's picture** smaller without loss: transparent and one-colour cells, tiles without colour in one byte (old plan, 7.1 and 7.3)
+- [x] **1.2 Give back what nobody sees**: covered window, `Lives::on_top`, Spatial after stop, covers (old plan, step 2)
+  - Covered for 5 s: the picture goes, one at a quarter of the size (1.3 MB) stays; uncovered it is drawn again in 32-47 ms. Closed: the window server keeps the last
+    pictures of a window that is off the screen, whatever its layers say ("owned, unmapped" in `footprint`, 20 MB, also in the owner's run): `tiles::empty`.
+  - What lies on live canvases is cut into tiles and made smaller at rest like the others: 7.1 -> 1.3 MB for the graph's curves over the spectrum
+- [x] **1.3 The window's picture** smaller without loss: transparent and one-colour cells (old plan, 7.1)
+  - `compact.rs`: 3 s after a tile's last drawing its areas with equal rows or columns keep one of them, which the window server stretches: **20.6 -> 13.8 MB**, 0 of
+    5.18 million pixels differ. Note for such comparisons: macOS composes a window at rest differently by up to 8 of 255, also with one and the same picture of ours.
+  - Tiles without colour in one byte (7.3): not done; text has colour in nearly every tile that is left
 - [ ] **1.4 Drawing**: letters, fonts, recorded frame, Metal pipelines (old plan, step 4)
+  - Done: fonts go with the GPU's part at rest (`Resources::rest`), and with them Core Graphics' own pictures of each letter, 4.8 MB. Open: fallback fonts of macOS for
+    Chinese track names (`fontique`, 10 MB mapped, about 1 MB dirty)
 - [ ] **1.5 Layout and styles**: hidden parts give back boxes, lazy panels, `Node` size, fonts, unused rules (old plan, step 3)
+  - Done: `BaseDocument::release_hidden` (`crates/blitz-dom/src/resolve.rs`). Stylo drops the styles below `display: none` anyway, so boxes, text and caches there were
+    never used again: they go at once, opening again costs nothing more. With 1.2 to 1.4: everything opened once 82 -> 50 MB, the same as before it was opened.
+  - `tools/memory.py` says who holds the heap
 - [ ] **1.6 Page data**: one copy of a room, history as text, element objects (old plan, step 5)
 - [ ] **1.7 Sound and guard**: convolver buffers, idle services, a small guard program (old plan, step 6)
 - [ ] **1.8 CPU in the background** below 0.4%

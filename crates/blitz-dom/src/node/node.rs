@@ -278,6 +278,25 @@ impl Node {
         }
     }
 
+    /// MyBRIR: drops all that layout and the making of boxes have left here: see `BaseDocument::release_hidden`.
+    pub(crate) fn release_layout(&mut self) {
+        *self.layout_children.get_mut() = None;
+        *self.paint_children.get_mut() = None;
+        *self.hoisted_children.get_mut() = ThinVec::new();
+        *self.sc_contribution_cache.get_mut() = ThinVec::new();
+        self.stacking_context = None;
+        if let Some(element) = self.data.downcast_element_mut() {
+            element.inline_layout_data = None;
+            element.list_item_data = None;
+            element.layout_data = None;
+            element.detailed_layout_info = taffy::DetailedLayoutInfo::None;
+            element.transform = None;
+            if matches!(element.special_data, SpecialElementData::TableRoot(_)) {
+                element.special_data = SpecialElementData::None;
+            }
+        }
+    }
+
     /// Clear this node's taffy layout cache and any cached inline
     /// `content_widths`, forcing a full relayout of it on the next pass.
     pub fn invalidate_layout_cache(&mut self) {

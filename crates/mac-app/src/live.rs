@@ -13,7 +13,7 @@ use objc2_io_surface::IOSurfaceRef;
 use objc2_quartz_core::*;
 use peniko::{color::Srgb, Color, GradientKind};
 
-use crate::{frame::{Frame, Live, Which}, screen::Resources, metal::{Painter, Pool}, tiles::surface};
+use crate::{frame::{Frame, Live, Which}, screen::Resources, metal::{Painter, Pool}, tiles::{Tile, SIDE}};
 
 /// A command as a layer.
 enum Piece {
@@ -21,12 +21,6 @@ enum Piece {
     Plain(Retained<CAShapeLayer>),
     /// A gradient, seen through a shape.
     Graded(Retained<CAGradientLayer>, Retained<CAShapeLayer>),
-}
-
-struct Top {
-    layer: Retained<CALayer>,
-    area: Rect,
-    surface: CFRetained<IOSurfaceRef>,
 }
 
 struct Shown {
@@ -39,7 +33,8 @@ struct Shown {
     drawn: Vec<RenderCommand>,
     shown: Option<CFRetained<IOSurfaceRef>>,
     spare: Pool,
-    top: Vec<Top>,
+    /// What the page has on top of it.
+    top: Vec<Tile>,
 }
 
 #[derive(Default)]
@@ -47,6 +42,14 @@ pub struct Lives {
     all: Vec<Shown>,
     /// Device pixels to a point.
     scale: f64,
+    /// For what lies on top, while something moves there.
+    spare: Pool,
+}
+
+/// In pieces of a tile's size at most: each is drawn only if it changed, and takes less memory at rest (`Tile::compact`).
+fn cut(r: Rect) -> impl Iterator<Item = Rect> {
+    let places = |from: f64, to: f64| (0..).map(move |i| from + (i * SIDE) as f64).take_while(move |&a| a < to).map(move |a| (a, (a + SIDE as f64).min(to)));
+    places(r.y0, r.y1).flat_map(move |(y0, y1)| places(r.x0, r.x1).map(move |(x0, x1)| Rect::new(x0, y0, x1, y1)))
 }
 
 fn cg(r: Rect, scale: f64) -> CGRect {
@@ -269,8 +272,9 @@ impl Lives {
 
     /// Has `painter` fill what the page has on top of the canvases, where that has changed.
     pub fn on_top(&mut self, parent: &CALayer, scale: f64, frame: &Frame, dirty: &[Rect], painter: &mut Painter) {
+        let mut used = 0;
         for (s, l) in self.all.iter_mut().filter_map(|s| frame.lives.iter().find(|l| l.slot == s.live.slot).map(|l| (s, l))) {
-            let wanted = frame.on_top(l);
+            let wanted: Vec<Rect> = frame.on_top(l).into_iter().flat_map(cut).collect();
             for gone in s.top.extract_if(.., |t| !wanted.contains(&t.area)) {
                 // With what comes in its place, not before.
                 painter.remove(gone.layer);
@@ -280,33 +284,51 @@ impl Lives {
                 if known.is_some() && !dirty.iter().any(|d| d.overlaps(area)) {
                     continue;
                 }
-                let Some(to) = surface(area.width() as u32, area.height() as u32) else { continue };
+                let Some(to) = self.spare.take(area.width() as u32, area.height() as u32) else { continue };
                 let i = known.unwrap_or_else(|| {
                     let layer = CALayer::new();
                     layer.setZPosition(2.0);
                     parent.addSublayer(&layer);
-                    s.top.push(Top { layer, area, surface: to.clone() });
+                    s.top.push(Tile::new(layer, area));
                     s.top.len() - 1
                 });
                 let t = &mut s.top[i];
-                t.surface = to;
-                painter.add(&t.surface, area, vec![(area, l.on_top())], &t.layer, Some(cg(area, scale)), None);
+                let old = t.renew(to.clone(), painter);
+                painter.add(&to, area, vec![(area, l.on_top())], &t.layer, Some(cg(area, scale)), old.map(|o| (o, self.spare.clone())));
+                used += 1;
             }
         }
+        if used > 0 {
+            self.spare.keep(2 * used);
+        }
+    }
+
+    /// The pictures of what lies on top, for `Tiles::compact`.
+    pub fn tops_mut(&mut self) -> impl Iterator<Item = &mut Tile> {
+        self.all.iter_mut().flat_map(|s| &mut s.top)
+    }
+
+    /// Nothing moves any more: the memory for it goes.
+    pub fn rest(&mut self) {
+        self.spare.keep(0);
     }
 
     /// The pictures of what lies on top, with their places.
     pub fn tops(&self) -> Vec<(CFRetained<IOSurfaceRef>, Rect)> {
-        self.all.iter().flat_map(|s| s.top.iter().map(|t| (t.surface.clone(), t.area))).collect()
+        self.all.iter().flat_map(|s| s.top.iter().flat_map(Tile::pictures).map(|(s, a)| (s.clone(), a))).collect()
     }
 
     /// Nobody sees the window: all goes, and comes with the next frame.
-    pub fn clear(&mut self) {
+    pub fn clear(&mut self, off: bool) {
+        if off {
+            self.all.iter().flat_map(|s| s.top.iter().flat_map(Tile::pictures).map(|(s, _)| s).chain(&s.shown)).for_each(|s| crate::tiles::empty(s));
+        }
         self.all.drain(..).for_each(Shown::remove);
+        self.spare = Pool::default();
     }
 
     pub fn bytes(&self) -> usize {
-        self.all.iter().map(|s| s.top.iter().map(|t| &t.surface).chain(&s.shown).map(|s| s.alloc_size()).sum::<usize>() + s.spare.bytes()).sum()
+        self.all.iter().map(|s| s.top.iter().map(Tile::bytes).sum::<usize>() + s.shown.iter().map(|s| s.alloc_size()).sum::<usize>() + s.spare.bytes()).sum::<usize>() + self.spare.bytes()
     }
 
     /// The canvases were drawn on, and nothing else has changed.

@@ -419,6 +419,7 @@ fn collect_layout_children_with_wrap(
     if let Some(display) = doc.nodes[container_node_id].display_style() {
         if display.is_none() {
             doc.iter_subtree_mut(container_node_id, |id, doc| doc.reset_node_scroll_state(id));
+            doc.hidden_nodes.push(container_node_id);
         } else if matches!(display.inside(), DisplayInside::Contents) {
             doc.reset_node_scroll_state(container_node_id);
         }
