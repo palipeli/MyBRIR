@@ -1405,10 +1405,15 @@ impl PageView {
         s.lives.borrow_mut().clear(off);
         s.slides.borrow_mut().clear(off);
         s.veils.borrow_mut().clear(off);
+        crate::tiles::empty_old(off);
         s.frame.take();
         s.room.take();
         if s.painter.borrow_mut().rest(true) {
             s.res.borrow().rest();
+        } else {
+            // The GPU is still at work on the last picture. Once more in a few seconds, or its memory would stay until the window is seen again.
+            RESTS.set(objc2::rc::Weak::from(self));
+            rest_later();
         }
         give_back_in(1);
     }
@@ -1478,6 +1483,10 @@ impl PageView {
         use objc2_io_surface::IOSurfaceLockOptions as Lock;
         let (s, size) = (self.ivars(), self.state().size.get());
         let (w, h) = ((size.width * size.scale).round() as usize, (size.height * size.scale).round() as usize);
+        // After some seconds at rest its commands are gone: then there is nothing to compare with.
+        if s.frame.borrow().rests() {
+            return Ok((0, 0, [0, 0], 0));
+        }
         let (frame, res, shown) = (s.frame.borrow(), s.res.borrow(), self.own_pixels());
         const SIDE: usize = 1024;
         let areas: Vec<_> = (0..h).step_by(SIDE).flat_map(|y| (0..w).step_by(SIDE).map(move |x| (x, y))).map(|(x, y)| kurbo::Rect::new(x as f64, y as f64, (x + SIDE).min(w) as f64, (y + SIDE).min(h) as f64)).collect();

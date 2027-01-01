@@ -1,7 +1,7 @@
 //! The page on the screen: tiles of memory shared with the GPU, which fills them. A changed tile is made anew in a
 //! spare one, which then takes its place, so nobody ever sees a half-drawn one. When it is spare again: `metal::Pool`.
 
-use std::time::Instant;
+use std::{cell::RefCell, time::Instant};
 
 use kurbo::Rect;
 use objc2::{rc::Retained, runtime::AnyObject};
@@ -192,6 +192,18 @@ pub fn empty(s: &IOSurfaceRef) {
 }
 
 pub fn surface(w: u32, h: u32) -> Option<CFRetained<IOSurfaceRef>> {
+    let s = made(w, h)?;
+    MADE.with_borrow_mut(|m| {
+        m.push(s.id());
+        if m.len() > 512 {
+            // Most of them are long gone.
+            m.retain(|id| IOSurfaceRef::lookup(*id).is_some());
+        }
+    });
+    Some(s)
+}
+
+fn made(w: u32, h: u32) -> Option<CFRetained<IOSurfaceRef>> {
     let n = |x: i64| -> CFRetained<CFType> { CFNumber::new_i64(x).into() };
     // SAFETY: constants of the framework.
     let keys: [&CFString; 4] = unsafe { [kIOSurfaceWidth, kIOSurfaceHeight, kIOSurfaceBytesPerElement, kIOSurfacePixelFormat] };
@@ -200,6 +212,29 @@ pub fn surface(w: u32, h: u32) -> Option<CFRetained<IOSurfaceRef>> {
     let d = CFDictionary::from_slices(&keys, &values);
     // SAFETY: the values have the types the keys ask for.
     unsafe { IOSurfaceRef::new(d.as_opaque()) }
+}
+
+thread_local! {
+    /// The numbers of the pictures that were made. They hold on to nothing.
+    static MADE: RefCell<Vec<IOSurfaceID>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Nobody sees the window and its own pictures have gone: what the window server still has of it is emptied. It gives an old picture up when
+/// it makes its next one of the window, and makes none while that is covered or closed: 6 to 20 MB stayed, and were ours to pay for.
+/// `at_once`: it is not on the screen at all. Else a little later, when a small picture has taken their place.
+pub fn empty_old(at_once: bool) {
+    let old = MADE.take();
+    let go = move || {
+        let old: Vec<_> = old.into_iter().filter_map(IOSurfaceRef::lookup).collect();
+        if std::env::var_os("MYBRIR_TIMES").is_some() {
+            println!("old pictures of the window: {}, {:.1} MB", old.len(), old.iter().map(|s| s.alloc_size()).sum::<usize>() as f64 / 1048576.0);
+        }
+        old.iter().for_each(|s| empty(s));
+    };
+    match dispatch2::DispatchTime::try_from(std::time::Duration::from_millis(500)) {
+        Ok(at) if !at_once => drop(dispatch2::DispatchQueue::main().after(at, go)),
+        _ => go(),
+    }
 }
 
 impl Tiles {
@@ -289,7 +324,8 @@ impl Tiles {
     /// The picture at a quarter of its size, 1.3 MB, as a layer. `tops`: what lies over it.
     pub fn small(&self, tops: &[Picture]) -> Option<Retained<CALayer>> {
         let (w, h) = ((self.size.0 as usize).div_ceil(K), (self.size.1 as usize).div_ceil(K));
-        let to = surface(w as u32, h as u32)?;
+        // Not with the others: it is what stays.
+        let to = made(w as u32, h as u32)?;
         let mut sums = vec![[0u16; 4]; w * h];
         let own: Vec<Picture> = self.pictures().collect();
         for p in own.iter().chain(tops) {

@@ -1503,6 +1503,9 @@ pub fn run(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated) {
     if std::env::var("MYBRIR_PART").as_deref() == Ok("surround") {
         return surround(app, view, dir, other, &part, &check);
     }
+    if std::env::var("MYBRIR_PART").as_deref() == Ok("reopened") {
+        return reopened(app, view, &check);
+    }
     if std::env::var("MYBRIR_PART").as_deref() == Ok("closed") {
         return closed(app, view, dir, &check);
     }
@@ -2567,6 +2570,38 @@ fn settled() -> f64 {
     usage().1
 }
 
+/// Closed and opened again many times, each time with another page: whole from its first moment, and its layers show what was drawn.
+fn reopened(app: &NSApplication, view: &PageView, check: &dyn Fn(bool, String)) {
+    let Some(window) = view.window() else { return };
+    wait(app, 1.0);
+    let mut wrong = Vec::new();
+    const ROUNDS: usize = 12;
+    for round in 0..ROUNDS {
+        window.orderOut(None);
+        view.put_away();
+        wait(app, 0.1);
+        let to = ["spatial", "analyze", "live", "mushra"][round % 4];
+        page(view, || id(&format!("uiTabBtn-{to}")).call("click", &[])).ok();
+        view.run();
+        // Not always as long: what the page does by its clocks falls before, into and after the opening.
+        wait(app, 0.05 + 0.07 * (round % 5) as f64);
+        crate::window::FRAMES.set(Some(Vec::new()));
+        view.bring_back();
+        window.orderBack(None);
+        wait(app, 0.12);
+        let running = view.layer().map_or(0, |l| crate::motion::running(&l));
+        let first = view.as_one();
+        wait(app, 0.5);
+        let later = view.as_one();
+        let frames = crate::window::FRAMES.take().map_or(0, |f| f.len());
+        let bad = |r: &Result<(usize, u32, [usize; 2], usize), String>| !matches!(r, Ok((off, far, ..)) if *off < 1000 && *far < 64 || *off == 0);
+        if running > 0 || bad(&first) || bad(&later) {
+            wrong.push(format!("{round} {to}: {running} movements, {first:?}, then {later:?}, {frames} frames"));
+        }
+    }
+    check(wrong.is_empty(), format!("closed and opened again {ROUNDS} times, whole at once: {wrong:?}"));
+}
+
 /// The closed window gives its picture's memory back, and comes up with all of it.
 fn closed(app: &NSApplication, view: &PageView, dir: &str, check: &dyn Fn(bool, String)) {
     let Some(window) = view.window() else { return };
@@ -2628,11 +2663,18 @@ fn closed(app: &NSApplication, view: &PageView, dir: &str, check: &dyn Fn(bool, 
     as_new(app, view, dir, "uncovered", true, check);
     wait(app, 4.0);
     let (before, pictures) = (settled(), view.pictures());
+    // `HOLD=before,after`: some seconds then, for `footprint`.
+    let hold = |when: &str| if std::env::var("HOLD").is_ok_and(|h| h.contains(when)) {
+        println!("holding {when}, process {}", std::process::id());
+        wait(app, 6.0);
+    };
+    hold("before");
     window.close();
     // Checks do not listen to macOS's notices.
     crate::window::put_away_later(view);
     wait(app, 4.0);
     let shut = settled();
+    hold("after");
     check(pictures > 5 << 20 && view.pictures() == 0 && gives(before, shut, pictures), format!("closed: {shut:.1} MB after {before:.1}, {:.1} of it pictures", pictures as f64 / 1048576.0));
     // Something changes meanwhile.
     page(view, || id("uiTabBtn-spatial").call("click", &[])).ok();
