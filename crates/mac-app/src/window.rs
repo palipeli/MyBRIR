@@ -406,7 +406,8 @@ impl PageView {
         let doc = self.ivars().doc.borrow();
         use cursor_icon::CursorIcon as C;
         let shape = match doc.get_cursor() {
-            Some(C::Pointer) => NSCursor::pointingHandCursor(),
+            // A Mac's buttons and menus keep the arrow; the hand is for links in text, of which there are hardly any.
+            Some(C::Pointer) => NSCursor::arrowCursor(),
             Some(C::Text) => NSCursor::IBeamCursor(),
             Some(C::Crosshair) => NSCursor::crosshairCursor(),
             Some(C::Grab) => NSCursor::openHandCursor(),

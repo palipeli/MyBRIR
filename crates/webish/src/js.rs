@@ -182,7 +182,7 @@ macro_rules! numbers {
     ($($name:ident $t:ty, $ty:expr;)*) => { $(
         impl $name {
             pub fn new_with_length(n: u32) -> $name {
-                $name(object::typed($ty, &vec![0.0; n as usize]))
+                $name(object::zeros($ty, n as usize))
             }
             /// Of an array's numbers, or a view of a whole buffer.
             pub fn new(v: &JsValue) -> $name {
@@ -193,7 +193,7 @@ macro_rules! numbers {
                     }
                     _ => match v.as_f64() {
                         Some(n) => $name::new_with_length(n as u32),
-                        None => $name(object::typed($ty, &object::items(v).iter().map(JsValue::number).collect::<Vec<_>>())),
+                        None => $name(object::typed_from($ty, v).unwrap_or_else(|| object::typed($ty, &object::items(v).iter().map(JsValue::number).collect::<Vec<_>>()))),
                     },
                 }
             }

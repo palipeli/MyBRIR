@@ -182,10 +182,44 @@ pub fn write(ty: Ty, b: &Bytes, at: usize, x: f64) {
     }
 }
 
+pub fn zeros(ty: Ty, len: usize) -> JsValue {
+    JsValue::new(Kind::Typed { ty, bytes: Rc::new(std::cell::RefCell::new(vec![0; len * ty.size()])), at: 0, len })
+}
+
 pub fn typed(ty: Ty, values: &[f64]) -> JsValue {
     let bytes: Bytes = Rc::new(std::cell::RefCell::new(vec![0; values.len() * ty.size()]));
     values.iter().enumerate().for_each(|(i, v)| write(ty, &bytes, i * ty.size(), *v));
     JsValue::new(Kind::Typed { ty, bytes, at: 0, len: values.len() })
+}
+
+/// The first numbers of one typed array into another, without a value for each on the way: for 4 MB of samples these were 90 MB.
+/// `None`: `from` is none.
+pub fn copy(from: &JsValue, (ty, bytes, at): (Ty, &Bytes, usize), most: usize) -> Option<()> {
+    let Some(Kind::Typed { ty: kind, bytes: source, at: start, len }) = from.kind() else { return None };
+    let n = most.min(*len);
+    if *kind == ty {
+        let size = n * ty.size();
+        if Rc::ptr_eq(source, bytes) {
+            bytes.borrow_mut().copy_within(*start..start + size, at);
+        } else {
+            bytes.borrow_mut()[at..at + size].copy_from_slice(&source.borrow()[*start..start + size]);
+        }
+    } else if Rc::ptr_eq(source, bytes) {
+        // They may lie on each other.
+        let values: Vec<f64> = (0..n).map(|i| read(*kind, source, start + i * kind.size())).collect();
+        values.iter().enumerate().for_each(|(i, v)| write(ty, bytes, at + i * ty.size(), *v));
+    } else {
+        (0..n).for_each(|i| write(ty, bytes, at + i * ty.size(), read(*kind, source, start + i * kind.size())));
+    }
+    Some(())
+}
+
+/// A new typed array with the numbers of another one.
+pub fn typed_from(ty: Ty, from: &JsValue) -> Option<JsValue> {
+    let Some(Kind::Typed { len, .. }) = from.kind() else { return None };
+    let bytes: Bytes = Rc::new(std::cell::RefCell::new(vec![0; len * ty.size()]));
+    copy(from, (ty, &bytes, 0), *len)?;
+    Some(JsValue::new(Kind::Typed { ty, bytes, at: 0, len: *len }))
 }
 
 /// `toFixed`: the exact value, halves away from zero.
@@ -335,6 +369,9 @@ fn built_in(this: &JsValue, kind: &Kind, key: &str) -> JsValue {
             "set" => method(|t, a| {
                 let Some(Kind::Typed { ty, bytes, at, len }) = t.kind() else { return Err(error("not a typed array")) };
                 let offset = place(&arg(a, 1), *len, 0);
+                if copy(&arg(a, 0), (*ty, bytes, at + offset * ty.size()), len - offset).is_some() {
+                    return Ok(JsValue::Undefined);
+                }
                 for (i, v) in items(&arg(a, 0)).iter().enumerate().take(len - offset) {
                     write(*ty, bytes, at + (offset + i) * ty.size(), v.number());
                 }

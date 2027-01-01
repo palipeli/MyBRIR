@@ -23,6 +23,24 @@ mod tests {
 
     use super::{object::*, promise, time, value::*};
 
+    /// Between typed arrays of any kinds, and within one: as if each number had gone by itself.
+    #[test]
+    fn typed_arrays_copy_as_single_numbers_do() {
+        use crate::{js::*, object::items};
+        let all = |v: &JsValue| items(v).iter().map(JsValue::number).collect::<Vec<_>>();
+        let f = Float32Array::from(&[1.5f32, -2.0, 300.25, 4.0, 5.0][..]);
+        let plain = JsValue::array(items(&f.clone().into()));
+        assert_eq!(all(&Uint8Array::new(&f.clone().into()).into()), all(&Uint8Array::new(&plain).into()));
+        assert_eq!(all(&Float64Array::new(&f.clone().into()).into()), [1.5, -2.0, 300.25, 4.0, 5.0]);
+        assert_eq!(all(&Float32Array::new(&f.clone().into()).into()), [1.5, -2.0, 300.25, 4.0, 5.0]);
+        let to = Float32Array::new_with_length(4);
+        to.set(&f.subarray(1, 4).into(), 1);
+        assert_eq!(all(&to.clone().into()), [0.0, -2.0, 300.25, 4.0]);
+        // It lies on itself.
+        f.set(&f.subarray(0, 3).into(), 1);
+        assert_eq!(all(&f.into()), [1.5, 1.5, -2.0, 300.25, 5.0]);
+    }
+
     #[test]
     fn numbers_print_and_round_as_in_javascript() {
         for (x, s) in [(1.0, "1"), (0.1, "0.1"), (-0.0, "0"), (1e21, "1e+21"), (1.5e-7, "1.5e-7"), (123456789.25, "123456789.25"), (f64::NAN, "NaN")] {

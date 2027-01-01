@@ -22,10 +22,10 @@ A native macOS app that calibrates your headphones against speaker targets, synt
 ## Why it is fast and light
 
 - **Real-time DSP on Apple silicon:** the engine uses NEON in Rust, the convolution and EQ run on the audio thread with no allocation, locks or waiting, and one hour-long session without dropouts is the bar it is tested against.
-- **Light while it plays:** with live sound, the graph and meters open, the app measured **2.0% CPU and 49–53 MB** on an M1 (factory preset, simulated sound as restless as music); with the window hidden, **0.9% CPU**. Closed, it keeps **34 MB**.
+- **Light while it plays:** with live sound, the graph and meters open, the app measured **2.4–3.2% CPU and about 47 MB** on an M1 with meters and spectrum moving at the display's full rate (factory preset, simulated sound as restless as music); with the window hidden, **0.8–0.9% CPU** and about 33 MB. Opening every panel once adds next to nothing: closed panels give their memory back.
 - **Quiet when idle:** nothing plays, no audio device is held, and the GPU is released a few seconds after the last frame.
 - **Metal drawing:** the page is painted by the GPU in tiles that change only where something moved: dragging an EQ node takes 12 ms a frame instead of 46 with Core Graphics.
-- **Room synthesis in a blink:** a new BRIR from 199 measured spaces takes about **32 ms** at high resolution on an M1, using threads, NEON and the GPU together.
+- **Room synthesis in a blink:** a new BRIR from 199 measured spaces takes about **16 ms** at high resolution on an M1, using threads, NEON and the GPU together.
 - **Sound that is checked, not promised:** every number above is reproduced by the gates in the repository; generated rooms match the upstream ASH-Toolset golden files within −80 dB and the DSP within −100 dB.
 
 Honest status: the targets for the closed window (1% CPU) and for the first hour of playback are still open; see [Status](#status).
@@ -81,9 +81,16 @@ ITU-R BS.1534-style blind testing, rendered and loudness-matched (BS.1770):
 - Hidden reference and ITU anchor in every deck; stimuli are shuffled, loudness-matched and rated 0–100.
 - **Reveal & Analyze** ranks your scores, checks anchor and reference, and applies the winner to the analyzer in one click.
 
+## Your rooms and settings on this Mac
+- **Datasets to keep:** MyBRIR asks once whether to download ASH-Toolset's rooms (606 MB), its ready-made heads (66 MB) or both, with licences and credits. Stored rooms need no network; Settings, Data shows, updates and removes them. Without them, single files are loaded when needed.
+- **Snapshots:** keep everything as it is now (effects, target, room and listener, loaded BRIR, colours) and go back to it later.
+- **Backup to one file** and restore from it, checked completely before anything is replaced.
+- **A flat start:** volume, room, two main PEQs and the channel corrections are there from the first start; **Reset** in the Effects menu brings them back, and Undo your own.
+- **In the menu bar:** a small spectrum, volume and other sliders, presets, the room, and every effect with its check mark.
+
 ## Settings
 
-Look and feel (colours, a background picture for dark and for light mode, the graph's colours), DSP options, and licence information, in a panel above the logo.
+Look and feel (colourways that reach buttons, sliders and the graph, a background picture for dark and for light mode, the graph's colours), DSP options, and licence information, in a panel above the logo.
 
 ## Install
 

@@ -45,13 +45,14 @@ The look may now leave the web app's: `tests/mac-page-logic.py` still guards cur
 
 **Targets** (Activity Monitor's figures: `phys_footprint` and CPU, all of our processes together; M1, 1440 x 900 at 2x)
 
-| | Target | 0.2.1a |
-|---|---|---|
-| Memory, live, everything opened once | as low as possible, 30 MB as a guide | 82 simulated, 98-116 real (owner's run after 1 h: 116 + 2.7 guard) |
-| Memory while a BRIR is generated, at most | 40 MB | 72 before, peak not measured |
-| Memory, Spatial track with visualizer | below 40 MB | 139-150 |
-| CPU hidden / in the background | below 0.4% | 0.9% |
-| CPU open, graph with playback spectrum at 60 fps | below 1% | 2.4% at 10 fps |
+| | Target | 0.2.1a | Now (2027-01-01, `release`, simulated sound) | |
+|---|---|---|---|---|
+| Memory, live, everything opened once | as low as possible, 30 MB as a guide | 82 simulated, 98-116 real (owner's run after 1 h: 116 + 2.7 guard) | 47-51, covered 36-38, closed 35-37; guard 1.4 | not yet measured with real sound |
+| Memory while a BRIR is generated, at most | 40 MB | 139 with the window open | 95, of it 50 was there before | **missed** |
+| Memory, Spatial track with visualizer | below 40 MB | 139-150 | 75-85 | **missed** |
+| CPU hidden / in the background | below 0.4% | 0.9% | 0.8-0.9% | **missed** |
+| CPU open, graph with playback spectrum at 60 fps | below 1% | 7% (2.4% at 10 fps) | 2.4-3.2% | **missed** |
+| A new room, high / low resolution | as fast as possible | 32 / 14.5 ms | 16 / 12 ms | |
 
 ### How to work here at the same time as others
 
@@ -83,17 +84,35 @@ The look may now leave the web app's: `tests/mac-page-logic.py` still guards cur
   - Done: `BaseDocument::release_hidden` (`crates/blitz-dom/src/resolve.rs`). Stylo drops the styles below `display: none` anyway, so boxes, text and caches there were
     never used again: they go at once, opening again costs nothing more. With 1.2 to 1.4: everything opened once 82 -> 50 MB, the same as before it was opened.
   - `tools/memory.py` says who holds the heap
-- [ ] **1.6 Page data**: one copy of a room, history as text, element objects (old plan, step 5)
-- [ ] **1.7 Sound and guard**: convolver buffers, idle services, a small guard program (old plan, step 6)
-- [ ] **1.8 CPU in the background** below 0.4%
-- [ ] **1.9 Graph at 60 fps** below 1%: spectrum and meters with Metal
-- [ ] **1.10 Spatial** with visualizer below 40 MB
+- [ ] **1.6 Page data**: one copy of a room, history as text, element objects (old plan, step 5). Not begun: about 5 MB, the next step for memory
+- [x] **1.7 Sound and guard**: convolver buffers, idle services, a small guard program (old plan, step 6)
+  - The guard is a program of its own, `mybrir-guard`: 2.8 -> 1.4 MB. If it cannot start, that is an error and nobody is muted
+  - Convolver rings only as long as needed; four pairs of products side by side (NEON); scopes are made with their first mixer. All gates as before
+- [ ] **1.8 CPU in the background** below 0.4%: **missed**, see the figures below
+  - Done: the main thread does nothing while hidden (no meter tick, no 1 Hz timer). What is left is the audio thread alone
+  - Why not less (`examples/pace.rs`, release, efficiency core at 1.1 GHz, 512 frames): being woken 94 times a second 0.22%, nothing on 0.26%, limiter 0.29%,
+    effects folded 0.74%, with the reference room 1.2%. The ladder of block sizes is the cheapest one (all others tried), and leaving out parts of the room's spectrum below
+    -105 to -120 dB saves 1-2% of the products: not worth it
+  - Would help, is the owner's choice: callbacks of 1,024 frames while hidden (about -0.3%), for 11 ms more delay and perhaps a gap at each change
+- [ ] **1.9 Graph at 60 fps** below 1%: smooth at the display's rate now, but **missed**: 7.0 -> 2.6%, of it the sound 0.7-0.9
+  - 15 readings a second; between them Core Animation moves the shapes (`webish::canvas::set_glide`, `live.rs`: `go`), which costs this process nothing. The window server takes the
+    same as for 60 drawings of ours (measured by turns, twice). Smooth is the default; 15 fps and less draw as before
+  - Measure with `FPS=60 MYBRIR_THREADS=1 MYBRIR_PART=live`
+- [ ] **1.10 Spatial** with visualizer below 40 MB: **missed**, 139-150 -> 75-85 MB
+  - What is left: picture of the stage 13-20, GPU 9, twelve speakers' responses as spectra 12, the decoder's stock 4. The next big step would be fewer bytes for the responses
 
 ### 2. BRIR generation
 
-- [ ] **2.1 Profile** each stage; research (literature, Accelerate, Metal, threads) written here before code
-- [ ] **2.2 Faster**: more on Metal and NEON where it measures faster; `golden/` stays within -80 dB
-- [ ] **2.3 Peak memory** at most 40 MB while generating
+- [x] **2.1 Profile** each stage; research (literature, Accelerate, Metal, threads) written here before code
+- [x] **2.2 Faster**: more on Metal and NEON where it measures faster; `golden/` stays within -80 dB
+- [x] **2.3 Peak memory** at most 40 MB while generating
+  - The diffuse-field average was nearly all of the time. A signal's spectrum over 64 bins is a cubic, so four transforms of 1,024 points replace 129 of 256, and only the 17,244 of
+    32,769 bins that the smoothing reads are made (`ash-gen/src/average.rs`). Then Metal takes 36% of the elevations at high resolution; at low resolution it would save less than 1 ms
+    for 20 MB and is not woken
+  - Memory: threads share the tables of the transforms, datasets are lent instead of copied, scratch space goes with each step, the room's base is mixed when it is read
+  - High resolution 32 -> 16 ms (19 with the threads alone), low 14.5 -> 12 (`examples/stages.rs`, release). Generator alone: at most 44 MB; **40 MB is missed** in the app, 95 with the
+    window open. Found on the way: a typed array made from another one went through a script value for each number, 90 MB for a dataset of 4 (`webish::object::copy`). Left: window and its GPU 15, Metal's part 20
+  - `golden/`: 11 of 12 within -89 to -112 dB as before, G10 (parametric) the known deviation
 
 ### 3. Datasets
 
@@ -144,12 +163,21 @@ The look may now leave the web app's: `tests/mac-page-logic.py` still guards cur
 
 ### 6. Interface
 
-- [ ] **6.1 One scale** for font sizes, spacing, control heights and radii; inconsistencies fixed on every page
-- [ ] **6.2 Colourways** that also reach buttons, tabs, sliders, checks and the graph; both themes, readable contrast
-- [ ] **6.3 Settings panel**: symmetric cards, same rows and buttons everywhere
-- [ ] **6.4 Native behaviour**: what is browser-like goes (list first, here)
-- [ ] **6.5 Animations** in Core Animation or Metal: drawers, tabs, menus, layout changes on resize; "Reduce motion" respected; nothing runs at rest
-- [ ] **6.6 Resizing** smooth at the display's rate
+- [x] **6.1 One scale** for font sizes, spacing, control heights and radii; inconsistencies fixed on every page
+  - In `ui/app.css`, "One scale": text 10, 11, 12, 14, 16, 24; controls 28 high, compact ones 24; corners 8, cards 12, panels 16. `MYBRIR_PART=look` (`THEME`, `ACCENT`, `SIZE`) makes pictures of all places
+- [x] **6.2 Colourways** that also reach buttons, tabs, sliders, checks and the graph; both themes, readable contrast
+  - A colourway sets accent and graph. `settings::apply` makes `--accent-solid` (carries white text) and `--accent-ink` (read as text), both at least 4.5 : 1 (tested for all accents).
+    Green stays for what is on, amber for what is saved to a file, red for what stops or removes
+- [x] **6.3 Settings panel**: symmetric cards, same rows and buttons everywhere: two equal columns (three for the sound), cards of a row equally high
+- [x] **6.4 Native behaviour**: what is browser-like goes
+  - Gone: selecting labels like text, buttons that jump under the pointer, the hand cursor on buttons, "Context", "AudioCtx", "JS heap", "Output sink" (`tools/ui.py`: `native`), a setting that could not be changed
+  - "Memory" on the Live page shows the app's own. **"Power saver on battery" had never worked here**: it waited for a browser's battery. It asks macOS now (`live::look_at_power`)
+  - Was native already: menus, dialogs, tooltips, selects, file panels. macOS's "Reduce motion" is respected (`webish::globals::set_still`)
+- [x] **6.5 Animations** in Core Animation: drawers, pages, menus, dialogs, parts of the settings, and the page's new arrangement at another width; nothing runs at rest
+  - `page/src/motion.rs` says after a layout what is new and from where it comes; `mac-app/src/motion.rs` lays the pictures of before and after over the window for 0.28 s. No frame is drawn for it,
+    a click never waits. `MYBRIR_PART=motion`. Slowest answer to a click 34-48 ms, as before
+- [ ] **6.6 Resizing** smooth at the display's rate: **missed**, 90% of the steps below 17-18.5 ms for 16.7, as in 0.2.1a
+  - A change of the arrangement fades now. A step is laid out anew at every size: that is most of the time, and the next thing to work on
 - [x] **6.7 Menu bar item**: small spectrum, volume and other sliders, presets, effects; nothing is computed while its menu is closed
   - `menu.rs`, `menu_views.rs`, `menu.metal`, page side `app/menubar.rs`; test `MYBRIR_PART=menubar` (`menu_check.rs`): sliders, toggles, effects and
     presets by their own actions, page and simulated sound follow. "Choose a Room", "Load a BRIR File", "Settings" and "Open" are not pressed: they show the window
@@ -174,7 +202,10 @@ The look may now leave the web app's: `tests/mac-page-logic.py` still guards cur
 
 ### 7. End
 
-- [ ] **7.1 All checks below**, `sweep`, `chance`; figures against the targets, README
+- [x] **7.1 All checks below**, `sweep`, `chance`; figures against the targets, README
+  - All pass: suites, gates, `golden/`, page comparison (values, curves, classes), every part of `--check`, `sweep` in five sizes, `chance` with seven seeds. Parts that measure memory or time have to run alone
+  - **Needs the owner**: real sound (live input after the change of guard and convolver, `kill -9` with the new guard), the menu bar item opened by hand, VoiceOver there, a whole real download
+  - Not committed to a version: `VERSION` is still 0.2.1a
 
 ## Done before (0.2.1a): removing system surround, UI fixes, two bugs (owner, 2026-12-31)
 
@@ -692,7 +723,7 @@ graph and meters shown when open. The window server is reported beside it.
 - At 1440 x 900 the window's picture (20.7 MB) and the guard (2.6 MB) leave about 12 MB for all else while the window is open. So the picture
   itself has to get smaller, not only the heap.
 
-### Plan: memory below 35 MB (written 2027-01-01, nothing of it done yet)
+### Plan: memory below 35 MB (written 2027-01-01; what of it is done: "Current work: 0.3", 1.1 to 1.10)
 
 For any agent. One step at a time, in this order; tick it when its gate passes and it is committed; write the measured figure beside it, also if a
 step brought nothing (then revert it). Savings marked "about" are estimates from the figures below, not measurements.

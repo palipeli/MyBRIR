@@ -2369,6 +2369,48 @@ fn memory(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated, ch
     crate::sweep::open_all(app, view);
     let opened = stage("live, all was opened once", 6.0);
 
+    // The largest footprint while a room is loaded and made, the window open and the sound on.
+    let most = || {
+        extern "C" {
+            fn proc_pid_rusage(pid: i32, flavor: i32, info: *mut u64) -> i32;
+            fn proc_reset_footprint_interval(pid: i32) -> i32;
+        }
+        let (mut u, pid) = ([0u64; 64], std::process::id() as i32);
+        // SAFETY: larger than `rusage_info_v4`.
+        unsafe {
+            proc_pid_rusage(pid, 4, u.as_mut_ptr());
+            proc_reset_footprint_interval(pid);
+        }
+        u[35] as f64 / 1048576.0
+    };
+    most();
+    // `TIMELINE=1`: how it goes up and down.
+    if std::env::var_os("TIMELINE").is_some() {
+        // Time for `sample` to begin.
+        println!("process {}", std::process::id());
+        wait(app, 3.0);
+        std::thread::spawn(|| {
+            let begun = Instant::now();
+            let mut last = 0.0;
+            while begun.elapsed().as_secs_f64() < 4.0 {
+                let now = usage().1;
+                if (now - last).abs() > 1.5 {
+                    println!("     {:>6.0} ms {now:>6.1} MB", begun.elapsed().as_secs_f64() * 1e3);
+                    last = now;
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        });
+    }
+    page(view, || {
+        id("ashSpaceSelect").set("value", "AS-015");
+        ["input", "change"].iter().for_each(|k| drop(id("ashSpaceSelect").call("dispatchEvent", &[webish::dom::event(k, true)])));
+    });
+    view.run();
+    wait(app, 4.0);
+    println!("     while a room is made, at most                {:>9.1}", most());
+    stage("live, 20 s after that", 20.0);
+
     press("#liveInputToggleBtn");
     let song = format!("{dir}/spatial.ec3");
     let one = std::fs::read(format!("{root}/tests/joc/joc.lifecycle.ec3")).unwrap_or_default();
