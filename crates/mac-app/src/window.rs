@@ -934,6 +934,11 @@ impl PageView {
         }
     }
 
+    /// Bytes of all pictures of the window, for checks.
+    pub fn pictures(&self) -> usize {
+        self.ivars().tiles.borrow().bytes() + self.ivars().lives.borrow().bytes()
+    }
+
     pub fn state(&self) -> &Rc<State> {
         self.ivars()
     }

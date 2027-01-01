@@ -50,6 +50,25 @@ pub fn usage() -> (f64, f64) {
     ((u[2] + u[3]) as f64 * base[0] as f64 / base[1] as f64 / 1e9, u[9] as f64 / 1048576.0)
 }
 
+/// The heap: MB in use, and held for later.
+fn heap() -> (f64, f64) {
+    #[repr(C)]
+    #[derive(Default)]
+    struct Statistics {
+        blocks: u32,
+        used: usize,
+        most: usize,
+        held: usize,
+    }
+    extern "C" {
+        fn malloc_zone_statistics(zone: *mut std::ffi::c_void, to: *mut Statistics);
+    }
+    let mut s = Statistics::default();
+    // SAFETY: no zone stands for all of them; the structure is the one of `malloc/malloc.h`.
+    unsafe { malloc_zone_statistics(std::ptr::null_mut(), &mut s) };
+    (s.used as f64 / 1048576.0, s.held as f64 / 1048576.0)
+}
+
 const TOOLSET: &str = "https://raw.githubusercontent.com/ShanonPearce/ASH-Toolset/";
 
 /// `fetch` from a local copy of ASH-Toolset's `data/`, for checks without a network.
@@ -1477,6 +1496,9 @@ pub fn run(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated) {
         println!("seen");
         return;
     }
+    if std::env::var("MYBRIR_PART").as_deref() == Ok("memory") {
+        return memory(app, view, dir, other, &check);
+    }
     if std::env::var("MYBRIR_PART").as_deref() == Ok("resize") {
         return resize(app, view, dir, &check);
     }
@@ -2274,6 +2296,91 @@ let end = page(view, || id("rail").call("getBoundingClientRect", &[]).unwrap_or_
 }
 
 /// The closed window gives its picture's memory back, and comes up with all of it.
+/// Memory after each stage of a use of all there is, about a minute. Each figure is taken when the window has been at rest for some seconds.
+/// Take no pictures here: they add 20 MB each. `STAGE_HOLD=NAME` holds in a stage for a minute, for `footprint` and the like.
+fn memory(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated, check: &dyn Fn(bool, String)) {
+    let Some(window) = view.window() else { return };
+    let root = project();
+    let data = format!("{root}/target/ash-data/8e36665b24880e4abd73f6dd924f1d839a2aab0e/data");
+    if !std::path::Path::new(&data).exists() {
+        return check(false, "the memory part needs the datasets: run tests/ash-golden.sh once".into());
+    }
+    let hold = std::env::var("STAGE_HOLD").unwrap_or_default();
+    println!("     {:<44} {:>9} {:>11} {:>10} {:>9}", "stage, MB", "footprint", "heap in use", "heap held", "pictures");
+    let stage = |name: &str, seconds: f64| {
+        wait(app, seconds);
+        let ((used, held), all) = (heap(), usage().1);
+        println!("     {name:<44} {all:>9.1} {used:>11.1} {held:>10.1} {:>9.1}", view.pictures() as f64 / 1048576.0);
+        if !hold.is_empty() && name.contains(&hold) {
+            println!("holding, process {}", std::process::id());
+            wait(app, 60.0);
+        }
+        all
+    };
+    let press = |what: &str| {
+        page(view, || webish::dom::document().call("querySelector", &[what.into()]).unwrap_or_default().call("click", &[])).ok();
+        view.run();
+        wait(app, 0.25);
+    };
+    page(view, || {
+        webish::net::set_network(move |url| local(&data, url));
+        // The room of the owner's kind: 26,000 frames.
+        let folder = format!("{root}/test_suite");
+        let room = std::fs::read_dir(folder).ok().and_then(|d| d.flatten().map(|f| f.path()).find(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("BRIR"))));
+        let bytes = room.and_then(|p| std::fs::read(p).ok()).unwrap_or_default();
+        if let Some(field) = webish::dom::node_of(&id("brirFileInput")) {
+            webish::dom::give_files(field, vec![webish::files::file("room.wav", "audio/wav", bytes)]);
+        }
+    });
+    view.run();
+    stage("at rest, with a room", 5.0);
+    other.plays.store(true, Relaxed);
+    other.lively.store(true, Relaxed);
+    press("#liveInputToggleBtn");
+    let live = stage("live, graph and meters", 6.0);
+    crate::sweep::open_all(app, view);
+    let opened = stage("live, all was opened once", 6.0);
+
+    press("#liveInputToggleBtn");
+    let song = format!("{dir}/spatial.ec3");
+    let one = std::fs::read(format!("{root}/tests/joc/joc.lifecycle.ec3")).unwrap_or_default();
+    check(!one.is_empty() && std::fs::write(&song, one.repeat(5)).is_ok(), "a track for Spatial".into());
+    page(view, || {
+        id("ashSpaceSelect").set("value", "AS-043");
+        ["input", "change"].iter().for_each(|k| drop(id("ashSpaceSelect").call("dispatchEvent", &[webish::dom::event(k, true)])));
+    });
+    press("#uiTabBtn-spatial");
+    let (x, y) = place(view, "spatialSpeakerStage", 0.5, 0.5);
+    view.files_at(Some(CGPoint { x, y }), Some(vec![song.into()]));
+    wait(app, 1.0);
+    let plays = || page(view, || !id("spatialPauseIcon").get("className").text().split(' ').any(|c| c == "hidden"));
+    press("#spatialPlayPauseBtn");
+    let end = Instant::now() + Duration::from_secs(20);
+    while !plays() && Instant::now() < end {
+        wait(app, 0.05);
+    }
+    check(plays(), "Spatial plays".into());
+    let spatial = stage("Spatial plays, its stage in view", 6.0);
+    press("#spatialPlayPauseBtn");
+    check(!plays(), "Spatial has stopped".into());
+    stage("Spatial stopped", 5.0);
+    press("#uiTabBtn-analyze");
+    press("#liveInputToggleBtn");
+    let back = stage("live, back on the graph", 6.0);
+    // As macOS says it when another window covers this one.
+    crate::system::seen(view, false, false);
+    let covered = stage("live, covered", 10.0);
+    crate::system::seen(view, true, true);
+    let again = stage("live, uncovered", 6.0);
+    window.close();
+    crate::window::put_away_later(view);
+    let closed = stage("live, closed", 5.0);
+    view.bring_back();
+    window.orderBack(None);
+    stage("live, shown again", 5.0);
+    println!("memory: live {live:.0}, all opened {opened:.0}, Spatial {spatial:.0}, back {back:.0}, covered {covered:.0}, uncovered {again:.0}, closed {closed:.0} MB");
+}
+
 fn closed(app: &NSApplication, view: &PageView, dir: &str, check: &dyn Fn(bool, String)) {
     let Some(window) = view.window() else { return };
     wait(app, 4.0);

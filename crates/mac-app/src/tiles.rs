@@ -107,6 +107,10 @@ impl Tiles {
         empty
     }
 
+    pub fn bytes(&self) -> usize {
+        self.tiles.iter().filter_map(|t| t.surface.as_ref()).map(|s| s.alloc_size()).sum::<usize>() + self.spare.bytes()
+    }
+
     /// Nobody sees the window: all pictures go.
     pub fn clear(&mut self) {
         self.tiles.drain(..).for_each(|t| t.layer.removeFromSuperlayer());

@@ -906,6 +906,10 @@ impl Pool {
         list.drain(..more);
     }
 
+    pub fn bytes(&self) -> usize {
+        self.0.0.borrow().iter().map(|(s, _)| s.alloc_size()).sum()
+    }
+
     fn put(&self, surface: CFRetained<IOSurfaceRef>) {
         self.0.0.borrow_mut().push((surface, Instant::now()));
         self.keep(self.0.1.get());

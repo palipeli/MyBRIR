@@ -295,6 +295,10 @@ impl Lives {
         }
     }
 
+    pub fn bytes(&self) -> usize {
+        self.all.iter().map(|s| s.top.iter().map(|t| &t.surface).chain(&s.shown).map(|s| s.alloc_size()).sum::<usize>() + s.spare.bytes()).sum()
+    }
+
     /// The canvases were drawn on, and nothing else has changed.
     pub fn show(&mut self, res: &Resources, painter: &mut Painter) {
         CATransaction::begin();

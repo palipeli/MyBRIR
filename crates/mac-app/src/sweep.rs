@@ -261,6 +261,31 @@ fn calm(app: &NSApplication, view: &PageView) {
     wait(app, 0.15);
 }
 
+/// Every page, drawer, tab and menu once, Settings with all of its pages, then the graph.
+pub fn open_all(app: &NSApplication, view: &PageView) {
+    for (tab, steps) in PLACES {
+        for step in steps {
+            click(view, if step.is_empty() { format!("#uiTabBtn-{tab}") } else { step.to_string() }.as_str());
+            wait(app, 0.2);
+            match front(view) {
+                "#settingsSection" => {
+                    let pages = page(view, || list(&id("settingsPages"), "button").len());
+                    for i in (0..pages).rev() {
+                        page(view, || list(&id("settingsPages"), "button")[i].call("click", &[])).ok();
+                        view.run();
+                        wait(app, 0.2);
+                    }
+                    click(view, "#settingsClose");
+                }
+                "body" => {}
+                _ => click(view, step),
+            }
+            wait(app, 0.05);
+        }
+    }
+    click(view, "#uiTabBtn-analyze");
+}
+
 pub fn sweep(app: &NSApplication, view: &PageView, dir: &str, check: &dyn Fn(bool, String)) {
     let Some(window) = view.window() else { return };
     let old = (view.bounds().size.width, view.bounds().size.height);
