@@ -3,18 +3,27 @@
 
 use std::{f32::consts::TAU, sync::{atomic::{AtomicBool, AtomicU64, Ordering::Relaxed}, Arc}, thread::JoinHandle, time::{Duration, Instant}};
 
-use crate::{follow::{Output, Permission, Pulse, System}, mixer::Mixer};
+use crate::{follow::{App, Apps, Capture, Output, Permission, Pulse, System}, mixer::Mixer};
 
 pub const LEVEL: f32 = 0.25;
 const RATE: f64 = 48000.0;
 
 /// `plays`: the other app plays. `lively`: not the sine but something as restless as music, for what
-/// drawing the meters costs.
+/// drawing the meters costs. `gone`: the headphones are not connected.
 #[derive(Clone, Default)]
 pub struct Simulated {
     pub plays: Arc<AtomicBool>,
     pub lively: Arc<AtomicBool>,
+    pub gone: Arc<AtomicBool>,
+    /// Highest sample of the last block that went to the device, f32 bits.
+    pub out: Arc<AtomicU64>,
+    /// What the last route was opened for.
+    pub opened: Arc<std::sync::Mutex<Option<(Capture, String)>>>,
 }
+
+/// The apps of this Mac without sound. The first one is the other app that plays.
+const APPS: [(&str, &str); 5] = [("com.apple.Music", "Music"), ("com.apple.podcasts", "Podcasts"), ("com.apple.QuickTimePlayerX", "QuickTime Player"), ("com.apple.Safari", "Safari"), ("com.apple.TV", "TV")];
+const DEVICES: [(u32, &str, &str); 2] = [(1, "simulated", "Simulated output"), (2, "simulated-headphones", "Simulated headphones")];
 
 /// Noise through a low pass, louder and softer with a beat, other on each side.
 struct Lively {
@@ -37,27 +46,32 @@ impl Lively {
 pub struct Running {
     stop: Arc<AtomicBool>,
     calls: Arc<AtomicU64>,
+    /// Nanoseconds that the calls took, and frames of one.
+    busy: Arc<AtomicU64>,
+    block: usize,
     thread: Option<JoinHandle<()>>,
 }
 
 impl Running {
     /// Calls as a device would, and throws the sound away.
     fn new(block: usize, mut call: impl FnMut(&mut [f32], &mut [f32]) + Send + 'static) -> Running {
-        let (stop, calls) = (Arc::<AtomicBool>::default(), Arc::<AtomicU64>::default());
-        let (stopped, called) = (stop.clone(), calls.clone());
+        let (stop, calls, busy) = (Arc::<AtomicBool>::default(), Arc::<AtomicU64>::default(), Arc::<AtomicU64>::default());
+        let (stopped, called, worked) = (stop.clone(), calls.clone(), busy.clone());
         let thread = std::thread::Builder::new().name("simulated device".into()).spawn(move || {
             let (mut left, mut right, begun) = (vec![0.0; block], vec![0.0; block], Instant::now());
             for n in 1u64.. {
                 if stopped.load(Relaxed) {
                     break;
                 }
+                let at = Instant::now();
                 call(&mut left, &mut right);
+                worked.fetch_add(at.elapsed().as_nanos() as u64, Relaxed);
                 called.fetch_add(1, Relaxed);
                 let due = Duration::from_secs_f64(n as f64 * block as f64 / RATE);
                 std::thread::sleep(due.saturating_sub(begun.elapsed()));
             }
         });
-        Running { stop, calls, thread: Some(thread.expect("a thread")) }
+        Running { stop, calls, busy, block, thread: Some(thread.expect("a thread")) }
     }
 }
 
@@ -76,15 +90,24 @@ impl System for Simulated {
         Permission::Granted
     }
     fn ask(&mut self) {}
-    fn output(&mut self) -> Result<Output, String> {
-        Ok(Output { id: 1, uid: "simulated".into(), name: "Simulated output".into(), rate: RATE })
+    fn output(&mut self, wished: Option<&(String, String)>) -> Result<Output, String> {
+        let uid = wished.map_or(DEVICES[0].1, |w| &w.0);
+        self.outputs().0.into_iter().find(|o| o.uid == uid).ok_or_else(|| format!("{} is not connected.", wished.map_or("It", |w| &w.1)))
     }
-    fn others_play(&mut self) -> bool {
-        self.plays.load(Relaxed)
+    fn others_play(&mut self, apps: &Apps) -> bool {
+        self.plays.load(Relaxed) && apps.takes(APPS[0].0)
     }
-    fn open(&mut self, output: &Output, block: usize, make: &mut dyn FnMut(f64, usize) -> Result<Mixer, String>) -> Result<Running, String> {
+    fn apps(&mut self) -> Vec<App> {
+        APPS.iter().enumerate().map(|(i, (id, name))| App { id: (*id).into(), name: (*name).into(), plays: i == 0 && self.plays.load(Relaxed) }).collect()
+    }
+    fn outputs(&mut self) -> (Vec<Output>, Option<String>) {
+        let there = if self.gone.load(Relaxed) { 1 } else { 2 };
+        (DEVICES[..there].iter().map(|(id, uid, name)| Output { id: *id, uid: (*uid).into(), name: (*name).into(), rate: RATE }).collect(), Some(DEVICES[0].1.into()))
+    }
+    fn open(&mut self, capture: &Capture, output: &Output, block: usize, make: &mut dyn FnMut(f64, usize) -> Result<Mixer, String>) -> Result<Running, String> {
+        *self.opened.lock().unwrap() = Some((capture.clone(), output.name.clone()));
         let mut mixer = make(output.rate, block)?;
-        let lively = self.lively.clone();
+        let (lively, out) = (self.lively.clone(), self.out.clone());
         // A second of each, made before: making it is not to count as our work.
         let (mut music, mut n) = (Lively { seed: 7, low: [0.0; 2] }, 0);
         let noise: Vec<[f32; 2]> = (0..48000).map(|i| music.next(i)).collect();
@@ -96,10 +119,12 @@ impl System for Simulated {
                 n = (n + 1) % from.len();
             }
             mixer.process(left, right);
+            out.store(left.iter().chain(&*right).fold(0f32, |m, x| m.max(x.abs())).to_bits().into(), Relaxed);
         }))
     }
     fn pulse(&mut self, route: &mut Running) -> Pulse {
-        Pulse { calls: route.calls.load(Relaxed), peak: LEVEL, delay: [30.0, 20.0] }
+        let calls = route.calls.load(Relaxed);
+        Pulse { calls, peak: LEVEL, delay: [30.0, 20.0], busy: route.busy.load(Relaxed) as f64 / 1e9, sound: (calls * route.block as u64) as f64 / RATE, gaps: 0 }
     }
     fn guard(&mut self, _: Option<&str>) -> Result<(), String> {
         Ok(())
@@ -117,18 +142,18 @@ impl System for Tracks {
         Permission::Granted
     }
     fn ask(&mut self) {}
-    fn output(&mut self) -> Result<Output, String> {
+    fn output(&mut self, _: Option<&(String, String)>) -> Result<Output, String> {
         Ok(Output { id: 1, uid: "simulated".into(), name: "Simulated output".into(), rate: RATE })
     }
-    fn others_play(&mut self) -> bool {
+    fn others_play(&mut self, _: &Apps) -> bool {
         self.0.playing()
     }
-    fn open(&mut self, output: &Output, block: usize, make: &mut dyn FnMut(f64, usize) -> Result<Mixer, String>) -> Result<Running, String> {
+    fn open(&mut self, _: &Capture, output: &Output, block: usize, make: &mut dyn FnMut(f64, usize) -> Result<Mixer, String>) -> Result<Running, String> {
         let mut feed = self.0.feed(output.rate, make(output.rate, block)?);
         Ok(Running::new(block, move |left, right| feed.play(left, right)))
     }
     fn pulse(&mut self, route: &mut Running) -> Pulse {
-        Pulse { calls: route.calls.load(Relaxed), peak: 1.0, delay: [0.0, 20.0] }
+        Pulse { calls: route.calls.load(Relaxed), peak: 1.0, delay: [0.0, 20.0], ..Default::default() }
     }
     fn guard(&mut self, _: Option<&str>) -> Result<(), String> {
         Ok(())

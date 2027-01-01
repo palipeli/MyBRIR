@@ -1,0 +1,116 @@
+    <section id="liveWorkspacePanel" data-ui-tab-panel="live" class="workspace" hidden>
+      <div class="bar">
+        <div class="flex items-center gap-2.5 min-w-0">
+          <h2 class="ws-title">Capture</h2>
+          <span id="liveRoutingStatusDot" class="w-2.5 h-2.5 rounded-full shrink-0"></span>
+          <span id="liveRoutingStatusText" class="cap-status" role="status">Not capturing</span>
+        </div>
+        <button id="liveInputToggleBtn" type="button" class="lg-btn cap-main" aria-pressed="false">Start capture</button>
+      </div>
+      <div id="liveRoutingPanel">
+        <div class="cap-card cap-rec" role="group" aria-label="Recorder">
+          <div id="recWave">
+            <div class="cap-lines" aria-hidden="true"><i style="top:0"></i><i style="top:25%"></i><i class="mid" style="top:50%"></i><i style="top:75%"></i><i style="top:100%"></i></div>
+            <div class="cap-db" aria-hidden="true"><span style="top:0">0 dB</span><span style="top:25%">-12</span><span style="top:75%">-12</span><span style="top:100%">0</span></div>
+            <div class="cap-view"><canvas id="recLive"></canvas></div>
+            <p id="recHint"></p>
+          </div>
+          <div class="cap-time" aria-hidden="true"><span style="right:0">now</span><span style="right:375px">5 s</span><span style="right:750px">10 s</span><span style="right:1125px">15 s</span><span style="right:1500px">20 s</span></div>
+          <div class="cap-deck">
+            <button id="recToggleBtn" type="button" class="rec-btn" aria-pressed="false" aria-label="Record" title="Record"><canvas id="recRing"></canvas><i></i></button>
+            <canvas id="recClock" aria-hidden="true"></canvas>
+            <div class="cap-about"><b id="recTitle">Ready to record</b><span id="recStatus" role="status"></span></div>
+            <label class="set-row"><span>Source</span><select id="recSourceSelect" class="lg-input px-2 py-1 text-xs" aria-label="What to record">
+              <option value="live" selected>Captured sound</option>
+              <option value="spatial">Spatial player</option>
+            </select></label>
+            <label class="set-row"><span>Format</span><select id="recFormatSelect" class="lg-input px-2 py-1 text-xs" aria-label="Recording format">
+              <optgroup label="Lossless">
+                <option value="flac:24" selected>FLAC 24-bit</option>
+                <option value="flac:16">FLAC 16-bit</option>
+                <option value="wav:32">WAV 32-bit float</option>
+                <option value="wav:24">WAV 24-bit</option>
+                <option value="wav:16">WAV 16-bit</option>
+              </optgroup>
+              <optgroup label="MP3">
+                <option value="mp3:320">MP3 320 kbps</option>
+                <option value="mp3:192">MP3 192 kbps</option>
+                <option value="mp3:128">MP3 128 kbps</option>
+              </optgroup>
+              <optgroup label="Opus">
+                <option value="opus:256">Opus 256 kbps</option>
+                <option value="opus:128">Opus 128 kbps</option>
+              </optgroup>
+              <optgroup label="Ogg Vorbis">
+                <option value="ogg:8">Ogg Vorbis q8</option>
+                <option value="ogg:5">Ogg Vorbis q5</option>
+              </optgroup>
+            </select></label>
+            <span id="recSize" title="A minute of it">10 MB a minute</span>
+          </div>
+          <div id="recTake" hidden>
+            <button id="recPlayBtn" type="button" class="lg-btn rec-play" aria-pressed="false" aria-label="Play the recording" title="Play the recording as it is, without effects"><svg class="play" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l10.5-6.5z" fill="currentColor" /></svg><svg class="pause" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z" fill="currentColor" /></svg></button>
+            <div id="recTakeWave" title="A click plays from there"><canvas id="recTakeBars"></canvas><canvas id="recTakeHead"></canvas></div>
+            <div class="cap-about"><b id="recTakeName"></b><span id="recTakeAbout"></span></div>
+            <button id="recSaveBtn" type="button" class="lg-btn lg-btn-amber">Save…</button>
+          </div>
+        </div>
+        <div class="cap-grid">
+          <div class="cap-card" role="group" aria-label="What is captured">
+            <h3><span class="fold-dot bg-sky-400"></span>What is captured</h3>
+            <div id="capWhich" class="lg-trough lg-segmented inline-flex items-center gap-1 p-1"><div class="lg-seg-thumb" data-tint="purple"></div><button type="button" class="lg-seg-btn px-3 py-1 text-xs font-medium" data-which="all" aria-pressed="true">All apps</button><button type="button" class="lg-seg-btn px-3 py-1 text-xs font-medium" data-which="only" aria-pressed="false">Only these</button><button type="button" class="lg-seg-btn px-3 py-1 text-xs font-medium" data-which="except" aria-pressed="false">All but these</button></div>
+            <div id="capApps" role="group" aria-label="Apps"></div>
+            <p id="capAppsNote" class="cap-note"></p>
+            <div class="set-row"><span title="Before the effects">Input gain</span><span class="cap-slide"><input id="liveInputGainSlider" type="range" min="-24" max="24" step="0.5" value="0" class="lg-range" aria-label="Input gain" /><b id="liveInputGainLabel">+0.0 dB</b></span></div>
+          </div>
+          <div class="cap-card" role="group" aria-label="Output">
+            <h3><span class="fold-dot bg-emerald-400"></span>Output</h3>
+            <div id="capHeard" class="lg-trough lg-segmented inline-flex items-center gap-1 p-1"><div class="lg-seg-thumb" data-tint="purple"></div><button type="button" class="lg-seg-btn px-3 py-1 text-xs font-medium" data-heard="through" aria-pressed="true" title="The apps are silent themselves and heard through your effects">Through MyBRIR</button><button type="button" class="lg-seg-btn px-3 py-1 text-xs font-medium" data-heard="listen" aria-pressed="false" title="The apps are heard as ever; MyBRIR only shows and records them">Only listen in</button></div>
+            <label class="set-row"><span>Play to</span><select id="liveOutputSelect" class="lg-input px-2 py-1 text-xs"><option value="">The output chosen in macOS</option></select></label>
+            <div class="set-row"><span>Volume</span><span class="cap-slide"><button id="liveMuteBtn" type="button" class="lg-btn px-2.5 py-1 text-xs font-semibold" title="Silence on the output; recordings are not touched by it">Mute</button><input id="liveOutVolSlider" type="range" min="-60" max="12" step="0.5" value="0" class="lg-range" aria-label="Volume of what is captured" /><b id="liveOutVolLabel">+0.0 dB</b></span></div>
+            <label class="set-row"><span title="How much sound is handed over at once. A longer one costs less">Buffer</span><select id="liveLatencyHintSelect" class="lg-input px-2 py-1 text-xs">
+              <option value="interactive" selected>Short: 256 or 512 frames</option>
+              <option value="balanced">512 frames</option>
+              <option value="playback">1,024 frames</option>
+            </select></label>
+            <label class="set-row"><span title="Blocks of the room's convolution">Room block</span><select id="liveIrLatencySelect" class="lg-input px-2 py-1 text-xs">
+              <option value="preset" selected>As the effect says</option>
+              <option value="0">0</option>
+              <option value="128">128</option>
+              <option value="256">256</option>
+              <option value="512">512</option>
+              <option value="1024">1024</option>
+            </select></label>
+            <div class="cap-delay"><div id="capDelayBar" aria-hidden="true"><i></i><i></i><i></i></div><p><span><i></i>Capture <b id="capDelayIn">-</b></span><span><i></i>MyBRIR <b id="capDelayOwn">-</b></span><span><i></i>Output <b id="capDelayOut">-</b></span><span class="sum" id="liveLatencyReadout">Delay: not known yet</span></p></div>
+          </div>
+          <div class="cap-card" role="group" aria-label="Behaviour">
+            <h3><span class="fold-dot bg-amber-400"></span>Behaviour</h3>
+            <div class="set-row"><span>macOS's permission</span><span class="cap-allowed"><b id="capAllowed">-</b><button id="capAllowBtn" type="button" class="lg-btn px-2.5 text-xs" title="System Settings, Privacy &amp; Security, Screen &amp; System Audio Recording">Settings…</button></span></div>
+            <label class="set-row cursor-pointer"><span title="If it ran when MyBRIR was quit">Go on when MyBRIR opens</span><input id="capResumeCheck" type="checkbox" checked class="w-3.5 h-3.5 rounded accent-purple-400" /></label>
+            <label class="set-row cursor-pointer"><span title="While sound is captured">Keep the display awake</span><input id="liveKeepAwakeCheck" type="checkbox" class="w-3.5 h-3.5 rounded accent-purple-400" /></label>
+            <label class="set-row cursor-pointer"><span title="Meters and spectrum move five times a second at most">Save power on battery</span><input id="livePowerSaverCheck" type="checkbox" class="w-3.5 h-3.5 rounded accent-purple-400" /></label>
+            <label class="set-row"><span title="Of meters, spectrum and waveform. Smooth costs as much as 15 a second: macOS moves them">Display rate</span><select id="liveMeterRateSelect" class="lg-input px-2 py-1 text-xs">
+              <option value="60" selected>Smooth</option>
+              <option value="30">30 fps</option>
+              <option value="20">20 fps</option>
+              <option value="15">15 fps</option>
+              <option value="10">10 fps</option>
+              <option value="5">5 fps</option>
+            </select></label>
+            <p class="cap-note">The output is given back to macOS while nothing plays, and followed when you plug something in.</p>
+            <div class="cap-buttons"><button id="capMidiBtn" type="button" class="lg-btn px-3 text-xs" title="Sample rates and devices, in macOS's own app">Audio MIDI Setup…</button><button id="liveResetAudioBtn" type="button" class="lg-btn px-3 text-xs" title="Closes the output and opens it anew, should it ever be stuck">Open output anew</button></div>
+          </div>
+          <div class="cap-card" role="group" aria-label="Sound engine">
+            <h3><span class="fold-dot bg-purple-400"></span>Sound engine</h3>
+            <div class="set-row"><span title="Of the time there is for it, on one core">Work</span><span class="cap-work"><i id="capWorkBar"><i></i></i><b id="capWork">-</b></span></div>
+            <div class="set-row"><span title="Sound that came too late, since MyBRIR was opened">Dropouts</span><b id="capGaps">-</b></div>
+            <div class="set-row"><span>Format</span><b id="liveDetailCtx">-</b></div>
+            <div class="set-row"><span>Effects</span><b id="liveDetailGraph">-</b></div>
+            <div class="set-row"><span>Room</span><b id="liveDetailEngine">-</b></div>
+            <div class="set-row"><span title="As Activity Monitor counts it">Memory</span><b id="liveDetailHeap">-</b></div>
+            <div class="set-row"><span>Power</span><b id="liveDetailBattery">-</b></div>
+            <div class="set-row"><span>Display</span><b id="liveDetailFps">-</b></div>
+          </div>
+        </div>
+      </div>
+    </section>

@@ -41,6 +41,8 @@ unsafe extern "C-unwind" fn heard(id: AudioObjectID, count: u32, at: NonNull<Aud
 pub struct Watch {
     client: *mut Client,
     on: HashMap<(AudioObjectID, u32), ()>,
+    /// The output that is used, if it is not the one chosen in macOS: its UID. It may come and go.
+    chosen: Option<String>,
 }
 
 // SAFETY: the client is only read, by any thread.
@@ -49,7 +51,7 @@ unsafe impl Send for Watch {}
 impl Watch {
     /// `tell` is called on Core Audio's threads.
     pub fn new(tell: impl Fn(Notice) + Send + Sync + 'static) -> Watch {
-        let mut w = Watch { client: Box::into_raw(Box::new(Client { tell: Box::new(tell) })), on: HashMap::new() };
+        let mut w = Watch { client: Box::into_raw(Box::new(Client { tell: Box::new(tell) })), on: HashMap::new(), chosen: None };
         w.refresh();
         w
     }
@@ -71,11 +73,26 @@ impl Watch {
         self.on.remove(&(id, selector));
     }
 
+    /// Listens to this output; `None`: to the one chosen in macOS.
+    pub fn choose(&mut self, uid: Option<&str>) {
+        if self.chosen.as_deref() != uid {
+            self.chosen = uid.map(Into::into);
+            self.refresh();
+        }
+    }
+
     /// Listens to the processes and the output there are now. To be called after each notice.
     pub fn refresh(&mut self) {
         let mut wanted: Vec<(AudioObjectID, u32)> =
             [kAudioHardwarePropertyDefaultOutputDevice, kAudioHardwarePropertyProcessObjectList, kAudioHardwarePropertyServiceRestarted].map(|s| (SYSTEM, s)).to_vec();
-        if let Ok(id) = unsafe { hal::get::<AudioObjectID>(SYSTEM, kAudioHardwarePropertyDefaultOutputDevice, GLOBAL, "default output") } {
+        let output = match &self.chosen {
+            Some(uid) => {
+                wanted.push((SYSTEM, kAudioHardwarePropertyDevices));
+                hal::device_by_uid(uid).map(|d| d.id)
+            }
+            None => unsafe { hal::get::<AudioObjectID>(SYSTEM, kAudioHardwarePropertyDefaultOutputDevice, GLOBAL, "default output") },
+        };
+        if let Ok(id) = output {
             wanted.extend([kAudioDevicePropertyNominalSampleRate, kAudioDevicePropertyDeviceIsAlive, kAudioDevicePropertyDeviceIsRunningSomewhere].map(|s| (id, s)));
         }
         for id in hal::ids(SYSTEM, kAudioHardwarePropertyProcessObjectList, GLOBAL, "process list").unwrap_or_default() {

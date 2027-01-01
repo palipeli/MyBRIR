@@ -135,9 +135,9 @@ pub fn menubar(app: &NSApplication, view: &PageView, dir: &str, other: &Simulate
     }
     check(text("audioLimiterBtn") == "Limiter off" && !on(&menu, "Limiter"), "Limiter off".into());
     other.plays.store(true, Relaxed);
-    press(&menu, "Live Input");
+    press(&menu, "Capture");
     wait(app, 2.8);
-    check(on(&menu, "Live Input") && near(level()[0], 0.25), format!("live input runs: {:?}, {}", level(), menu.itemArray().objectAtIndex(0).title()));
+    check(on(&menu, "Capture") && near(level()[0], 0.25), format!("the capture runs: {:?}, {}", level(), menu.itemArray().objectAtIndex(0).title()));
     check(menu.itemArray().objectAtIndex(0).title().to_string() == text("liveRoutingStatusText"), "the first line follows the page by itself".into());
     slide("Volume", -20.0);
     check(near(level()[0], 0.025) && text("liveOutVolLabel") == "-20.0 dB" && read("Volume").ends_with("20.0 dB"), format!("volume -20: {:?}, page {}, menu {}", level(), text("liveOutVolLabel"), read("Volume")));

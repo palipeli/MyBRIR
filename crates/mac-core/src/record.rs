@@ -1,11 +1,11 @@
 //! Records what comes in, before gain, room and effects. The audio thread leaves the samples in a
 //! ring (`Tape`, part of the `Scope`); a thread of its own encodes them and writes the file.
 
-use std::{fs::File, io::{Seek, SeekFrom, Write}, path::PathBuf, sync::{atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::{Acquire, Relaxed, Release}}, Arc}, thread::JoinHandle, time::Duration};
+use std::{fs::File, io::{Seek, SeekFrom, Write}, path::PathBuf, sync::{atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::{Acquire, Relaxed, Release}}, Arc, Mutex}, thread::JoinHandle, time::Duration};
 
 use recorder::encode::{encoder, Encoder};
 
-use crate::scope::Scope;
+use crate::scope::{measure, Level, Scope};
 
 /// Frames that fit between two looks of the writer: 5 s at 48 kHz.
 const HELD: usize = 1 << 18;
@@ -70,11 +70,84 @@ impl Tape {
     /// What has been written since the last call.
     fn take(&self, gain: f32, to: &mut [Vec<f32>]) {
         let (from, end) = (self.taken.load(Relaxed), self.written.load(Acquire));
+        // At most in two pieces: to the ring's end, and from its beginning.
+        let (at, n) = (from as usize % HELD, (end - from) as usize);
+        let first = n.min(HELD - at);
         for (c, to) in to.iter_mut().enumerate() {
             to.clear();
-            to.extend((from..end).map(|i| f32::from_bits(self.frames[i as usize % HELD][c].load(Relaxed)) * gain));
+            for piece in [&self.frames[at..at + first], &self.frames[..n - first]] {
+                to.extend(piece.iter().map(|f| f32::from_bits(f[c].load(Relaxed)) * gain));
+            }
         }
         self.taken.store(end, Release);
+    }
+}
+
+/// The levels of a whole recording, for a picture of it: a few thousand, whether it is a minute or a day long.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Overview {
+    pub levels: Vec<Level>,
+    /// Frames of each, and of the one that is not full yet.
+    each: usize,
+    filled: usize,
+    sums: [f32; 2],
+    last: Level,
+}
+
+/// Levels at most; then two become one.
+const LEVELS: usize = 4096;
+
+impl Overview {
+    fn push(&mut self, rate: u32, audio: &[Vec<f32>]) {
+        if self.each == 0 {
+            self.each = (rate as usize / 20).max(1);
+        }
+        let (mut at, n) = (0, audio[0].len());
+        while at < n {
+            let some = (self.each - self.filled).min(n - at);
+            for (side, x) in audio.iter().enumerate().take(2) {
+                let (peak, sum) = measure(&x[at..at + some]);
+                self.last.peak[side] = self.last.peak[side].max(peak);
+                self.sums[side] += sum;
+            }
+            (at, self.filled) = (at + some, self.filled + some);
+            if self.filled == self.each {
+                self.end();
+            }
+        }
+    }
+
+    /// The last one is as good as it gets.
+    fn end(&mut self) {
+        if self.filled == 0 {
+            return;
+        }
+        let (sums, n) = (std::mem::take(&mut self.sums), std::mem::take(&mut self.filled) as f32);
+        self.levels.push(Level { rms: sums.map(|s| (s / n).sqrt()), ..std::mem::take(&mut self.last) });
+        if self.levels.len() == LEVELS {
+            self.levels = self.levels.chunks(2).map(|two| Level::of(two.iter().copied())).collect();
+            self.each *= 2;
+        }
+    }
+
+    /// As many as there is room for.
+    pub fn bars(&self, n: usize) -> Vec<Level> {
+        let all = self.levels.len();
+        (0..n.min(all)).map(|i| Level::of(self.levels[i * all / n.min(all)..((i + 1) * all / n.min(all))].iter().copied())).collect()
+    }
+
+    pub fn peak(&self) -> f32 {
+        self.levels.iter().flat_map(|l| l.peak).fold(0.0, f32::max)
+    }
+
+    pub fn to_bytes(&self) -> Vec<u8> {
+        self.levels.iter().flat_map(|l| [l.peak[0], l.peak[1], l.rms[0], l.rms[1]]).flat_map(f32::to_le_bytes).collect()
+    }
+
+    pub fn from_bytes(bytes: &[u8]) -> Overview {
+        let numbers: Vec<f32> = bytes.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect();
+        let levels = numbers.as_chunks::<4>().0.iter().map(|&[a, b, c, d]| Level { peak: [a, b], rms: [c, d] });
+        Overview { levels: levels.collect(), ..Default::default() }
     }
 }
 
@@ -145,6 +218,7 @@ impl Writer {
 pub struct Recording {
     stop: Arc<AtomicBool>,
     gain: Arc<AtomicU32>,
+    overview: Arc<Mutex<Overview>>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -156,7 +230,8 @@ impl Recording {
         // Says now that a format is not known, not after the first sound.
         encoder(format, 48000, 2).map_err(|e| e.to_string())?;
         let (stop, gain) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicU32::new(gain.to_bits())));
-        let (s, g, format) = (stop.clone(), gain.clone(), format.to_string());
+        let overview = Arc::<Mutex<Overview>>::default();
+        let (s, g, o, format) = (stop.clone(), gain.clone(), overview.clone(), format.to_string());
         scope.tape().start();
         let thread = std::thread::Builder::new().name("recorder".into()).spawn(move || {
             let tape = scope.tape();
@@ -170,7 +245,9 @@ impl Recording {
                 }
                 tape.take(f32::from_bits(g.load(Relaxed)), &mut audio);
                 if !audio[0].is_empty() {
-                    error = w.push(tape.rate.load(Relaxed), &audio).err();
+                    let rate = tape.rate.load(Relaxed);
+                    o.lock().unwrap_or_else(|e| e.into_inner()).push(rate, &audio);
+                    error = w.push(rate, &audio).err();
                 }
                 error = error.or(match tape.fault.load(Relaxed) {
                     LATE => Some("the disk or the encoder was too slow".into()),
@@ -187,10 +264,16 @@ impl Recording {
                 std::thread::park_timeout(LOOK);
             }
             tape.on.store(false, Release);
+            o.lock().unwrap_or_else(|e| e.into_inner()).end();
             error = error.or(w.finish().err());
             tell(Report { done: true, error, ..w.report.clone() });
         }).map_err(|e| e.to_string())?;
-        Ok(Recording { stop, gain, thread: Some(thread) })
+        Ok(Recording { stop, gain, overview, thread: Some(thread) })
+    }
+
+    /// What it has so far.
+    pub fn overview(&self) -> Overview {
+        self.overview.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     pub fn set_gain(&self, gain: f32) {
@@ -212,5 +295,37 @@ impl Drop for Recording {
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Ten minutes that get louder, in pieces of any length: never more levels than there is room for, and none of the sound is missing.
+    #[test]
+    fn an_overview_stays_small_and_complete() {
+        let (mut o, rate) = (Overview::default(), 8000);
+        let all: Vec<f32> = (0..rate as usize * 600).map(|i| i as f32 / (rate as f32 * 600.0) * if i % 2 == 0 { 1.0 } else { -1.0 }).collect();
+        for x in all.chunks(3777) {
+            o.push(rate, &[x.to_vec(), x.iter().map(|x| x / 2.0).collect()]);
+            assert!(o.levels.len() < LEVELS);
+        }
+        o.end();
+        assert!(o.levels.len() > LEVELS / 4, "{}", o.levels.len());
+        let bars = o.bars(100);
+        assert_eq!(bars.len(), 100);
+        for (i, b) in bars.iter().enumerate() {
+            let (end, middle) = ((i + 1) as f32 / 100.0, (i as f32 + 0.5) / 100.0);
+            assert!((b.peak[0] - end).abs() < 2e-3 && (b.peak[1] - end / 2.0).abs() < 1e-3 && (b.rms[0] - middle).abs() < 4e-3, "{i}: {b:?}");
+        }
+        assert!((o.peak() - 1.0).abs() < 1e-5);
+        assert_eq!(Overview::from_bytes(&o.to_bytes()).levels, o.levels);
+        // Shorter than the room there is: as many as there are.
+        let mut short = Overview::default();
+        short.push(rate, &[vec![0.5; 1000], vec![0.25; 1000]]);
+        short.end();
+        assert_eq!((short.bars(100).len(), short.levels[2].peak), (3, [0.5, 0.25]));
+        assert!(Overview::default().bars(10).is_empty());
     }
 }

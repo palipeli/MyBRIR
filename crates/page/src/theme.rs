@@ -23,6 +23,7 @@ pub fn init(window: &Window) {
             let _ = root.set_attribute("data-theme", theme);
             crate::graph_render::set_light(theme == "light");
             crate::app::settings::themed();
+            crate::app::wave::laid_out();
             if let Some(meta) = dom::by_id(&doc, "theme-color-meta") {
                 let _ = meta.set_attribute("content", color);
             }

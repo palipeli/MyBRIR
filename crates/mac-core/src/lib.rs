@@ -1,5 +1,7 @@
 //! The macOS app without its window.
 
+#[cfg(target_os = "macos")]
+pub mod apps;
 pub mod brir;
 pub mod chain;
 #[cfg(target_os = "macos")]

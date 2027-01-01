@@ -28,6 +28,55 @@ pub struct Output {
     pub rate: f64,
 }
 
+/// An app that uses sound.
+#[derive(Clone, PartialEq, Debug)]
+pub struct App {
+    /// Its bundle ID.
+    pub id: String,
+    pub name: String,
+    pub plays: bool,
+}
+
+/// Which apps are captured, by their bundle IDs.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub enum Apps {
+    #[default]
+    All,
+    Only(Vec<String>),
+    Except(Vec<String>),
+}
+
+impl Apps {
+    pub fn takes(&self, id: &str) -> bool {
+        match self {
+            Apps::All => true,
+            Apps::Only(list) => list.iter().any(|x| x == id),
+            Apps::Except(list) => !list.iter().any(|x| x == id),
+        }
+    }
+}
+
+/// How the sound of other apps is captured, and where it goes.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct Capture {
+    pub apps: Apps,
+    /// For meters and recordings alone: the apps are heard as ever, and nothing of ours. Else they are silent, and heard through the
+    /// effects.
+    pub listen: bool,
+    /// UID and name of the output to play to; `None`: the one that is chosen in macOS.
+    pub output: Option<(String, String)>,
+}
+
+/// For whoever chooses: what there is.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Around {
+    pub permission: Permission,
+    pub apps: Vec<App>,
+    pub outputs: Vec<Output>,
+    /// The UID of the one that is chosen in macOS.
+    pub standard: Option<String>,
+}
+
 /// What an open route reports.
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub struct Pulse {
@@ -37,6 +86,11 @@ pub struct Pulse {
     pub peak: f32,
     /// Milliseconds from an app's sound to us, and from us to the ear, as far as Core Audio tells.
     pub delay: [f32; 2],
+    /// Seconds that the callbacks took, and seconds of sound that they handled, so far.
+    pub busy: f64,
+    pub sound: f64,
+    /// Calls so far that came too late or had no sound to take.
+    pub gaps: u64,
 }
 
 /// About the open route, for whoever wants details.
@@ -56,6 +110,8 @@ pub struct Report {
     pub status: Status,
     /// While a route is open.
     pub facts: Option<Facts>,
+    /// While somebody looks (`Event::Look`).
+    pub around: Option<Arc<Around>>,
 }
 
 /// Core Audio, or a stand-in.
@@ -65,12 +121,25 @@ pub trait System {
     fn permission(&mut self) -> Permission;
     /// Shows macOS's question and returns at once.
     fn ask(&mut self);
-    /// The device the system plays to, unless it is one of ours or there is none.
-    fn output(&mut self) -> Result<Output, String>;
-    /// Another process has a sound output open.
-    fn others_play(&mut self) -> bool;
+    /// The device to play to: the one that is wished for, by UID and name, or the one the system plays to, unless it is one of ours or
+    /// there is none.
+    fn output(&mut self, wished: Option<&(String, String)>) -> Result<Output, String>;
+    /// One of these apps has a sound output open.
+    fn others_play(&mut self, apps: &Apps) -> bool;
     /// Taps the others and plays to `output`. `make` gets the rate and the frames of a call.
-    fn open(&mut self, output: &Output, block: usize, make: &mut dyn FnMut(f64, usize) -> Result<Mixer, String>) -> Result<Self::Route, String>;
+    fn open(&mut self, capture: &Capture, output: &Output, block: usize, make: &mut dyn FnMut(f64, usize) -> Result<Mixer, String>) -> Result<Self::Route, String>;
+    /// A process that the route would have to name has come since it was opened, and plays.
+    fn outdated(&mut self, _route: &Self::Route, _apps: &Apps) -> bool {
+        false
+    }
+    /// For the lists to choose from. Opens nothing.
+    fn apps(&mut self) -> Vec<App> {
+        Vec::new()
+    }
+    /// All there are, and the UID of the one that is chosen in macOS.
+    fn outputs(&mut self) -> (Vec<Output>, Option<String>) {
+        (Vec::new(), None)
+    }
     fn pulse(&mut self, route: &mut Self::Route) -> Pulse;
     /// Tells the guard which device to restart if we die, or that there is none. On an error nothing may be opened.
     fn guard(&mut self, uid: Option<&str>) -> Result<(), String>;
@@ -85,6 +154,10 @@ pub enum Event {
     Enable(bool),
     /// Frames of a callback.
     Block(usize),
+    /// Which apps, and to which output.
+    Capture(Box<Capture>),
+    /// Somebody looks at what there is to choose from, or no longer.
+    Look(bool),
     /// The default output, a device list, a sample rate or the permission may have changed.
     Devices,
     /// Another process began or ended.
@@ -126,11 +199,17 @@ struct Open<R> {
     heard: f64,
     /// Since when nobody plays.
     quiet: Option<f64>,
+    /// `busy`, `sound` and `gaps` as they were told last.
+    work: (f64, f64, u64),
 }
 
 pub struct Follow<S: System> {
     pub system: S,
     settings: Settings,
+    capture: Capture,
+    /// Since when it was last looked around, while somebody does.
+    looking: Option<f64>,
+    around: Option<Arc<Around>>,
     enabled: bool,
     asleep: bool,
     /// Asked for, and as it was found necessary.
@@ -172,6 +251,8 @@ const HURRY: f64 = 5.0;
 /// all (2026-12-31: 66 s of a browser's sound were missed). So it is looked again for this long
 /// after a notice, and now and then without one.
 const ALERT: f64 = 1.5;
+/// Between two looks at apps and outputs for somebody who chooses: some milliseconds of questions to Core Audio.
+const LOOK_AROUND: f64 = 2.0;
 const LOOK_OFTEN: f64 = 0.1;
 const LOOK: f64 = 2.0;
 
@@ -179,7 +260,7 @@ impl<S: System> Follow<S> {
     /// `scope` sees all that is played.
     pub fn new(system: S, settings: Settings, scope: Arc<Scope>) -> Follow<S> {
         Follow {
-            system, settings, enabled: false, asleep: false, block: 512, forced: None, misfits: 0, open: None, memo: None, alert: 0.0, wait: 0.0, failures: 0, tried: None, hurry: 0.0, error: None,
+            system, settings, capture: Capture::default(), looking: None, around: None, enabled: false, asleep: false, block: 512, forced: None, misfits: 0, open: None, memo: None, alert: 0.0, wait: 0.0, failures: 0, tried: None, hurry: 0.0, error: None,
             pending: false, calm: 0.0, chain_error: None, scope,
         }
     }
@@ -217,7 +298,21 @@ impl<S: System> Follow<S> {
             let (effects, room) = o.desk.plays();
             Facts { block: o.block, effects, room, delay: o.delay }
         });
-        Report { status: self.status(now), facts }
+        Report { status: self.status(now), facts, around: self.around.clone() }
+    }
+
+    /// Apps and outputs for who looks at them. Asks nothing of Core Audio while nobody does.
+    fn look_around(&mut self, now: f64) {
+        let Some(last) = self.looking else { return };
+        if now - last < LOOK_AROUND {
+            return;
+        }
+        self.looking = Some(now);
+        let (outputs, standard) = self.system.outputs();
+        let seen = Around { permission: self.system.permission(), apps: self.system.apps(), outputs, standard };
+        if self.around.as_deref() != Some(&seen) {
+            self.around = Some(Arc::new(seen));
+        }
     }
 
     fn close(&mut self) {
@@ -250,11 +345,26 @@ impl<S: System> Follow<S> {
                 (self.block, self.forced, self.misfits) = (n, None, 0);
                 self.close();
             }
+            Event::Capture(c) => {
+                let c = *c;
+                if c != self.capture {
+                    self.capture = c;
+                    // All of it is fixed when a route is opened. What was captured is heard by itself for that moment.
+                    self.close();
+                    (self.failures, self.wait, self.error) = (0, 0.0, None);
+                }
+            }
+            Event::Look(on) => {
+                self.looking = on.then_some(f64::NEG_INFINITY);
+                if !on {
+                    self.around = None;
+                }
+            }
             // Off or asleep: asking could itself cause notices, and switching on looks anew.
             Event::Devices if !self.listens(false) => {}
             Event::Devices => {
                 // Only a change of the device in use matters.
-                let now_out = self.system.output();
+                let now_out = self.system.output(self.capture.output.as_ref());
                 if self.open.as_ref().is_some_and(|o| now_out.as_ref().ok() != Some(&o.output)) {
                     self.close();
                     self.wait = now + SETTLE;
@@ -271,10 +381,16 @@ impl<S: System> Follow<S> {
                 (self.failures, self.wait) = (0, now + SETTLE);
             }
             Event::Sleep => self.asleep = true,
-            Event::Playing => self.alert = now + ALERT,
+            Event::Playing => {
+                self.alert = now + ALERT;
+                // Who looks sees it at once.
+                self.looking = self.looking.map(|_| now - LOOK_AROUND);
+            }
             Event::Tick => {}
         }
-        self.settle(now)
+        let due = self.settle(now);
+        self.look_around(now);
+        if self.looking.is_some() { Some(due.map_or(LOOK_AROUND, |d| d.min(LOOK_AROUND))) } else { due }
     }
 
     fn calm(&self) -> f64 {
@@ -289,7 +405,7 @@ impl<S: System> Follow<S> {
         }
         self.watch(now);
         if self.open.is_none() {
-            if !self.system.others_play() {
+            if !self.system.others_play(&self.capture.apps) {
                 self.error = None;
                 return Some(if now < self.alert { LOOK_OFTEN } else { LOOK });
             }
@@ -341,7 +457,19 @@ impl<S: System> Follow<S> {
         if pulse.peak > 0.0 {
             o.heard = now;
         }
-        let playing = self.system.others_play();
+        let (busy, sound) = (pulse.busy - o.work.0, pulse.sound - o.work.1);
+        // Less says little.
+        if sound > 0.5 {
+            self.scope.worked((busy / sound) as f32, (pulse.gaps - o.work.2) as u32);
+            o.work = (pulse.busy, pulse.sound, pulse.gaps);
+        }
+        if self.system.outdated(&o.route, &self.capture.apps) {
+            // At once: it would be heard by itself until then, or be heard here although it is left out.
+            self.close();
+            self.wait = now;
+            return;
+        }
+        let playing = self.system.others_play(&self.capture.apps);
         o.quiet = if playing { None } else { o.quiet.or(Some(now)) };
         if let Some(frames) = o.desk.misfit() {
             // The next size is taken as it is; if that changes too, any.
@@ -364,7 +492,7 @@ impl<S: System> Follow<S> {
     }
 
     fn start(&mut self, now: f64) {
-        let output = self.system.output();
+        let output = self.system.output(self.capture.output.as_ref());
         self.tried = output.as_ref().ok().cloned();
         let output = match output {
             Ok(output) => output,
@@ -375,8 +503,8 @@ impl<S: System> Follow<S> {
             return self.fail(e, now);
         }
         let (settings, forced, mut memo, mut made) = (&self.settings, self.forced, self.memo.take(), None);
-        let (mut chain_error, mut frames, scope) = (None, 0, &self.scope);
-        let route = self.system.open(&output, self.block, &mut |rate, block| {
+        let (mut chain_error, mut frames, scope, listen) = (None, 0, &self.scope, self.capture.listen);
+        let route = self.system.open(&self.capture, &output, self.block, &mut |rate, block| {
             let step = forced.unwrap_or(block);
             let (mixer, desk) = mixer(settings, rate, step, memo.take()).or_else(|e| {
                 // The sound must go on, plain.
@@ -384,11 +512,11 @@ impl<S: System> Follow<S> {
                 mixer(&Settings { on: false, ..settings.clone() }, rate, step, None)
             })?;
             (made, frames) = (Some(desk), block);
-            Ok(mixer.seen_by(scope.clone(), rate))
+            Ok(mixer.seen_by(scope.clone(), rate).unheard(listen))
         });
         match (route, made) {
             (Ok(route), Some(desk)) => {
-                self.open = Some(Open { route, desk, output, calls: 0, block: frames, delay: [0.0; 2], alive: now, heard: now, quiet: None });
+                self.open = Some(Open { route, desk, output, calls: 0, block: frames, delay: [0.0; 2], alive: now, heard: now, quiet: None, work: (0.0, 0.0, 0) });
                 (self.error, self.pending, self.chain_error) = (None, false, chain_error);
                 self.calm = now + self.calm();
                 self.failures = 0;

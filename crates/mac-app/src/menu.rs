@@ -413,7 +413,7 @@ impl Menus {
             (holder, row)
         }).collect();
         line(menu);
-        let toggles = [("Live Input", sel!(toggleLive:)), ("DSP", sel!(toggleDsp:)), ("Limiter", sel!(toggleLimiter:)), ("Mute", sel!(toggleMute:))].map(|(t, a)| add(menu, t, Some(a), ""));
+        let toggles = [("Capture", sel!(toggleLive:)), ("DSP", sel!(toggleDsp:)), ("Limiter", sel!(toggleLimiter:)), ("Mute", sel!(toggleMute:))].map(|(t, a)| add(menu, t, Some(a), ""));
         keep_column(&toggles[0]);
         line(menu);
 

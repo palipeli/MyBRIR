@@ -262,7 +262,7 @@ pub fn usability(app: &NSApplication, view: &PageView, dir: &str, other: &Simula
     p.step("at rest", 4.0, |_| ());
     other.plays.store(true, Relaxed);
     other.lively.store(true, Relaxed);
-    p.step("live input on", 1.0, |p| {
+    p.step("the capture on", 1.0, |p| {
         p.click("#uiTabBtn-live");
         p.click("#liveInputToggleBtn");
     });

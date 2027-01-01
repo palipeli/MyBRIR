@@ -1,6 +1,6 @@
-//! Live input: the system's sound through the chain to the output that macOS plays to. The service
-//! (`sound.rs`) decides when a route is open and follows the devices; here is the user's wish, what
-//! the service reports, and the Live tab. `window.liveRoutingState` is shared with live_island.rs.
+//! The capture: the sound of other apps through the chain to an output. The service (`sound.rs`) decides when a route is open and follows
+//! the devices; here is the user's wish, what the service reports, the volume, and what keeps the Mac awake. What is chosen on the page:
+//! `capture.rs`. `window.liveRoutingState` has what the meters and the menu bar read.
 //!
 //! The web app's recovery of a stuck output, device selects and restarts are not here: `follow` in
 //! `mac-core` does that work.
@@ -11,12 +11,10 @@ use app_core::live as rules;
 use wasm_bindgen::JsCast;
 use mac_core::follow::{Event, Report, Status};
 
-use super::{engine::{self, audio_el}, mushra, persist, quick, sound};
+use super::{capture, engine::{self, audio_el}, mushra, persist, quick, sound, wave};
 use crate::{args, js::*, layout::tab_is, obj};
 
 const PREFS_KEY: &str = "pubic.live.v1";
-/// The one input there is until multichannel sound (phase 5).
-const INPUT: &str = "System audio";
 
 thread_local! {
     static PREFS: RefCell<Option<J>> = const { RefCell::new(None) };
@@ -24,7 +22,6 @@ thread_local! {
     static BLINK: Cell<(bool, f64)> = const { Cell::new((true, 0.0)) };
     static BLINK_TIMER: Cell<Option<gloo_timers::callback::Interval>> = const { Cell::new(None) };
     static BLINKING: Cell<bool> = const { Cell::new(false) };
-    static LEVEL: RefCell<String> = const { RefCell::new(String::new()) };
     static REPORT: RefCell<Option<Report>> = const { RefCell::new(None) };
     static SOUNDING: Cell<bool> = const { Cell::new(false) };
 }
@@ -155,24 +152,37 @@ fn blink() {
     }
 }
 
-fn show_status(text: &str, on: bool) {
+/// `is`: what the dot says: "on", "waits", "error" or nothing.
+fn show_status(text: &str, is: &str) {
     text_of("liveRoutingStatusText", text);
-    id("liveRoutingStatusDot").set("className", format!("w-2.5 h-2.5 rounded-full shrink-0 {}", if on { "bg-rose-400 shadow-[0_0_8px_rgba(251,113,133,0.9)]" } else { "bg-slate-500" }));
-    text_of("liveInputToggleBtn", if is("wantActive") { "Stop live input" } else { "Start live input" });
-}
-
-pub fn show_latency() {
-    win().call("updateLiveLatencyReadout", &[]);
-}
-
-/// Names what is there: no list to choose from, macOS's own output is followed.
-fn show_devices(output: Option<&str>) {
-    for (select, text) in [("liveInputSelect", INPUT.to_string()), ("liveOutputSelect", output.map_or("System default output".into(), |o| format!("System default output ({o})")))] {
-        let option = id(select).find("option");
-        if option.str("textContent") != text {
-            option.set("textContent", text);
-        }
+    let dot = id("liveRoutingStatusDot").get("dataset");
+    if dot.str("is") != is {
+        dot.set("is", is);
     }
+    let (button, on) = (id("liveInputToggleBtn"), self::is("wantActive"));
+    let says = if on { "Stop capture" } else { "Start capture" };
+    if button.str("textContent") != says {
+        button.set("textContent", says);
+        button.call("setAttribute", args!["aria-pressed", if on { "true" } else { "false" }]);
+        button.set("className", format!("lg-btn cap-main {}", if on { "lg-btn-rose" } else { "lg-btn-emerald" }));
+    }
+}
+
+/// The recorder runs: the dot on the rail says so.
+pub fn set_recording(on: bool) {
+    if is("recording") != on {
+        set("recording", on);
+        sync_icon();
+    }
+}
+
+/// What the service said last.
+pub fn report() -> Option<Report> {
+    REPORT.with_borrow(Clone::clone)
+}
+
+pub fn wanted() -> bool {
+    is("wantActive")
 }
 
 // --- Start and stop ---
@@ -187,21 +197,22 @@ pub fn start() {
         return toast("There is no sound engine in this run.", "error");
     }
     if mushra::auditioning() {
-        return toast("Live input is unavailable during a MUSHRA session — end or leave the MUSHRA tab first.", "error");
+        return toast("Nothing is captured during a blind test: end it, or leave its page first.", "error");
     }
     win().call("stopSpatial", &[]);
     if let Err(e) = engine::ensure() {
-        return toast(&format!("Live input failed: {}", message(&e)), "error");
+        return toast(&format!("The capture failed: {}", message(&e)), "error");
     }
     audio_el().call("pause", &[]);
     set("wantActive", true);
-    set("inputLabel", INPUT);
-    show_status("Starting…", false);
+    show_status("Starting…", "waits");
     save_prefs(&obj! { "liveWasActive" => true });
     sound::begin();
     sound::send(Event::Block(block()));
+    sound::send(Event::Capture(Box::new(capture::wish())));
     engine::apply();
     sound::send(Event::Enable(true));
+    wave::begins();
     spawn(sync_wake_lock());
 }
 
@@ -212,7 +223,7 @@ pub fn stop() {
     set("wantActive", false);
     save_prefs(&obj! { "liveWasActive" => false });
     sound::send(Event::Enable(false));
-    show_status("Stopping…", false);
+    show_status("Stopping…", "waits");
 }
 
 /// Frames of a callback, by the latency setting and the room's own.
@@ -234,26 +245,25 @@ pub fn reported(r: Report) {
     let want = is("wantActive");
     let text: String;
     let (mut on, mut failed) = (false, false);
-    let mut output = None;
     match &r.status {
         Status::Off if want => text = "Starting…".into(),
-        Status::Off => text = "Live input idle".into(),
+        Status::Off => text = "Not capturing".into(),
         Status::NeedsPermission | Status::Asked => text = "Waiting for your answer to macOS's question…".into(),
         Status::Denied => {
             (text, failed) = ("Not allowed by macOS".into(), true);
             if before != Some(Status::Denied) {
-                toast(DENIED, "error");
+                super::toast::offer(DENIED, "error", "Open Settings", capture::open_permission);
             }
         }
-        Status::Idle => (text, on) = (format!("Live: {INPUT} (nothing plays)"), true),
-        Status::Playing { output: name, silent, .. } => {
-            (text, on) = (format!("Live: {INPUT}{}", if *silent { " (only silence)" } else { "" }), true);
-            output = Some(name.as_str());
+        Status::Idle => (text, on) = (format!("Capturing {} · nothing plays", capture::named()), true),
+        Status::Playing { output, silent, .. } => {
+            let to = if capture::listens() { "only listening in".into() } else { format!("to {output}") };
+            (text, on) = (format!("Capturing {} · {}", capture::named(), if *silent { "only silence arrives" } else { &to }), true);
         }
         Status::Error(e) => {
-            (text, failed) = (format!("Live sound: {e}"), true);
+            (text, failed) = (format!("Capture: {e}"), true);
             if before.as_ref() != Some(&r.status) {
-                super::toast::show(&format!("Live input: {e}"), "error", Some("liveErrorToast"));
+                super::toast::show(&format!("Capture: {e}"), "error", Some("liveErrorToast"));
             }
         }
     }
@@ -264,30 +274,25 @@ pub fn reported(r: Report) {
     set("active", want && on);
     set("wedged", want && failed);
     engine::plays(&r);
-    show_devices(output);
-    show_status(&text, on);
+    show_status(&text, if !want { "" } else if failed { "error" } else if on { "on" } else { "waits" });
     sync_icon();
-    show_latency();
+    capture::reported(&r);
     if open {
         engine::wake_meters();
-    } else {
-        show_level(-96.0);
     }
     if active() != was {
         spawn(sync_wake_lock());
-    }
-    if tab_is("live") {
-        refresh_details();
+        super::recorder::hint();
     }
 }
 
 /// Close the output and open it anew.
 fn reset() {
     if !is("wantActive") {
-        return toast("Live input is off: nothing to reset.", "info");
+        return toast("Nothing is captured, so no output is open.", "info");
     }
     sound::send(Event::Restarted);
-    toast("Audio output is opened anew.", "info");
+    toast("The output is opened anew.", "info");
 }
 
 fn gain_db() -> f64 {
@@ -316,34 +321,10 @@ fn sync_live_volume() {
 
 // --- Meters and power ---
 
-fn show_level(db: f64) {
-    let text = if db <= -90.0 { "in -∞".to_string() } else { format!("in {} dBFS", fix(db, 1)) };
-    if LEVEL.with_borrow(|t| *t != text) {
-        text_of("liveInputDb", &text);
-        LEVEL.set(text);
-    }
-}
-
 /// Part of the engine's meter tick.
-pub fn meter_tick(at: f64, repaint: bool) {
-    if !sounding() || quick::hidden() {
-        return;
-    }
-    if repaint {
+pub fn meter_tick(repaint: bool) {
+    if sounding() && !quick::hidden() && repaint {
         blink();
-    }
-    // Only the Live tab shows it.
-    if !tab_is("live") {
-        return;
-    }
-    quick::live(|l| {
-        l.set_last_meter(at);
-        l.set_meter_frames(l.meter_frames().unwrap_or(0.0) + 1.0);
-    });
-    if repaint {
-        // With the input gain, as in the web app.
-        let peak = f64::from(sound::scopes()[0].input());
-        show_level(if peak > 1e-6 { 20.0 * peak.log10() + gain_db() } else { -96.0 });
     }
 }
 
@@ -398,10 +379,10 @@ async fn sync_wake_lock() {
     }
 }
 
-/// Live input was on when the app was left.
+/// Something was captured when the app was left, and it is to go on.
 fn auto_start() {
     let saved = win().get("localStorage").call("getItem", args!["biriUiActiveTab"]).text();
-    if sound::available() && rules::auto_start_allowed(prefs().bool("liveWasActive"), saved == "mushra", tab_is("mushra")) {
+    if prefs().get("captureResume").0 != false && sound::available() && rules::auto_start_allowed(prefs().bool("liveWasActive"), saved == "mushra", tab_is("mushra")) {
         // After the saved session is back.
         after(600, start);
     }
@@ -409,14 +390,8 @@ fn auto_start() {
 
 pub fn init_state() {
     win().set("liveRoutingState", from_value(&serde_json::json!({
-        "active": false, "wantActive": false, "wedged": false, "recording": false, "stream": null, "inputLabel": "",
-        "battery": null, "wakeLock": null, "meterFrames": 0, "meterFpsMeasured": 0, "lastFpsTs": 0, "lastFpsFrames": 0,
-        "outputGainDb": 0.0, "muted": false,
+        "active": false, "wantActive": false, "wedged": false, "recording": false, "battery": null, "wakeLock": null, "outputGainDb": 0.0, "muted": false,
     })));
-}
-
-fn refresh_details() {
-    win().call("refreshLiveDetails", &[]);
 }
 
 fn show_routing() {
@@ -433,10 +408,6 @@ fn init_routing() {
     show_routing();
     id("liveInputToggleBtn").on("click", |_| if is("wantActive") { stop() } else { start() });
     id("liveResetAudioBtn").on("click", |_| reset());
-    id("liveInputRefreshBtn").on("click", |_| {
-        sound::send(Event::Devices);
-        toast("The output is followed by itself; it was looked up again.", "info");
-    });
     id("liveInputGainSlider").on("input", |_| {
         let db = gain_db();
         text_of("liveInputGainLabel", &format!("{} dB", signed(db, 1)));
@@ -447,23 +418,7 @@ fn init_routing() {
         persist::save_settings();
         sound::send(Event::Block(block()));
     });
-    if sound::available() {
-        // macOS decides these.
-        for (name, title) in [
-            ("liveInputSelect", "The sound of all other apps, by macOS's own capture"),
-            ("liveOutputSelect", "Follows the output that is chosen in macOS"),
-            ("liveCtxSampleRateSelect", "The output device's own rate is used (Audio MIDI Setup)"),
-        ] {
-            id(name).set("disabled", true);
-            id(name).set("title", title);
-        }
-        id("liveLatencyHintSelect").set("title", "How much sound is handled at a time; applies at once");
-        id("liveSuspendIdleCheck").set("disabled", true);
-        text_of("liveOutputNote", "Output device");
-        id("liveRoutingPanel").find("p").set("textContent", "Live input takes the sound of all other apps, plays it through your EQ and room, and mutes the original meanwhile. macOS asks once whether MyBRIR may do that. It follows the output device you choose in macOS, and gives it back while nothing plays.");
-        show_devices(None);
-    }
-    show_status("Live input idle", false);
+    show_status("Not capturing", "");
 }
 
 /// The same setting twice, once next to the spectrum.
@@ -477,6 +432,7 @@ fn show_power() {
     id(RATES[1]).set("value", value_of(RATES[0]));
     id("livePowerSaverCheck").set("checked", p.bool("powerSaver"));
     id("liveKeepAwakeCheck").set("checked", p.bool("keepAwake"));
+    id("capResumeCheck").set("checked", p.get("captureResume").0 != false);
 }
 
 /// The preferences in the store are other ones now. Whether live input runs stays as it is.
@@ -485,8 +441,7 @@ pub fn read_again() {
     show_routing();
     show_power();
     apply_fps();
-    refresh_details();
-    win().call("refreshLiveControlLabels", &[]);
+    capture::read_again();
     spawn(sync_wake_lock());
     engine::schedule();
 }
@@ -494,8 +449,6 @@ pub fn read_again() {
 fn init_power() {
     look_at_power();
     show_power();
-    // Always so here: the device is given back while nothing plays.
-    id("liveSuspendIdleCheck").set("checked", true);
 
     for name in RATES {
         id(name).on("change", move |_| {
@@ -505,25 +458,25 @@ fn init_power() {
             }
             save_prefs(&obj! { "meterFps" => value.parse::<i32>().unwrap_or(10) });
             apply_fps();
-            refresh_details();
+            capture::refresh();
         });
     }
     id("livePowerSaverCheck").on("change", |_| {
         save_prefs(&obj! { "powerSaver" => checked("livePowerSaverCheck") });
         apply_fps();
-        refresh_details();
+        capture::refresh();
     });
     id("liveIrLatencySelect").on("change", |_| {
         // null: as the preset says.
         save_prefs(&obj! { "irLatency" => value_of("liveIrLatencySelect").parse::<i32>().map_or(NULL, Into::into) });
         sound::send(Event::Block(block()));
         engine::schedule();
-        refresh_details();
     });
     id("liveKeepAwakeCheck").on("change", |_| {
         save_prefs(&obj! { "keepAwake" => checked("liveKeepAwakeCheck") });
         spawn(sync_wake_lock());
     });
+    id("capResumeCheck").on("change", |_| save_prefs(&obj! { "captureResume" => checked("capResumeCheck") }));
     doc().on("visibilitychange", |_| {
         if quick::hidden() {
             super::ash_synth::on_hidden();
@@ -536,23 +489,16 @@ fn init_power() {
         }
         engine::sync_meter_tap();
         engine::sync_fft_tap();
-        crate::live_island::sync_timer();
+        capture::seen();
+        capture::sync_timer();
     });
 
-    // Hidden synced DSP/limiter controls in #uiHiddenStatus.
-    for (button, original) in [("liveDspToggleBtn", "audioDspToggleBtn"), ("liveLimiterBtn", "audioLimiterBtn")] {
-        id(button).on("click", move |_| {
-            id(original).call("click", &[]);
-            win().call("refreshLiveControlLabels", &[]);
-        });
-    }
     // Live output volume & mute are independent of player volume/mute.
     id("liveMuteBtn").on("click", |_| {
         let muted = !is("muted");
         set("muted", muted);
         save_prefs(&obj! { "liveMuted" => muted });
         sync_live_volume();
-        win().call("refreshLiveControlLabels", &[]);
     });
     id("liveOutVolSlider").on("input", |_| {
         let db = parse_float(&value_of("liveOutVolSlider")).clamp(-60.0, 12.0);
@@ -560,11 +506,6 @@ fn init_power() {
         set("muted", false);
         save_prefs(&obj! { "liveOutputGainDb" => db, "liveMuted" => false });
         sync_live_volume();
-        win().call("refreshLiveControlLabels", &[]);
-    });
-    id("liveClipLed").on("click", |_| {
-        id("audioClipLed").call("click", &[]);
-        id("liveClipLed").set("className", "lg-pill px-2.5 py-1 text-[10px] font-mono font-bold text-slate-400 shrink-0 transition cursor-pointer");
     });
     apply_fps();
 }
@@ -573,20 +514,11 @@ fn init_power() {
 pub fn init() {
     init_routing();
     init_power();
-    expose("setLiveRecording", |[on, ..]| {
-        set("recording", on.truthy());
-        sync_icon();
-        DONE
-    });
-    expose("effectiveLiveMeterFps", |_| Ok(effective_fps().into()));
-    expose("applyLiveMeterFps", |_| {
-        apply_fps();
-        DONE
-    });
+    capture::init();
 }
 
 /// Once everything else is there.
 pub fn begin() {
-    show_latency();
+    capture::sync_timer();
     auto_start();
 }

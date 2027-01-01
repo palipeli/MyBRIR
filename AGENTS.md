@@ -51,6 +51,20 @@ possible, below the targets. Simulated sound only, as before.
     the same wish gives the same filters, whatever was tried in between. One touched by hand is the user's from then on
   - Found on the way: a click on a slider within its label went round and round in `blitz-dom` until the app ended; fixed there
 
+- [x] **H4. Capture**: the Live page for what this app does (`tools/parts/capture.html`, `page/src/app/capture.rs`, `live.rs`; check `MYBRIR_PART=capture`). All apps, only some, or all but some; the
+  output of macOS or a fixed one; through MyBRIR or only listening in (the apps are heard as ever, we show and record); gain, volume, buffer, where the delay comes from; permission, and what it costs.
+  What was "live input" in words is "capture" now, the IDs and the store's names are the old ones
+  - The user chooses apps, Core Audio knows processes: `mac-core/src/apps.rs` asks macOS which app is responsible for one (a browser's sound comes from a helper). The tap names processes, so a new one of a
+    chosen app opens the route anew (`System::outdated`). Everything captured and macOS's output, as before, is the same code path as before
+  - A chosen output that is not connected is an error, never another device. Apps and outputs are asked for only while the page is seen, every 2 s (2.4 + 2.8 ms on the service's thread; `examples/apps.rs`)
+  - **Needs the owner** (real sound): chosen apps, a chosen output, and `kill -9` with one
+- [x] **H5. Recorder** (`page/src/app/recorder.rs`, `wave.rs`): what comes in goes by as bars, left above and right below the middle, red while it is recorded; a clock, a ring that swells with the sound, and the last
+  recording as a picture that can be played from any place. After a crash or at the next start it is still there
+  - Scrolling: bars as shapes cost the window server 23-30 M instructions a frame, pictures 0.57, of which 0.47 is for moving anything at all (Core Animation's own renderer). So the bars are pictures in a layer
+    that one animation moves for 30 s (`webish::canvas::Row`, `Strip` in `live.rs`). Each bar is written once into the picture's memory before it comes into view: no transaction, no drawing. Core Graphics took 1 ms, 15 times a second
+  - The sound's clock and ours differ: every 8 s the row gets the speed that puts it right again, never a jump (test `the_row_keeps_up_without_a_jump`)
+  - Open page 44-50 M instructions a second, 3.4% CPU, 40-45 MB; while it records 115-120 M, of it about half FLAC (`flacenc`). What is left of the page is the whole of it being recorded once a second for its figures: N1
+
 ## Next, after 0.3.1b (written down at the owner's wish, 2027-01-01; not begun)
 
 0.3.1b is published as the latest release. All four CPU and memory targets below are still missed: see "Targets". What to do next comes from the usability test

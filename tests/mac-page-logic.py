@@ -97,21 +97,25 @@ check(far(a["preset"], b["preset"]) == 0, "the preset is the same")
 # The web page's upmix.
 UPMIX = lambda k: k.startswith(("upmix71", "sumSurround"))
 GONE = {"playerSourceSeg", "playerSourceTracksBtn", "playerSourceTracksDot", "playerSourceSpatialBtn", "playerSourceSpatialDot", "trackListInput", "trackList", "advCorsProxy"}
+# The web app's Live page routed a microphone or BlackHole; ours is another one: the capture of other apps, and the recorder (owner, 2027-01-01).
+LIVE = {"liveInputDb", "liveInputSelect", "liveInputRefreshBtn", "liveOutputNote", "liveCtxSampleRateSelect", "liveCtxReloadNote", "liveDetailInput", "liveDetailOutput", "liveSuspendIdleCheck"}
+GONE |= LIVE
+CAPTURE = lambda k: k.startswith(("live", "rec", "cap"))
 BAR = {"audioPlayPauseBtn", "iconPlay", "iconPause", "audioRestartBtn", "audioLoopBtn", "audioFileInput", "audioTrackDot", "audioTrackName", "audioTrackSelect", "unloadAudioBtn",
        "audioCurrentTime", "audioScrubFill", "audioScrubber", "audioDuration", "audioMuteBtn", "iconVolOn", "iconVolMute", "audioOutputVolSlider", "audioOutputVolLabel",
        "playerMeters", "audioClipLed", "audioDspToggleBtn", "audioDspToggleDot", "audioDspToggleLabel", "audioLimiterBtn"}
 check(not GONE & set(b["shown"]), "the player switch, the list of tracks and the proxy are gone")
-missing = [k for k in a["shown"] if k not in b["shown"] and k not in GONE]; more = [k for k in b["shown"] if k not in a["shown"] and not k.startswith(("settings", "data", "effectAdd", "effectsReset", "snapshot", "backup", "surround", "hp", "headphone", "autoEq"))]
+missing = [k for k in a["shown"] if k not in b["shown"] and k not in GONE]; more = [k for k in b["shown"] if k not in a["shown"] and not k.startswith(("settings", "data", "effectAdd", "effectsReset", "snapshot", "backup", "surround", "hp", "headphone", "autoEq")) and not CAPTURE(k)]
 check(not missing, f"elements missing here: {len(missing)} {missing[:12]}"); check(not more, f"elements only here: {len(more)} {more[:12]}")
 # The display rate is smooth by default here: the window server moves the meters.
 SMOOTH = {"graphRateSelect", "liveMeterRateSelect"}
 check(all(b["shown"][k][0] == "60" for k in SMOOTH & set(b["shown"])), "the display rate is smooth by default")
-both = [k for k in a["shown"] if k in b["shown"] and k not in SMOOTH]
+both = [k for k in a["shown"] if k in b["shown"] and k not in SMOOTH and not CAPTURE(k)]
 for i, what in ((0, "text or value"), (1, "classes"), (2, "disabled")):
     norm = (lambda x: sorted(x.split())) if i == 1 else (lambda x: x)
     d = [k for k in both if norm(a["shown"][k][i]) != norm(b["shown"][k][i])]
     d = [k for k in d if k not in {"effetunePopover", "utilityPipelineList"}]  # the Effects menu is our own
-    d = [k for k in d if k not in {"liveLatencyReadout", "audioDspChainSummary", "audioCtxRateBadge", "liveDspChainSummary", "spatialStorageLine"}]  # from the audio engine, which page-run has not; not a browser
+    d = [k for k in d if k not in {"audioDspChainSummary", "audioCtxRateBadge", "spatialStorageLine"}]  # from the audio engine, which page-run has not; not a browser
     check(not d, f"{what}: {len(both) - len(d)} of {len(both)} the same")
     for k in d[:14]: print(f"       {k}: {str(a['shown'][k][i])[:90]!r} here {str(b['shown'][k][i])[:90]!r}")
 d = [(max(abs(x - y) for x, y in zip(a["shown"][k][3], b["shown"][k][3])), k) for k in both if k not in BAR]

@@ -394,7 +394,7 @@ impl Spatial {
         if self.loaded() {
             crate::app::engine::schedule();
         }
-        crate::recorder::set_gain(model::gain(self.settings.borrow().preamp_db) as f32);
+        crate::app::recorder::set_gain(model::gain(self.settings.borrow().preamp_db) as f32);
     }
 
     fn render_settings(&self) {

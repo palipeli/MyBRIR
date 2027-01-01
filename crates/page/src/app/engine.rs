@@ -4,7 +4,7 @@
 //! `window.audioEngine` holds the switches, for the islands. Its `ctx` stands for the open output,
 //! with the names of an AudioContext that the page reads.
 
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 
 use app_core::live as rules;
 use gloo_timers::callback::Timeout;
@@ -12,8 +12,8 @@ use mac_core::{chain, follow::{Event, Report, Status}, scope::Analyser, sound::S
 
 use wasm_bindgen::{closure::Closure, JsCast};
 
-use super::{live, player, quick, sound};
-use crate::{args, js::*, layout::tab_is, meters, obj, spectrum};
+use super::{live, player, quick, recorder, sound, wave};
+use crate::{js::*, layout::tab_is, meters, obj, spectrum};
 
 thread_local! {
     static REBUILD: Cell<Option<Timeout>> = const { Cell::new(None) };
@@ -179,7 +179,6 @@ fn output_is(open: Option<(f64, usize, [f32; 2])>) {
 
 fn show_summary(text: &str) {
     text_of("audioDspChainSummary", text);
-    text_of("liveDspChainSummary", text);
 }
 
 fn summary(s: &Settings) -> String {
@@ -240,10 +239,14 @@ fn next_tick(ms: i32) {
 pub fn wake_meters() {
     if ctx().is_some() && !TICKING.replace(true) {
         METER.set(Meter { was_playing: false, audible: now(), ..METER.get() });
-        crate::live_island::sync_timer();
+        super::capture::sync_timer();
         next_tick(0);
     }
 }
+
+/// Above this many readings a second the shapes glide from one to the next with the display's every frame, which the window server
+/// does alone: 60 readings took 7% CPU.
+pub const READINGS: i32 = 15;
 
 const CLIPPED: &str = "lg-pill px-2.5 py-1 text-[10px] font-mono font-bold bg-rose-500/40 border-rose-300/60 text-rose-100 shrink-0 transition";
 
@@ -262,7 +265,7 @@ fn tick() {
     }) == Some(true);
     if !has_ctx {
         TICKING.set(false);
-        crate::live_island::sync_timer();
+        super::capture::sync_timer();
         return;
     }
     let mut m = METER.get();
@@ -293,11 +296,18 @@ fn tick() {
         if peak >= 0.99 && quick::engine(|e| e.clipped()) == Some(false) {
             engine().set("clipped", true);
             id("audioClipLed").set("className", CLIPPED);
-            id("liveClipLed").set("className", format!("{CLIPPED} cursor-pointer"));
         }
     }
     meters::turn_icon(hidden);
-    live::meter_tick(at, repaint);
+    live::meter_tick(repaint);
+    let background = hidden || !quick::focused();
+    let fps = live::meter_fps();
+    // Spatial's stage is drawn with each tick.
+    let glides = fps > READINGS && !background && !spatial_playing() && !meters::reduced_motion();
+    let gap = rules::meter_gap_ms(if glides { READINGS } else { fps }, background, playing && at - m.audible > 2000.0);
+    if tab_is("live") && !hidden {
+        wave::tick(at, playing.then_some(gap / 1000.0), fps >= READINGS && !meters::reduced_motion(), recorder::seconds(at, playing), repaint);
+    }
     if spatial_playing() {
         crate::spatial::tick();
     }
@@ -311,16 +321,9 @@ fn tick() {
     METER.set(m);
     if !playing && !m.was_playing && !m.spectrum {
         TICKING.set(false);
-        crate::live_island::sync_timer();
+        super::capture::sync_timer();
         return;
     }
-    let background = hidden || !quick::focused();
-    // Above this many readings a second the shapes glide from one to the next with the display's every frame, which the window server
-    // does alone: 60 readings took 7% CPU. Spatial's stage is drawn with each tick.
-    const READINGS: i32 = 15;
-    let fps = live::meter_fps();
-    let glides = fps > READINGS && !background && !spatial_playing() && !crate::meters::reduced_motion();
-    let gap = rules::meter_gap_ms(if glides { READINGS } else { fps }, background, playing && at - m.audible > 2000.0);
     webish::canvas::set_glide(if glides { gap / 1000.0 } else { 0.0 });
     next_tick(gap.max(1.0) as i32);
 }

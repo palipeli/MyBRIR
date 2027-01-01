@@ -104,7 +104,7 @@ fn put_text(text: &str) {
 /// The display stays on until `release` of the result is called.
 fn keep_awake() -> JsValue {
     let info = NSProcessInfo::processInfo();
-    let held = Cell::new(Some(info.beginActivityWithOptions_reason(NSActivityOptions::IdleDisplaySleepDisabled, &NSString::from_str("Live input"))));
+    let held = Cell::new(Some(info.beginActivityWithOptions_reason(NSActivityOptions::IdleDisplaySleepDisabled, &NSString::from_str("Sound is captured"))));
     let lock = JsValue::new(webish::value::Kind::Plain);
     lock.set("release", method(move |_, _| {
         if let Some(h) = held.take() {
@@ -137,13 +137,16 @@ fn ask(text: &str, field: Option<&str>) -> Option<String> {
     (alert.runModal() == NSAlertFirstButtonReturn).then(|| input.map(|t| t.stringValue().to_string()).unwrap_or_default())
 }
 
-/// A page in the browser, or a file of the app's own in the program for its kind.
+/// A page in the browser, a file of the app's own in the program for its kind, or a place of macOS's own.
 fn open(what: &str) {
     if CAUGHT.with_borrow(Option::is_some) {
         return println!("opened: {what}");
     }
     let url = match what.strip_prefix("own:") {
         Some(name) => crate::places::file(name).map(|p| NSURL::fileURLWithPath(&NSString::from_str(&p.to_string_lossy()))),
+        // Privacy & Security, Screen & System Audio Recording.
+        None if what == "mac:permission" => NSURL::URLWithString(ns_string!("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")),
+        None if what == "mac:midi" => NSWorkspace::sharedWorkspace().URLForApplicationWithBundleIdentifier(ns_string!("com.apple.audio.AudioMIDISetup")),
         None if what.starts_with("https://") => NSURL::URLWithString(&NSString::from_str(what)),
         None => None,
     };

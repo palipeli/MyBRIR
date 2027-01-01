@@ -61,6 +61,7 @@ pub fn send(event: Event) {
 /// What the system tells, to all that plays.
 pub fn system(event: Event) {
     super::player::system(event.clone());
+    super::recorder::system(event.clone());
     crate::spatial::told(event.clone());
     send(event);
 }
@@ -95,11 +96,18 @@ pub fn tracks(deck: Deck, spatial: bool) -> Option<(Service, mpsc::UnboundedRece
     TRACKS.with_borrow(|t| t.as_ref().map(|start| (start(deck, settings, scope, to(tell)), reports)))
 }
 
+/// For the last recording: as it is.
+pub fn take(deck: Deck) -> Option<(Service, mpsc::UnboundedReceiver<Report>)> {
+    let (tell, reports) = mpsc::unbounded();
+    let plain = Settings { on: false, limiter: false, ..Default::default() };
+    TRACKS.with_borrow(|t| t.as_ref().map(|start| (start(deck, plain, scopes()[1].clone(), to(tell)), reports)))
+}
+
 /// Before the app ends: the others get their sound back, and this waits for it.
 pub fn end() {
     // All at once, so that one stuck service's wait is not added to the next one's.
     mac_core::service::quit_all();
-    crate::recorder::end();
+    super::recorder::end();
     super::player::end();
     crate::spatial::end();
     drop(SERVICE.take());

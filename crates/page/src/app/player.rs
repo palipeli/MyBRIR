@@ -169,7 +169,7 @@ fn reported(r: Report) {
     }
     if !live::sounding() {
         engine::plays(&r);
-        live::show_latency();
+        super::capture::show_latency();
     }
 }
 

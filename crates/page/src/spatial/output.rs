@@ -62,7 +62,7 @@ fn reported(r: Report) {
     }
     if !live::sounding() {
         engine::plays(&r);
-        live::show_latency();
+        crate::app::capture::show_latency();
     }
 }
 

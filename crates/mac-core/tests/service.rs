@@ -2,7 +2,7 @@
 
 use std::{sync::{atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed}, mpsc::channel, Arc, Mutex}, time::{Duration, Instant}};
 
-use mac_core::{follow::{Event, Output, Permission, Pulse, Status, System}, mixer::Mixer, scope::Scope, service::{Service, Tell}, simulated::{Simulated, LEVEL}, sound::Settings};
+use mac_core::{follow::{Apps, Capture, Event, Output, Permission, Pulse, Status, System}, mixer::Mixer, scope::Scope, service::{Service, Tell}, simulated::{Simulated, LEVEL}, sound::Settings};
 
 fn peak(scope: &Scope) -> f32 {
     let mut x = [0.0; 512];
@@ -44,6 +44,23 @@ fn an_edit_is_heard_while_it_plays() {
     assert_eq!(seen.last(), Some(&Status::Idle));
 }
 
+/// Only listening in: the meters and a recording have the sound, and what goes to the output is silence. The work is told as well.
+#[test]
+fn listening_in_adds_nothing() {
+    let (scope, system) = (Arc::new(Scope::default()), Simulated::default());
+    system.plays.store(true, Relaxed);
+    let (out, simulated) = (system.out.clone(), system.clone());
+    let service = Service::with(move |_| simulated, Settings { limiter: false, ..Default::default() }, scope.clone(), |_| {});
+    scope.watch(true);
+    service.send(Event::Enable(true));
+    soon("it is heard", || (f32::from_bits(out.load(Relaxed) as u32) - LEVEL).abs() < 0.001);
+    soon("the work is told", || scope.work().0 > 0.0);
+    assert!(scope.work().0 < 0.5 && scope.work().1 == 0, "{:?}", scope.work());
+    service.send(Event::Capture(Box::new(Capture { listen: true, ..Default::default() })));
+    soon("nothing of it goes out", || out.load(Relaxed) == 0 && (peak(&scope) - LEVEL).abs() < 0.001);
+    assert!(system.opened.lock().unwrap().as_ref().is_some_and(|o| o.0.listen));
+}
+
 /// Counts what is asked of it. Like live surround once did, it sends a notice of its own when asked for the
 /// output or to listen anew, and each of these calls takes a moment, as with Core Audio.
 #[derive(Default)]
@@ -71,18 +88,18 @@ impl System for Noisy {
         Permission::Granted
     }
     fn ask(&mut self) {}
-    fn output(&mut self) -> Result<Output, String> {
+    fn output(&mut self, _: Option<&(String, String)>) -> Result<Output, String> {
         self.0.outputs.fetch_add(1, Relaxed);
         self.costly();
         Ok(Output { id: 1, uid: "noisy".into(), name: "Noisy".into(), rate: 48000.0 })
     }
-    fn others_play(&mut self) -> bool {
+    fn others_play(&mut self, _: &Apps) -> bool {
         while self.0.stuck.load(Relaxed) {
             std::thread::sleep(Duration::from_millis(5));
         }
         true
     }
-    fn open(&mut self, output: &Output, block: usize, make: &mut dyn FnMut(f64, usize) -> Result<Mixer, String>) -> Result<(), String> {
+    fn open(&mut self, _: &Capture, output: &Output, block: usize, make: &mut dyn FnMut(f64, usize) -> Result<Mixer, String>) -> Result<(), String> {
         make(output.rate, block)?;
         self.0.log.lock().unwrap().push(format!("open {block}"));
         Ok(())

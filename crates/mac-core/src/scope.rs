@@ -2,19 +2,111 @@
 //! thread writes, the window reads, and neither waits. A read during a write can hold a few samples
 //! of the next block, which no meter shows.
 
-use std::{f32::consts::TAU, sync::{atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering::{Acquire, Relaxed, Release}}, Arc, OnceLock}};
+use std::{f32::consts::TAU, ops::Range, sync::{atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering::{Acquire, Relaxed, Release}}, Arc, OnceLock}};
 
 use simd::*;
 
 use crate::record::Tape;
 
-/// Highest absolute sample.
-fn peak(x: &[f32]) -> f32 {
-    let (four, rest) = x.as_chunks::<4>();
-    // SAFETY: four samples each.
-    let m = four.iter().fold(f32x4_splat(0.0), |m, x| f32x4_pmax(m, f32x4_abs(unsafe { v128_load(x.as_ptr().cast()) })));
-    let m: [f32; 4] = unsafe { std::mem::transmute(m) };
-    rest.iter().chain(&m).fold(0.0, |m, x| m.max(x.abs()))
+/// Highest absolute sample, and the sum of the squares.
+pub(crate) fn measure(x: &[f32]) -> (f32, f32) {
+    let (eight, rest) = x.as_chunks::<8>();
+    let zero = f32x4_splat(0.0);
+    let (mut most, mut sums) = ([zero; 2], [zero; 2]);
+    for x in eight {
+        for i in 0..2 {
+            // SAFETY: eight samples each.
+            let x = unsafe { v128_load(x.as_ptr().add(4 * i).cast()) };
+            most[i] = f32x4_pmax(most[i], f32x4_abs(x));
+            sums[i] = f32x4_add(sums[i], f32x4_mul(x, x));
+        }
+    }
+    // SAFETY: four numbers.
+    let (most, sums): ([f32; 4], [f32; 4]) = unsafe { (std::mem::transmute(f32x4_pmax(most[0], most[1])), std::mem::transmute(f32x4_add(sums[0], sums[1]))) };
+    let rest = rest.iter().fold((0f32, 0f32), |(m, s), x| (m.max(x.abs()), s + x * x));
+    (most.iter().fold(rest.0, |a, b| a.max(*b)), sums.iter().sum::<f32>() + rest.1)
+}
+
+/// What came in during some time: highest sample and root mean square of each side.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub struct Level {
+    pub peak: [f32; 2],
+    pub rms: [f32; 2],
+}
+
+impl Level {
+    /// Several of the same length as one.
+    pub fn of(all: impl Iterator<Item = Level>) -> Level {
+        let (mut out, mut n) = (Level::default(), 0.0);
+        for l in all {
+            for side in 0..2 {
+                out.peak[side] = out.peak[side].max(l.peak[side]);
+                out.rms[side] += l.rms[side] * l.rms[side];
+            }
+            n += 1f32;
+        }
+        out.rms = out.rms.map(|p| (p / n.max(1.0)).sqrt());
+        out
+    }
+}
+
+/// Steps of a second in which `Past` holds levels.
+pub const STEPS: u32 = 60;
+/// Of them are held: 34 s. As much memory as a page of it.
+const PAST: usize = 2048;
+/// Sixteen bits up to a level of 2: above that nobody can tell.
+const FINE: f32 = 32767.0;
+
+/// The levels of what came in, by time: for a picture that goes by.
+struct Past {
+    /// For each side the highest sample and the root mean square in 16 bits each.
+    steps: Box<[[AtomicU32; 2]]>,
+    made: AtomicU64,
+    /// Those before are of another time.
+    from: AtomicU64,
+    /// The step that is being filled: peak and sum of squares for each side, and its frames so far. Only the audio thread's.
+    filling: [AtomicU32; 5],
+}
+
+impl Default for Past {
+    fn default() -> Past {
+        let zero = || AtomicU32::new(0);
+        Past { steps: (0..PAST).map(|_| [zero(), zero()]).collect(), made: AtomicU64::new(0), from: AtomicU64::new(0), filling: [zero(), zero(), zero(), zero(), zero()] }
+    }
+}
+
+impl Past {
+    /// The audio thread's side. Returns the highest sample of all.
+    fn write(&self, rate: u32, left: &[f32], right: &[f32]) -> f32 {
+        let (whole, mut highest) = ((rate / STEPS).max(1) as usize, 0f32);
+        let [lp, ls, rp, rs, done] = &self.filling;
+        let of = |x: &AtomicU32| f32::from_bits(x.load(Relaxed));
+        let (mut at, n) = (0, left.len().min(right.len()));
+        while at < n {
+            let had = done.load(Relaxed) as usize;
+            let some = whole.saturating_sub(had).clamp(1, n - at);
+            for (x, peak, sum) in [(left, lp, ls), (right, rp, rs)] {
+                let (p, s) = measure(&x[at..at + some]);
+                highest = highest.max(p);
+                peak.store(of(peak).max(p).to_bits(), Relaxed);
+                sum.store((of(sum) + s).to_bits(), Relaxed);
+            }
+            (at, _) = (at + some, done.store((had + some) as u32, Relaxed));
+            if had + some < whole {
+                continue;
+            }
+            let made = self.made.load(Relaxed);
+            for (to, (peak, sum)) in self.steps[made as usize % PAST].iter().zip([(lp, ls), (rp, rs)]) {
+                let fine = |x: f32| (x.min(2.0) * FINE) as u32;
+                to.store(fine(of(peak)) << 16 | fine((of(sum) / whole as f32).sqrt()), Relaxed);
+                peak.store(0, Relaxed);
+                sum.store(0, Relaxed);
+            }
+            done.store(0, Relaxed);
+            self.made.store(made + 1, Release);
+        }
+        highest
+    }
 }
 
 /// Four samples of a ring that the other side may be at: volatile, as a device's memory. Apple's processors read and write aligned
@@ -36,15 +128,20 @@ pub struct Scope {
     /// Made with the first mixer: most scopes never see one.
     sides: OnceLock<[Box<[AtomicU32]>; 2]>,
     input: AtomicU32,
+    /// Made together with `sides`.
+    past: OnceLock<Past>,
     /// Of the open output.
     rate: AtomicU32,
     /// Made with the first recording.
     tape: OnceLock<Box<Tape>>,
+    /// Share of its time that the audio thread worked in the last second or two, f32 bits, and how often it was too late since the start.
+    work: AtomicU32,
+    gaps: AtomicU32,
 }
 
 impl Default for Scope {
     fn default() -> Scope {
-        Scope { on: AtomicBool::new(false), at: AtomicUsize::new(0), sides: OnceLock::new(), input: AtomicU32::new(0), rate: AtomicU32::new(0), tape: OnceLock::new() }
+        Scope { on: AtomicBool::new(false), at: AtomicUsize::new(0), sides: OnceLock::new(), input: AtomicU32::new(0), past: OnceLock::new(), rate: AtomicU32::new(0), tape: OnceLock::new(), work: AtomicU32::new(0), gaps: AtomicU32::new(0) }
     }
 }
 
@@ -53,6 +150,10 @@ impl Scope {
     pub fn watch(&self, on: bool) {
         if self.on.swap(on, Relaxed) != on {
             self.clear();
+            // What was heard meanwhile is missing.
+            if let Some(p) = self.past.get().filter(|_| on) {
+                p.from.store(p.made.load(Acquire), Relaxed);
+            }
         }
     }
 
@@ -60,11 +161,29 @@ impl Scope {
     pub fn clear(&self) {
         self.sides.get().into_iter().flatten().flat_map(|s| s.iter()).for_each(|x| x.store(0, Relaxed));
         self.input.store(0, Relaxed);
+        self.work.store(0, Relaxed);
+    }
+
+    /// From the thread that looks after the route, not from the audio thread.
+    pub(crate) fn worked(&self, share: f32, gaps: u32) {
+        self.work.store(share.to_bits(), Relaxed);
+        self.gaps.fetch_add(gaps, Relaxed);
+    }
+
+    /// The share of its time that the audio thread works, 1 for all of it, and how often sound was missing since the start.
+    pub fn work(&self) -> (f32, u32) {
+        (f32::from_bits(self.work.load(Relaxed)), self.gaps.load(Relaxed))
+    }
+
+    /// Of what plays, or played last; 0: nothing yet.
+    pub fn rate(&self) -> u32 {
+        self.rate.load(Relaxed)
     }
 
     /// Before the audio thread has it, for this takes memory.
     pub(crate) fn set_rate(&self, rate: f64) {
         self.sides.get_or_init(|| [(); 2].map(|_| (0..HELD).map(|_| AtomicU32::new(0)).collect()));
+        self.past.get_or_init(Past::default);
         self.rate.store(rate.round() as u32, Relaxed);
     }
 
@@ -78,8 +197,29 @@ impl Scope {
             tape.write(self.rate.load(Relaxed), left, right);
         }
         if self.on.load(Relaxed) {
-            self.input.store(peak(left).max(peak(right)).to_bits(), Relaxed);
+            let highest = match self.past.get().filter(|_| !paused) {
+                Some(p) => p.write(self.rate.load(Relaxed), left, right),
+                None => measure(left).0.max(measure(right).0),
+            };
+            self.input.store(highest.to_bits(), Relaxed);
         }
+    }
+
+    /// The steps of a sixtieth of a second that can be read (`step`), counted since the start. None are missing between them, but for a
+    /// pause in which nothing was open.
+    pub fn steps(&self) -> Range<u64> {
+        let Some(p) = self.past.get() else { return 0..0 };
+        let made = p.made.load(Acquire);
+        // The oldest ones may be overwritten meanwhile.
+        p.from.load(Relaxed).max(made.saturating_sub(PAST as u64 - 64)).min(made)..made
+    }
+
+    /// What came in, before gain and effects, during one of them.
+    pub fn step(&self, n: u64) -> Level {
+        let Some(p) = self.past.get() else { return Level::default() };
+        let [l, r] = p.steps[n as usize % PAST].each_ref().map(|x| x.load(Relaxed));
+        let of = |x: u32| x as f32 / FINE;
+        Level { peak: [of(l >> 16), of(r >> 16)], rms: [of(l & 0xffff), of(r & 0xffff)] }
     }
 
     pub(crate) fn goes_out(&self, left: &[f32], right: &[f32]) {
@@ -265,6 +405,44 @@ mod tests {
         assert_eq!(out, [49996.0, 49997.0, 49998.0, 49999.0]);
         s.last(1, &mut out);
         assert_eq!(out[3], 50000.0);
+    }
+
+    /// A sine whose two sides differ, in blocks that do not fit the steps.
+    #[test]
+    fn steps_have_the_levels_of_their_time() {
+        let s = Scope::default();
+        s.set_rate(48000.0);
+        s.watch(true);
+        let all: Vec<f32> = (0..48000).map(|i| (if i < 24000 { 0.5 } else { 1.5 }) * (TAU * (i % 40) as f32 / 40.0).sin()).collect();
+        for x in all.chunks(333) {
+            s.goes_in(x, &x.iter().map(|x| -0.5 * x).collect::<Vec<_>>(), false);
+        }
+        assert_eq!(s.steps(), 0..60);
+        for n in [0, 29, 30, 59] {
+            let (l, want) = (s.step(n), if n < 30 { 0.5 } else { 1.5 });
+            let off = [l.peak[0] / want, l.peak[1] / want * 2.0, l.rms[0] / want * 2f32.sqrt(), l.rms[1] / want * 8f32.sqrt()];
+            assert!(off.iter().all(|x| (x - 1.0).abs() < 0.001), "{n}: {off:?}");
+        }
+        // A pause is no silence; and after one in which nobody looked the old ones do not count.
+        s.goes_in(&all[..8000], &all[..8000], true);
+        assert_eq!(s.steps(), 0..60);
+        s.watch(false);
+        s.goes_in(&all[..8000], &all[..8000], false);
+        s.watch(true);
+        assert_eq!(s.steps(), 60..60);
+        (0..40).for_each(|_| s.goes_in(&all, &all, false));
+        assert_eq!(s.steps(), 2460 - 1984..2460);
+        assert_eq!(Level::of([Level { peak: [0.1, 0.4], rms: [0.0, 0.3] }, Level { peak: [0.2, 0.3], rms: [0.1, 0.3] }].into_iter()).peak, [0.2, 0.4]);
+    }
+
+    #[test]
+    fn measures_as_the_plain_loop_does() {
+        let x: Vec<f32> = (0..1003).map(|i| ((i * 7919) % 2001) as f32 / 1000.0 - 1.0).collect();
+        for n in [0, 1, 7, 8, 500, 1003] {
+            let (p, s) = measure(&x[..n]);
+            let (want, sum) = x[..n].iter().fold((0f32, 0f64), |(m, s), x| (m.max(x.abs()), s + (*x as f64).powi(2)));
+            assert!(p == want && (s as f64 - sum).abs() < 1e-3, "{n}: {p} {s} for {want} {sum}");
+        }
     }
 
     #[test]

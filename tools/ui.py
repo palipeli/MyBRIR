@@ -49,8 +49,6 @@ def players(html):
 
 def direct(html):
     """No proxy for datasets (owner, 2026-12-31): only a web page needs one."""
-    html = re.sub(r"Live input: the selected input before gain and effects,\s+with or without live input running\. Spatial player: its binaural sound before volume, EQ and effects; pauses\s+are left out\.", "Live input: what other apps play, before gain and effects; it has to run. Spatial player: its binaural sound before volume, EQ and effects; pauses are left out.", html)
-    html = html.replace('title="Download the last recording again"', 'title="Save the last recording again"')
     html = html.replace("Tracks stay in this browser after a reload.", "Tracks stay on this Mac.")
     return without(html, html[html.rindex("<div>", 0, html.index('id="advCorsProxy"')):html.index('id="advCorsProxy"')], "div")
 
@@ -172,23 +170,26 @@ def png(html):
 
 
 def native(html):
-    """Words of a browser's sound engine and of its memory in the words of a Mac app (owner, 2027-01-01)."""
-    words = [
-        (r">Context</span><span id=\"liveDetailCtx\"", '>Sound engine</span><span id="liveDetailCtx"'),
-        (r">Input\s+track</span>", ">Input</span>"), (r">Output\s+sink</span>", ">Output device</span>"), (r">DSP\s+graph</span>", ">Effects</span>"),
-        (r">DSP\s+engine</span>", ">Processing</span>"), (r">JS\s+heap</span>", ">Memory</span>"), (r">Meter\s+loop</span>", ">Display rate</span>"),
-        (r'font-mono text-slate-300/80">Context</span>', 'font-mono text-slate-300/80">Format</span>'), (r">Context not\s+created yet", ">Not started yet"), (r"AudioCtx: Standby", "Standby"),
-        (r"Playback output device \(AudioContext\.setSinkId\)", "Follows the output chosen in macOS"),
-        (r"AudioContext sample rate \(applies on reload\)", "Sample rate of the output device"), (r"AudioContext latencyHint \(applies on reload\)", "How much sound is handed over at once"),
-        (r"On battery \(when the Battery API reports discharging\): cap meter rate at 5 fps and slow detail updates", "On battery the meters move five times a second at most"),
-        (r"Request a screen wake lock while live input is active", "Keeps the display on while live input runs"),
-    ]
-    for old, new in words:
+    """Words of a browser's sound engine in the words of a Mac app (owner, 2027-01-01)."""
+    for old, new in [(r"AudioCtx: Standby", "Standby"), (r"Player volume \(Tracks &amp; Spatial — independent of Live input\)", "Volume of tracks and Spatial, apart from that of captured sound")]:
         html, n = re.subn(old, new, html)
         if not n:
             raise ValueError(f"not in the page any more: {old}")
     # Ours are smooth by default: the window server moves the meters between their readings.
-    html = html.replace('<option value="60">60 fps</option>', '<option value="60" selected>Smooth</option>').replace('<option value="10" selected>10 fps</option>', '<option value="10">10 fps</option>')
+    return html.replace('<option value="60">60 fps</option>', '<option value="60" selected>Smooth</option>').replace('<option value="10" selected>10 fps</option>', '<option value="10">10 fps</option>')
+
+
+def capture(html):
+    """The web app's Live page routed a microphone or BlackHole. Ours is for what this app does (owner, 2027-01-01): which apps are captured, where their
+    sound goes, and a recorder; `app/capture.rs`, `app/wave.rs`, `app/recorder.rs`."""
+    old = '<section id="liveWorkspacePanel"'
+    at = html.rindex("\n", 0, html.index(old)) + 1
+    html = without(html, old, "section")
+    html = html[:at] + open(f"{ROOT}/tools/parts/capture.html").read() + html[at:].lstrip("\n")
+    for a, b in [('data-name="Live"', 'data-name="Capture"'), ('<span class="rail-label">Live</span>', '<span class="rail-label">Capture</span>'), ("Run system audio through the chain in real time", "What other apps play, through your EQ and room; recorder")]:
+        if a not in html:
+            raise ValueError(f"not in the page any more: {a}")
+        html = html.replace(a, b)
     return html
 
 
@@ -221,7 +222,7 @@ def main():
     css += "\n".join(re.findall(r"<style[^>]*>(.*?)</style>", page, re.S))
     html = re.sub(r"<script\b.*?</script>|<style\b.*?</style>|<link\b[^>]*>|<!--.*?-->|<noscript\b.*?</noscript>", "", page, flags=re.S)
     os.makedirs(f"{OUT}/media", exist_ok=True); os.makedirs(f"{OUT}/fonts", exist_ok=True)
-    open(f"{OUT}/index.html", "w").write(ours(native(version(auto_eq(headphones(surround(names(effects(upmix(meters(levels(direct(players(png(icons(html))))))))))))))))
+    open(f"{OUT}/index.html", "w").write(ours(native(capture(version(auto_eq(headphones(surround(names(effects(upmix(meters(levels(direct(players(png(icons(html)))))))))))))))))
     open(f"{OUT}/style.css", "w").write(styles(css))
     for name in ("bg-dark.webp", "bg-light.webp"):
         shutil.copy(f"{WEB}/media/{name}", f"{OUT}/media/")

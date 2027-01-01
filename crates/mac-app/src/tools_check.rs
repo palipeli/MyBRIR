@@ -1,12 +1,14 @@
 //! Checks of what came with 0.4: the headphones beside the graph, typing in fields, and the strength and range of Auto EQ. Mouse and keys
-//! are real events of AppKit, as far as the window is concerned. `MYBRIR_PART=headphones`, `typing`.
+//! are real events of AppKit, as far as the window is concerned. `MYBRIR_PART=headphones`, `typing`, `autoeq`, `capture`.
 
-use std::time::Instant;
+use std::{sync::atomic::Ordering::Relaxed, time::{Duration, Instant}};
 
 use objc2_app_kit::{NSApplication, NSEvent, NSEventModifierFlags as Flags, NSEventType as E};
 use objc2_core_foundation::CGPoint;
 use objc2_foundation::NSString;
 use webish::{dom::{document, window}, JsValue};
+
+use mac_core::{follow::Apps, simulated::{Simulated, LEVEL}};
 
 use crate::{check::{id, page, real, shot, usage, wait, wheel}, window::PageView};
 
@@ -352,4 +354,144 @@ pub fn auto_eq(app: &NSApplication, view: &PageView, dir: &str, check: Check) {
         click(app, view, "#undoBtn");
     }
     shot(view, &format!("{dir}/after.png"));
+}
+
+/// The Capture page: which apps, where to, only listening in, and the recorder with its pictures. The sound is simulated.
+pub fn capture(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated, check: Check) {
+    let saved = format!("{dir}/saved");
+    let _ = std::fs::remove_dir_all(&saved);
+    webish::files::keep_in(saved.clone().into());
+    let status = || text(view, "liveRoutingStatusText");
+    let until = |most: f64, done: &dyn Fn() -> bool| {
+        let end = Instant::now() + Duration::from_secs_f64(most);
+        while !done() && Instant::now() < end {
+            wait(app, 0.05);
+        }
+        done()
+    };
+    let rows = || page(view, || {
+        let all = document().call("querySelectorAll", &["#capApps [data-app]".into()]).unwrap_or_default();
+        (0..webish::object::length(&all)).map(|i| {
+            let (r, of) = (all.get(&i.to_string()), |r: &JsValue, w: &str| r.call("querySelector", &[w.into()]).unwrap_or_default());
+            (of(&r, "span").get("textContent").text(), of(&r, "small").get("textContent").text(), of(&r, "input").get("checked").is_truthy())
+        }).collect::<Vec<_>>()
+    });
+    let opened = || other.opened.lock().unwrap().clone();
+    let out = || f32::from_bits(other.out.load(Relaxed) as u32);
+    let set = |name: &str, to: &str| {
+        page(view, || {
+            id(name).set("value", to);
+            id(name).call("dispatchEvent", &[webish::dom::event("change", true)])
+        }).ok();
+        view.run();
+        wait(app, 0.2);
+    };
+    click(app, view, "#uiTabBtn-live");
+    check(until(3.0, &|| rows().len() == 5), format!("the apps are listed while nothing is captured: {:?}", rows()));
+    check(opened().is_none() && status() == "Not capturing" && text(view, "recHint").contains("Start the capture"), format!("and no device is open: {}, {}", status(), text(view, "recHint")));
+    check(text(view, "capAllowed") == "Given", format!("macOS's permission: {}", text(view, "capAllowed")));
+    let pictures = page(view, || {
+        let all = document().call("querySelectorAll", &["#capApps img".into()]).unwrap_or_default();
+        (0..webish::object::length(&all)).filter(|i| all.get(&i.to_string()).call("getBoundingClientRect", &[]).unwrap_or_default().get("width").number() > 19.0).count()
+    });
+    check(pictures == 5, format!("{pictures} of them with a picture"));
+    shot(view, &format!("{dir}/capture-off.png"));
+    // ---- All apps.
+    other.plays.store(true, Relaxed);
+    other.lively.store(true, Relaxed);
+    click(app, view, "#liveInputToggleBtn");
+    check(until(3.0, &|| status() == "Capturing all apps · to Simulated output"), status());
+    check(until(4.0, &|| rows().iter().any(|r| r.0 == "Music" && r.1 == "Playing")), format!("{:?}", rows()));
+    wait(app, 5.0);
+    for name in ["liveLatencyReadout", "capDelayIn", "capDelayOwn", "capDelayOut", "capWork", "capGaps", "liveDetailCtx", "liveDetailGraph", "liveDetailEngine", "liveDetailHeap", "liveDetailBattery", "liveDetailFps"] {
+        println!("     {name}: {}", text(view, name));
+    }
+    check(text(view, "liveLatencyReadout").starts_with("5") && text(view, "capGaps") == "None" && text(view, "capWork").ends_with('%'), format!("{}, work {}", text(view, "liveLatencyReadout"), text(view, "capWork")));
+    shot(view, &format!("{dir}/capture-on.png"));
+    // ---- Only some of them: what plays goes on, and can be taken out.
+    click(app, view, "[data-which=only]");
+    wait(app, 0.5);
+    check(rows().iter().filter(|r| r.2).map(|r| &*r.0).eq(["Music"]) && status().starts_with("Capturing Music ·"), format!("{}: {:?}", status(), opened()));
+    check(opened().is_some_and(|o| o.0.apps == Apps::Only(vec!["com.apple.Music".into()])), format!("{:?}", opened()));
+    click(app, view, "[data-app=\"com.apple.Safari\"]");
+    click(app, view, "[data-app=\"com.apple.Music\"]");
+    check(until(5.0, &|| status() == "Capturing Safari · nothing plays"), format!("without the one that plays: {}", status()));
+    click(app, view, "[data-which=except]");
+    check(until(3.0, &|| status() == "Capturing all apps but Safari · to Simulated output"), status());
+    check(opened().is_some_and(|o| o.0.apps == Apps::Except(vec!["com.apple.Safari".into()])), format!("{:?}", opened()));
+    shot(view, &format!("{dir}/capture-except.png"));
+    // ---- Another output, and that one gone.
+    set("liveOutputSelect", "simulated-headphones");
+    check(until(3.0, &|| status().ends_with("to Simulated headphones")), status());
+    other.gone.store(true, Relaxed);
+    ::page::system(mac_core::follow::Event::Devices);
+    check(until(8.0, &|| status() == "Capture: Simulated headphones is not connected."), format!("pulled out: {}", status()));
+    check(until(3.0, &|| page(view, || id("liveOutputSelect").get("textContent").text()).contains("Simulated headphones (not connected)")), "the list says so, too".into());
+    shot(view, &format!("{dir}/capture-gone.png"));
+    other.gone.store(false, Relaxed);
+    ::page::system(mac_core::follow::Event::Devices);
+    check(until(8.0, &|| status().ends_with("to Simulated headphones")), format!("and back: {}", status()));
+    set("liveOutputSelect", "");
+    check(until(3.0, &|| status().ends_with("to Simulated output")), status());
+    // ---- Only listening in: nothing of ours is heard, and it is recorded all the same.
+    other.lively.store(false, Relaxed);
+    wait(app, 0.3);
+    check(out() > 0.01, format!("heard through MyBRIR: {}", out()));
+    click(app, view, "[data-heard=listen]");
+    check(until(3.0, &|| status().ends_with("only listening in") && out() == 0.0), format!("{}, {} on the output", status(), out()));
+    check(page(view, || id("liveMuteBtn").get("disabled").is_truthy()), "no volume for what is not played".into());
+    crate::logic::catch_saved();
+    click(app, view, "#recToggleBtn");
+    wait(app, 4.0);
+    println!("     {} · {}", text(view, "recTitle"), text(view, "recStatus"));
+    check(text(view, "recTitle") == "Recording" && text(view, "recStatus").starts_with("0:0"), text(view, "recStatus"));
+    shot(view, &format!("{dir}/recording.png"));
+    click(app, view, "#recToggleBtn");
+    let mut saved = Vec::new();
+    until(4.0, &|| !page(view, || id("recTake").get("hidden").is_truthy()));
+    wait(app, 0.4);
+    saved.extend(crate::logic::catch_saved());
+    let peak = saved.pop().and_then(|(name, bytes)| {
+        let mut d = mac_audio::decode::Decoder::open(std::sync::Arc::new(bytes), &name, 0.0).ok()?;
+        let mut part = vec![0f32; 2 * 48000];
+        let n = d.read(&mut part).ok()?;
+        Some((d.seconds(), part[..2 * n].iter().fold(0f32, |m, x| m.max(x.abs()))))
+    });
+    check(peak.is_some_and(|(t, p)| (3.5..5.5).contains(&t) && (p - LEVEL).abs() < 0.001), format!("recorded as it came: {peak:?}"));
+    check(text(view, "recTakeAbout").ends_with("peak -12.0 dB"), format!("{}: {}", text(view, "recTakeName"), text(view, "recTakeAbout")));
+    // ---- It can be played, from any place.
+    click(app, view, "#recPlayBtn");
+    wait(app, 1.0);
+    let playing = || page(view, || id("recPlayBtn").call("getAttribute", &["aria-pressed".into()]).unwrap_or_default().text()) == "true";
+    check(playing(), "the recording plays".into());
+    shot(view, &format!("{dir}/recorded.png"));
+    check(until(6.0, &|| !playing()), "and ends".into());
+    click(app, view, "#recTakeWave");
+    check(until(1.0, &playing) && until(4.0, &|| !playing()), "a click on its picture plays from there".into());
+    // ---- In other windows and the light theme.
+    click(app, view, "[data-heard=through]");
+    click(app, view, "[data-which=all]");
+    other.lively.store(true, Relaxed);
+    wait(app, 2.5);
+    let theme = |to: &str| {
+        page(view, || first(&format!("#settingsTheme [data-value=\"{to}\"]")).call("click", &[])).ok();
+        view.run();
+    };
+    theme("light");
+    wait(app, 2.5);
+    shot(view, &format!("{dir}/capture-light.png"));
+    theme("dark");
+    for (w, h) in [(1000.0, 760.0), (600.0, 820.0)] {
+        if let Some(window) = view.window() {
+            window.setContentSize(objc2_foundation::NSSize { width: w, height: h });
+        }
+        wait(app, 2.5);
+        shot(view, &format!("{dir}/capture-{w}.png"));
+    }
+    if let Some(window) = view.window() {
+        window.setContentSize(objc2_foundation::NSSize { width: 1440.0, height: 900.0 });
+    }
+    click(app, view, "#liveInputToggleBtn");
+    check(until(2.0, &|| status() == "Not capturing"), status());
+    println!("     {:.1} MB", usage().1);
 }

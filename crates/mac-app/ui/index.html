@@ -259,12 +259,12 @@
             <path d="M4 4v16h16M7 15l4-5 3 3 5-6" />
           </svg><span class="rail-label">Graph</span></button>
         <button type="button" role="tab" id="uiTabBtn-live" data-ui-tab-btn="live" aria-selected="false" tabindex="-1"
-          aria-controls="liveWorkspacePanel" data-name="Live"
-          data-desc="Run system audio through the chain in real time"
-          aria-description="Run system audio through the chain in real time"><svg class="rail-icon" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24"
+          aria-controls="liveWorkspacePanel" data-name="Capture"
+          data-desc="What other apps play, through your EQ and room; recorder"
+          aria-description="What other apps play, through your EQ and room; recorder"><svg class="rail-icon" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24"
             aria-hidden="true">
             <path d="M6.6 5a9.9 9.9 0 000 14M17.4 5a9.9 9.9 0 010 14" />
-          </svg><span class="live-dot" aria-hidden="true"></span><span class="rail-label">Live</span></button>
+          </svg><span class="live-dot" aria-hidden="true"></span><span class="rail-label">Capture</span></button>
         <button type="button" role="tab" id="uiTabBtn-spatial" data-ui-tab-btn="spatial" aria-selected="false"
           tabindex="-1" aria-controls="spatialSection" data-name="Spatial"
           data-desc="Play object audio on virtual speakers around you"
@@ -1923,97 +1923,31 @@
     
     <section id="liveWorkspacePanel" data-ui-tab-panel="live" class="workspace" hidden>
       <div class="bar">
-        <div class="flex flex-wrap items-center gap-2.5">
-          <h2 class="ws-title">Live</h2>
-          <span id="liveRoutingStatusDot" class="w-2.5 h-2.5 rounded-full bg-slate-500 shrink-0"></span>
-          <span id="liveRoutingStatusText" class="text-[11px] font-mono text-slate-300/80">Live input idle</span>
-          <span id="liveInputDb" class="text-[11px] font-mono tabular-nums text-slate-300/80" style="contain: layout style; display: inline-block; min-width: 7.5rem;">in -∞ dBFS</span>
+        <div class="flex items-center gap-2.5 min-w-0">
+          <h2 class="ws-title">Capture</h2>
+          <span id="liveRoutingStatusDot" class="w-2.5 h-2.5 rounded-full shrink-0"></span>
+          <span id="liveRoutingStatusText" class="cap-status" role="status">Not capturing</span>
         </div>
+        <button id="liveInputToggleBtn" type="button" class="lg-btn cap-main" aria-pressed="false">Start capture</button>
       </div>
       <div id="liveRoutingPanel">
-        <div class="lg-panel p-4 sm:p-5 space-y-3">
-          <div class="flex flex-wrap items-center gap-2.5">
-            <span class="w-2 h-2 rounded-full bg-rose-400 shadow-[0_0_10px_rgba(251,113,133,0.9)] shrink-0"></span>
-            <h3 class="text-sm font-semibold text-white">Input</h3>
+        <div class="cap-card cap-rec" role="group" aria-label="Recorder">
+          <div id="recWave">
+            <div class="cap-lines" aria-hidden="true"><i style="top:0"></i><i style="top:25%"></i><i class="mid" style="top:50%"></i><i style="top:75%"></i><i style="top:100%"></i></div>
+            <div class="cap-db" aria-hidden="true"><span style="top:0">0 dB</span><span style="top:25%">-12</span><span style="top:75%">-12</span><span style="top:100%">0</span></div>
+            <div class="cap-view"><canvas id="recLive"></canvas></div>
+            <p id="recHint"></p>
           </div>
-          <div class="lg-subcard p-3 space-y-2.5">
-            <div class="flex flex-wrap items-center gap-2">
-              <span class="text-[11px] font-mono text-slate-300/80 w-14 shrink-0">Input</span>
-              <select id="liveInputSelect" class="lg-input px-2.5 py-1.5 text-xs font-mono max-w-[260px]"
-                title="Audio input device (e.g. BlackHole 2ch)">
-                <option value="">No audio inputs (grant microphone permission via Start)</option>
-              </select>
-              <button id="liveInputRefreshBtn" type="button" class="lg-btn px-2.5 py-1.5 text-xs"
-                title="Re-enumerate audio devices">Refresh devices</button>
-              <button id="liveInputToggleBtn" type="button"
-                class="lg-btn lg-btn-rose px-3.5 py-1.5 text-xs font-semibold"
-                title="Start/stop realtime input through the DSP chain">Start live input</button>
-              
-              <button id="liveResetAudioBtn" type="button" class="lg-btn px-3.5 py-1.5 text-xs font-semibold"
-                title="Force audio-output recovery (rebind + resume, verified). Use when meters move but there is no sound after unplug/replug.">Reset
-                audio output</button>
-              <span class="text-[11px] font-mono text-slate-300/80 ml-1">In gain</span>
-              <input id="liveInputGainSlider" type="range" min="-24" max="24" step="0.5" value="0" class="lg-range w-28"
-                title="Live input trim gain (pre-DSP)" />
-              <span id="liveInputGainLabel" class="text-[11px] font-mono tabular-nums text-slate-200 w-12">+0.0
-                dB</span>
-            </div>
-            <div class="flex flex-wrap items-center gap-2">
-              <span id="liveOutputNote" class="text-[11px] font-mono text-slate-300/80">Output device (Chromium)</span>
-              <select id="liveOutputSelect" class="lg-input px-2.5 py-1.5 text-xs font-mono max-w-[280px]"
-                title="Follows the output chosen in macOS">
-                <option value="">System default output</option>
-              </select>
-              <span class="text-[11px] font-mono text-slate-300/80 ml-1">Live volume</span>
-              <button id="liveMuteBtn" type="button" class="lg-btn px-2.5 py-1 text-xs font-semibold"
-                title="Mute / unmute live input (independent of player volume)">Mute</button>
-              <input id="liveOutVolSlider" type="range" min="-60" max="12" step="0.5" value="0"
-                aria-label="Live output volume" class="lg-range w-28"
-                title="Live input volume (-60 dB to +12 dB, separate from player volume)" />
-              <span id="liveOutVolLabel" class="text-[11px] font-mono tabular-nums text-slate-200 w-14">+0.0 dB</span>
-            </div>
-            <div class="flex flex-wrap items-center gap-2">
-              <span class="text-[11px] font-mono text-slate-300/80">Format</span>
-              <select id="liveCtxSampleRateSelect" class="lg-input px-2 py-1 text-[11px] font-mono"
-                title="Sample rate of the output device">
-                <option value="44100">44.1 kHz</option>
-                <option value="48000" selected>48 kHz</option>
-                <option value="96000">96 kHz</option>
-              </select>
-              <select id="liveLatencyHintSelect" class="lg-input px-2 py-1 text-[11px] font-mono"
-                title="How much sound is handed over at once">
-                <option value="interactive" selected>Interactive (lowest latency)</option>
-                <option value="balanced">Balanced</option>
-                <option value="playback">Playback</option>
-                <option value="default">Default</option>
-              </select>
-              <span id="liveLatencyReadout" class="text-[11px] font-mono tabular-nums text-slate-300/80">Not started yet</span>
-              <span class="text-[11px] font-mono text-slate-400">48 kHz = low-CPU default (96 kHz ≈2× DSP work);
-                Interactive = lowest latency; the others wake the audio thread less often</span>
-              <span id="liveCtxReloadNote" class="hidden text-[11px] font-mono text-amber-200"></span>
-            </div>
-          </div>
-          <p class="text-[11px] text-slate-400 leading-relaxed border-t border-white/10 pt-2.5">
-            macOS live chain: set the source app's output to <b>BlackHole 2ch</b>, pick BlackHole here as input, then
-            choose your DAC/headphones as output above.
-            Set BlackHole's sample rate in Audio MIDI Setup to match the context rate. Live routing and output selection
-            require a secure context (HTTPS or localhost) — Chromium gives the full feature set; other browsers fall
-            back to the system output.
-          </p>
-        </div>
-        <div class="lg-panel p-4 sm:p-5 space-y-3">
-          <div class="flex flex-wrap items-center gap-2.5">
-            <span class="w-2 h-2 rounded-full bg-amber-400 shrink-0"></span>
-            <h3 class="text-sm font-semibold text-white">Record</h3>
-            <span id="recStatus" class="text-[11px] font-mono tabular-nums text-slate-300/80" role="status">Not
-              recording</span>
-          </div>
-          <div class="flex flex-wrap items-center gap-2">
-            <select id="recSourceSelect" class="lg-input px-2.5 py-1.5 text-xs font-mono" aria-label="What to record">
-              <option value="live" selected>Live input</option>
-              <option value="spatial">Spatial player (binaural, no EQ)</option>
-            </select>
-            <select id="recFormatSelect" class="lg-input px-2.5 py-1.5 text-xs font-mono" aria-label="Recording format">
+          <div class="cap-time" aria-hidden="true"><span style="right:0">now</span><span style="right:375px">5 s</span><span style="right:750px">10 s</span><span style="right:1125px">15 s</span><span style="right:1500px">20 s</span></div>
+          <div class="cap-deck">
+            <button id="recToggleBtn" type="button" class="rec-btn" aria-pressed="false" aria-label="Record" title="Record"><canvas id="recRing"></canvas><i></i></button>
+            <canvas id="recClock" aria-hidden="true"></canvas>
+            <div class="cap-about"><b id="recTitle">Ready to record</b><span id="recStatus" role="status"></span></div>
+            <label class="set-row"><span>Source</span><select id="recSourceSelect" class="lg-input px-2 py-1 text-xs" aria-label="What to record">
+              <option value="live" selected>Captured sound</option>
+              <option value="spatial">Spatial player</option>
+            </select></label>
+            <label class="set-row"><span>Format</span><select id="recFormatSelect" class="lg-input px-2 py-1 text-xs" aria-label="Recording format">
               <optgroup label="Lossless">
                 <option value="flac:24" selected>FLAC 24-bit</option>
                 <option value="flac:16">FLAC 16-bit</option>
@@ -2034,77 +1968,76 @@
                 <option value="ogg:8">Ogg Vorbis q8</option>
                 <option value="ogg:5">Ogg Vorbis q5</option>
               </optgroup>
-            </select>
-            <button id="recToggleBtn" type="button" class="lg-btn lg-btn-rose px-3.5 py-1.5 text-xs font-semibold"
-              aria-pressed="false">Record</button>
-            <button id="recSaveBtn" type="button" class="hidden lg-btn px-3.5 py-1.5 text-xs font-semibold"
-              title="Save the last recording again">Save last recording</button>
+            </select></label>
+            <span id="recSize" title="A minute of it">10 MB a minute</span>
           </div>
-          <p class="text-[11px] text-slate-400 leading-relaxed">Live input: what other apps play, before gain and effects; it has to run. Spatial player: its binaural sound before volume, EQ and effects; pauses are left out.</p>
+          <div id="recTake" hidden>
+            <button id="recPlayBtn" type="button" class="lg-btn rec-play" aria-pressed="false" aria-label="Play the recording" title="Play the recording as it is, without effects"><svg class="play" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l10.5-6.5z" fill="currentColor" /></svg><svg class="pause" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z" fill="currentColor" /></svg></button>
+            <div id="recTakeWave" title="A click plays from there"><canvas id="recTakeBars"></canvas><canvas id="recTakeHead"></canvas></div>
+            <div class="cap-about"><b id="recTakeName"></b><span id="recTakeAbout"></span></div>
+            <button id="recSaveBtn" type="button" class="lg-btn lg-btn-amber">Save…</button>
+          </div>
         </div>
-        <div class="lg-panel p-4 sm:p-5 space-y-3">
-          <div class="flex flex-wrap items-center gap-2.5">
-            <span class="w-2 h-2 rounded-full bg-indigo-400 shadow-[0_0_10px_rgba(129,140,248,0.9)] shrink-0"></span>
-            <h3 class="text-sm font-semibold text-white">Details</h3>
+        <div class="cap-grid">
+          <div class="cap-card" role="group" aria-label="What is captured">
+            <h3><span class="fold-dot bg-sky-400"></span>What is captured</h3>
+            <div id="capWhich" class="lg-trough lg-segmented inline-flex items-center gap-1 p-1"><div class="lg-seg-thumb" data-tint="purple"></div><button type="button" class="lg-seg-btn px-3 py-1 text-xs font-medium" data-which="all" aria-pressed="true">All apps</button><button type="button" class="lg-seg-btn px-3 py-1 text-xs font-medium" data-which="only" aria-pressed="false">Only these</button><button type="button" class="lg-seg-btn px-3 py-1 text-xs font-medium" data-which="except" aria-pressed="false">All but these</button></div>
+            <div id="capApps" role="group" aria-label="Apps"></div>
+            <p id="capAppsNote" class="cap-note"></p>
+            <div class="set-row"><span title="Before the effects">Input gain</span><span class="cap-slide"><input id="liveInputGainSlider" type="range" min="-24" max="24" step="0.5" value="0" class="lg-range" aria-label="Input gain" /><b id="liveInputGainLabel">+0.0 dB</b></span></div>
           </div>
-          <div class="lg-subcard p-3 grid grid-cols-1 sm:grid-cols-2 gap-x-6 text-[11px]" style="contain: layout style;">
-            <div class="flex justify-between gap-3 py-1.5 border-b border-white/10" style="contain: layout style;"><span
-                class="text-slate-400">Sound engine</span><span id="liveDetailCtx"
-                class="font-mono text-slate-100 text-right">—</span></div>
-            <div class="flex justify-between gap-3 py-1.5 border-b border-white/10" style="contain: layout style;"><span class="text-slate-400">Input</span><span id="liveDetailInput" class="font-mono text-slate-100 text-right">—</span></div>
-            <div class="flex justify-between gap-3 py-1.5 border-b border-white/10" style="contain: layout style;"><span class="text-slate-400">Output device</span><span id="liveDetailOutput" class="font-mono text-slate-100 text-right">—</span></div>
-            <div class="flex justify-between gap-3 py-1.5 border-b border-white/10" style="contain: layout style;"><span class="text-slate-400">Effects</span><span id="liveDetailGraph" class="font-mono text-slate-100 text-right">—</span></div>
-            <div class="flex justify-between gap-3 py-1.5 border-b border-white/10" style="contain: layout style;"><span class="text-slate-400">Processing</span><span id="liveDetailEngine" class="font-mono text-slate-100 text-right">—</span></div>
-            <div class="flex justify-between gap-3 py-1.5 border-b border-white/10" style="contain: layout style;"><span class="text-slate-400">Memory</span><span id="liveDetailHeap" class="font-mono text-slate-100 text-right">—</span></div>
-            <div class="flex justify-between gap-3 py-1.5 border-b border-white/10" style="contain: layout style;"><span
-                class="text-slate-400">Battery</span><span id="liveDetailBattery"
-                class="font-mono text-slate-100 text-right">—</span></div>
-            <div class="flex justify-between gap-3 py-1.5 border-b border-white/10" style="contain: layout style;"><span class="text-slate-400">Display rate</span><span id="liveDetailFps" class="font-mono text-slate-100 text-right">—</span></div>
+          <div class="cap-card" role="group" aria-label="Output">
+            <h3><span class="fold-dot bg-emerald-400"></span>Output</h3>
+            <div id="capHeard" class="lg-trough lg-segmented inline-flex items-center gap-1 p-1"><div class="lg-seg-thumb" data-tint="purple"></div><button type="button" class="lg-seg-btn px-3 py-1 text-xs font-medium" data-heard="through" aria-pressed="true" title="The apps are silent themselves and heard through your effects">Through MyBRIR</button><button type="button" class="lg-seg-btn px-3 py-1 text-xs font-medium" data-heard="listen" aria-pressed="false" title="The apps are heard as ever; MyBRIR only shows and records them">Only listen in</button></div>
+            <label class="set-row"><span>Play to</span><select id="liveOutputSelect" class="lg-input px-2 py-1 text-xs"><option value="">The output chosen in macOS</option></select></label>
+            <div class="set-row"><span>Volume</span><span class="cap-slide"><button id="liveMuteBtn" type="button" class="lg-btn px-2.5 py-1 text-xs font-semibold" title="Silence on the output; recordings are not touched by it">Mute</button><input id="liveOutVolSlider" type="range" min="-60" max="12" step="0.5" value="0" class="lg-range" aria-label="Volume of what is captured" /><b id="liveOutVolLabel">+0.0 dB</b></span></div>
+            <label class="set-row"><span title="How much sound is handed over at once. A longer one costs less">Buffer</span><select id="liveLatencyHintSelect" class="lg-input px-2 py-1 text-xs">
+              <option value="interactive" selected>Short: 256 or 512 frames</option>
+              <option value="balanced">512 frames</option>
+              <option value="playback">1,024 frames</option>
+            </select></label>
+            <label class="set-row"><span title="Blocks of the room's convolution">Room block</span><select id="liveIrLatencySelect" class="lg-input px-2 py-1 text-xs">
+              <option value="preset" selected>As the effect says</option>
+              <option value="0">0</option>
+              <option value="128">128</option>
+              <option value="256">256</option>
+              <option value="512">512</option>
+              <option value="1024">1024</option>
+            </select></label>
+            <div class="cap-delay"><div id="capDelayBar" aria-hidden="true"><i></i><i></i><i></i></div><p><span><i></i>Capture <b id="capDelayIn">-</b></span><span><i></i>MyBRIR <b id="capDelayOwn">-</b></span><span><i></i>Output <b id="capDelayOut">-</b></span><span class="sum" id="liveLatencyReadout">Delay: not known yet</span></p></div>
           </div>
-          <div class="lg-subcard p-3 flex flex-wrap items-center gap-x-4 gap-y-2">
-            <label class="flex items-center gap-1.5 text-[11px] text-slate-300"
-              title="How often the meters and the playback spectrum redraw (lower = less CPU)">
-              Display rate
-              <select id="liveMeterRateSelect" class="lg-input px-2 py-1 text-[11px] font-mono">
-                <option value="60" selected>Smooth</option>
-                <option value="30">30 fps</option>
-                <option value="20">20 fps</option>
-                <option value="15">15 fps</option>
-                <option value="10">10 fps</option>
-                <option value="5">5 fps</option>
-              </select>
-            </label>
-            <label class="flex items-center gap-1.5 text-[11px] text-slate-300"
-              title="IR convolution partition latency of the engine (lower = less monitoring latency, more CPU). Overrides the preset IR latency while set here.">
-              IR latency
-              <select id="liveIrLatencySelect" class="lg-input px-2 py-1 text-[11px] font-mono">
-                <option value="preset" selected>Preset</option>
-                <option value="0">0</option>
-                <option value="128">128</option>
-                <option value="256">256</option>
-                <option value="512">512</option>
-                <option value="1024">1024</option>
-              </select>
-            </label>
-            <label class="flex items-center gap-1.5 text-[11px] text-slate-300 cursor-pointer"
-              title="On battery the meters move five times a second at most">
-              <input id="livePowerSaverCheck" type="checkbox"
-                class="w-3.5 h-3.5 rounded accent-sky-400 cursor-pointer" /> Power saver on battery
-            </label>
-            <label class="flex items-center gap-1.5 text-[11px] text-slate-300 cursor-pointer"
-              title="Keeps the display on while live input runs">
-              <input id="liveKeepAwakeCheck" type="checkbox"
-                class="w-3.5 h-3.5 rounded accent-sky-400 cursor-pointer" /> Keep screen awake while live
-            </label>
-            <label class="flex items-center gap-1.5 text-[11px] text-slate-300 cursor-pointer"
-              title="Suspend the AudioContext after 60 s with no live input and file paused (and while the tab is hidden); resumes on use">
-              <input id="liveSuspendIdleCheck" type="checkbox"
-                class="w-3.5 h-3.5 rounded accent-sky-400 cursor-pointer" /> Suspend context when idle/hidden
-            </label>
+          <div class="cap-card" role="group" aria-label="Behaviour">
+            <h3><span class="fold-dot bg-amber-400"></span>Behaviour</h3>
+            <div class="set-row"><span>macOS's permission</span><span class="cap-allowed"><b id="capAllowed">-</b><button id="capAllowBtn" type="button" class="lg-btn px-2.5 text-xs" title="System Settings, Privacy &amp; Security, Screen &amp; System Audio Recording">Settings…</button></span></div>
+            <label class="set-row cursor-pointer"><span title="If it ran when MyBRIR was quit">Go on when MyBRIR opens</span><input id="capResumeCheck" type="checkbox" checked class="w-3.5 h-3.5 rounded accent-purple-400" /></label>
+            <label class="set-row cursor-pointer"><span title="While sound is captured">Keep the display awake</span><input id="liveKeepAwakeCheck" type="checkbox" class="w-3.5 h-3.5 rounded accent-purple-400" /></label>
+            <label class="set-row cursor-pointer"><span title="Meters and spectrum move five times a second at most">Save power on battery</span><input id="livePowerSaverCheck" type="checkbox" class="w-3.5 h-3.5 rounded accent-purple-400" /></label>
+            <label class="set-row"><span title="Of meters, spectrum and waveform. Smooth costs as much as 15 a second: macOS moves them">Display rate</span><select id="liveMeterRateSelect" class="lg-input px-2 py-1 text-xs">
+              <option value="60" selected>Smooth</option>
+              <option value="30">30 fps</option>
+              <option value="20">20 fps</option>
+              <option value="15">15 fps</option>
+              <option value="10">10 fps</option>
+              <option value="5">5 fps</option>
+            </select></label>
+            <p class="cap-note">The output is given back to macOS while nothing plays, and followed when you plug something in.</p>
+            <div class="cap-buttons"><button id="capMidiBtn" type="button" class="lg-btn px-3 text-xs" title="Sample rates and devices, in macOS's own app">Audio MIDI Setup…</button><button id="liveResetAudioBtn" type="button" class="lg-btn px-3 text-xs" title="Closes the output and opens it anew, should it ever be stuck">Open output anew</button></div>
+          </div>
+          <div class="cap-card" role="group" aria-label="Sound engine">
+            <h3><span class="fold-dot bg-purple-400"></span>Sound engine</h3>
+            <div class="set-row"><span title="Of the time there is for it, on one core">Work</span><span class="cap-work"><i id="capWorkBar"><i></i></i><b id="capWork">-</b></span></div>
+            <div class="set-row"><span title="Sound that came too late, since MyBRIR was opened">Dropouts</span><b id="capGaps">-</b></div>
+            <div class="set-row"><span>Format</span><b id="liveDetailCtx">-</b></div>
+            <div class="set-row"><span>Effects</span><b id="liveDetailGraph">-</b></div>
+            <div class="set-row"><span>Room</span><b id="liveDetailEngine">-</b></div>
+            <div class="set-row"><span title="As Activity Monitor counts it">Memory</span><b id="liveDetailHeap">-</b></div>
+            <div class="set-row"><span>Power</span><b id="liveDetailBattery">-</b></div>
+            <div class="set-row"><span>Display</span><b id="liveDetailFps">-</b></div>
           </div>
         </div>
       </div>
     </section>
+    
 
     
     <section id="spatialSection" data-ui-tab-panel="spatial" class="workspace" hidden>
@@ -2445,7 +2378,7 @@
       </div>
       
       <div class="flex items-center gap-2 shrink-0"
-        title="Player volume (Tracks &amp; Spatial — independent of Live input)">
+        title="Volume of tracks and Spatial, apart from that of captured sound">
         <button id="audioMuteBtn" type="button" class="lg-btn p-1.5 text-slate-200"
           title="Mute / Unmute Players (Tracks &amp; Spatial)">
           <svg id="iconVolOn" class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">

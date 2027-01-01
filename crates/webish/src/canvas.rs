@@ -1,7 +1,7 @@
 //! `<canvas>`: its 2D context records what is drawn in the window's own format, and the window
 //! draws it with the rest of the page.
 
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, rc::Rc, time::Instant};
 
 use anyrender::{recording::Scene, Glyph, GlyphPixelSnap, PaintScene, RenderContext};
 use blitz_dom::{FontContext, Widget};
@@ -63,6 +63,34 @@ struct Board {
     live: Option<usize>,
     /// Then, whether it is shown as one picture: see `as_picture`.
     picture: bool,
+    row: Option<Row>,
+}
+
+/// Bars that go by behind a live canvas's edges, from right to left: each is drawn once, before it comes into view, and the window server
+/// moves all of them with every frame of the display. All lengths are in the canvas's pixels.
+#[derive(Default)]
+pub struct Row {
+    /// By their numbers, which go up. Bar 0 begins at 0.
+    pub bars: std::collections::VecDeque<(i64, Bar)>,
+    /// From one bar to the next, and of a bar.
+    pub pitch: f64,
+    pub wide: f64,
+    /// Another one: all of them look otherwise than before.
+    pub look: u32,
+    /// Where the canvas's left edge was along the row `since` then, and by how much it goes on in a second.
+    pub at: f64,
+    pub speed: f64,
+    pub since: Option<Instant>,
+}
+
+/// Up to four pieces with round ends, one over the other: from, to, and red, green, blue and alpha from 0 to 1.
+pub type Bar = [(f32, f32, [f32; 4]); 4];
+
+impl Row {
+    /// Where the canvas's left edge is now.
+    pub fn place(&self, now: Instant) -> f64 {
+        self.at + self.speed * self.since.map_or(0.0, |s| now.saturating_duration_since(s).as_secs_f64())
+    }
 }
 
 thread_local! {
@@ -105,6 +133,29 @@ pub fn make_live(canvas: &JsValue) -> usize {
 /// A live canvas with too many shapes, or too different ones each time, to be a layer for each: it is drawn at once.
 pub fn as_picture(slot: usize) {
     LIVE.with_borrow(|l| l[slot].borrow_mut().picture = true);
+}
+
+/// Changes the row of a live canvas, which has one from now on.
+pub fn change_row(slot: usize, f: impl FnOnce(&mut Row)) {
+    LIVE.with_borrow(|l| f(l[slot].borrow_mut().row.get_or_insert_default()));
+    LIVE_TOUCHED.set(true);
+}
+
+/// The row goes altogether.
+pub fn no_row(slot: usize) {
+    if LIVE.with_borrow(|l| l[slot].borrow_mut().row.take()).is_some() {
+        LIVE_TOUCHED.set(true);
+    }
+}
+
+/// Reads the row of a live canvas, if it has one with something in it.
+pub fn with_row<T>(slot: usize, f: impl FnOnce(&Row) -> T) -> Option<T> {
+    LIVE.with_borrow(|l| l.get(slot).and_then(|b| b.borrow().row.as_ref().filter(|r| !r.bars.is_empty() && r.pitch > 0.0).map(f)))
+}
+
+/// A colour as CSS has it, as red, green, blue and alpha from 0 to 1.
+pub fn rgba(css: &str) -> [f32; 4] {
+    colour(css).map_or([0.0; 4], |c| c.components)
 }
 
 /// A live canvas was drawn on since the last call.

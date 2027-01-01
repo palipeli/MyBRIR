@@ -17,6 +17,8 @@ use crate::hal::{self, check, Result, GLOBAL, INPUT, OUTPUT};
 pub enum Source {
     /// Everything but this process, mixed down to stereo.
     Everything,
+    /// The same without these processes either.
+    Except(Vec<AudioObjectID>),
     /// These processes, mixed down to stereo.
     Processes(Vec<AudioObjectID>),
 }
@@ -124,11 +126,14 @@ fn object<T: objc2::Message>(x: Retained<T>) -> Retained<AnyObject> {
 
 fn create_tap(source: &Source, mute: Mute) -> Result<(AudioObjectID, String)> {
     let numbers = |ids: &[AudioObjectID]| NSArray::from_retained_slice(&ids.iter().map(|&i| NSNumber::new_u32(i)).collect::<Vec<_>>());
-    let own: Vec<_> = hal::process(std::process::id() as i32)?.into_iter().collect();
+    let mut own: Vec<_> = hal::process(std::process::id() as i32)?.into_iter().collect();
+    if let Source::Except(ids) = source {
+        own.extend(ids);
+    }
     unsafe {
         let new = CATapDescription::alloc();
         let d = match source {
-            Source::Everything => CATapDescription::initStereoGlobalTapButExcludeProcesses(new, &numbers(&own)),
+            Source::Everything | Source::Except(_) => CATapDescription::initStereoGlobalTapButExcludeProcesses(new, &numbers(&own)),
             Source::Processes(ids) => CATapDescription::initStereoMixdownOfProcesses(new, &numbers(ids)),
         };
         d.setName(&NSString::from_str("MyBRIR"));

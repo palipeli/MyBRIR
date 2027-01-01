@@ -132,7 +132,7 @@ impl Service {
         all.retain(|s| s.strong_count() > 0);
         all.push(Arc::downgrade(&tell.0));
         drop(all);
-        let report = Arc::new(Mutex::new(Report { status: Status::Off, facts: None }));
+        let report = Arc::new(Mutex::new(Report { status: Status::Off, facts: None, around: None }));
         let (told, shown, shared) = (tell.clone(), report.clone(), tell.0.clone());
         let (finished, done) = channel();
         let thread = std::thread::Builder::new().name("sound".into()).spawn(move || {

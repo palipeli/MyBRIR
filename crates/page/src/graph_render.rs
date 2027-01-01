@@ -277,6 +277,12 @@ pub fn is_light(window: &Window) -> bool {
     })
 }
 
+/// Of the left and of the right side.
+pub fn side_colours(is_light: bool) -> [&'static str; 2] {
+    let p = palette(is_light);
+    [p.final_l, p.final_r]
+}
+
 /// Fill (top, middle, bottom) and contour of the playback spectrum.
 pub fn spectrum_colours(is_light: bool) -> ([&'static str; 3], &'static str) {
     let p = palette(is_light);

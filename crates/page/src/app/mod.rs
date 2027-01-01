@@ -11,6 +11,7 @@ mod bridge;
 mod briq;
 mod brir;
 mod calc;
+pub(crate) mod capture;
 pub(crate) mod controls;
 mod cores;
 mod corrections;
@@ -28,6 +29,7 @@ mod persist;
 mod pipeline;
 mod player;
 pub mod quick;
+pub(crate) mod recorder;
 pub mod simd;
 pub(crate) mod sound;
 mod state;
@@ -36,6 +38,7 @@ mod snapshots;
 pub mod toast;
 pub(crate) mod undo;
 mod vault;
+pub(crate) mod wave;
 mod sha256;
 
 use crate::js::*;
@@ -81,6 +84,7 @@ pub fn init() {
 pub fn begin() {
     settings::begin();
     files::refresh_all();
+    recorder::init();
     live::begin();
     spawn(undo::restore());
     left_by_surround();

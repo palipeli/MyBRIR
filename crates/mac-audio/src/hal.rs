@@ -153,6 +153,30 @@ pub fn others_play(own: &[i32]) -> bool {
     })
 }
 
+/// Devices that sound can be played to, without our own.
+pub fn outputs() -> Result<Vec<Device>> {
+    Ok(devices()?.into_iter().filter(|d| d.outputs > 0 && !d.uid.starts_with("eu.kamikami.mybrir.")).collect())
+}
+
+/// A process that has used sound.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Process {
+    pub object: AudioObjectID,
+    pub pid: i32,
+    /// It has an output open now.
+    pub plays: bool,
+}
+
+/// All of them but these.
+pub fn processes(own: &[i32]) -> Vec<Process> {
+    ids(SYSTEM, kAudioHardwarePropertyProcessObjectList, GLOBAL, "process list").unwrap_or_default().into_iter().filter_map(|object| {
+        // One may end in between.
+        let pid = unsafe { get::<i32>(object, kAudioProcessPropertyPID, GLOBAL, "process id") }.ok()?;
+        let plays = unsafe { get::<u32>(object, kAudioProcessPropertyIsRunningOutput, GLOBAL, "process state") }.unwrap_or(0) != 0;
+        (!own.contains(&pid)).then_some(Process { object, pid, plays })
+    }).collect()
+}
+
 /// Processes that play now: object, process id, bundle id.
 pub fn playing() -> Result<Vec<(AudioObjectID, i32, String)>> {
     let mut found = Vec::new();

@@ -9,14 +9,12 @@ mod graph_render;
 mod html;
 mod js;
 mod layout;
-mod live_island;
 mod meters;
 pub mod motion;
 mod peq;
 mod peq_handlers;
 mod peq_island;
 mod preset_library;
-mod recorder;
 mod picture;
 mod room_drawer;
 mod room_preview;
@@ -55,7 +53,6 @@ pub fn start() {
     peq_handlers::init(&window);
     peq_island::init(&window);
     preset_library::init_island(&window);
-    live_island::init(&window);
     graph_render::init(&window);
     spectrum::init(&window);
     meters::init(&window);
@@ -64,7 +61,6 @@ pub fn start() {
     room_preview::init(&window);
     track_list::init(&window);
     spatial::init(&window);
-    recorder::init(&window);
     app::begin();
 }
 
@@ -75,6 +71,7 @@ pub fn live_layers() {
     }
     // The objects on Spatial's stage and their trails. In the page's picture all of the page was drawn with each of their steps.
     webish::canvas::as_picture(webish::canvas::make_live(&js::id("spatialSoundCanvas").0));
+    app::wave::init(true);
     app::live::draw_dot_by_itself();
 }
 
@@ -83,6 +80,7 @@ pub fn laid_out() -> bool {
     let sizes = webish::dom::tell_sizes();
     let meters = meters::settle();
     let list = app::headphones::settle();
+    let capture = app::capture::laid_out();
     let pictures = picture::follow();
-    peq_island::fill_near() || sizes || meters || list || pictures
+    peq_island::fill_near() || sizes || meters || list || capture || pictures
 }

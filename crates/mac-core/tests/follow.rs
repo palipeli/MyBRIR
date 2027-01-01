@@ -2,13 +2,21 @@
 
 use std::{cell::RefCell, rc::Rc};
 
-use mac_core::{follow::{Event, Follow, Output, Permission, Pulse, Status, System}, mixer::Mixer, scope::Scope, sound::{load_apo, Settings}};
+use mac_core::{follow::{App, Apps, Capture, Event, Follow, Output, Permission, Pulse, Status, System}, mixer::Mixer, scope::Scope, sound::{load_apo, Settings}};
 
 struct World {
     permission: Permission,
     asked: u32,
     output: Result<Output, String>,
+    /// To choose from, beside the one of macOS.
+    outputs: Vec<Output>,
     playing: bool,
+    /// Process, its app, whether it plays.
+    processes: Vec<(u32, &'static str, bool)>,
+    /// What the last route was opened for, with the processes it names.
+    capture: Option<(Capture, Vec<u32>)>,
+    /// How often it was asked for apps or outputs.
+    looks: u32,
     /// Frames the device really gives.
     block: Option<usize>,
     refuses: u32,
@@ -23,6 +31,14 @@ struct World {
     level: f32,
     /// Opened without the permission: must never happen.
     broke_the_rule: bool,
+}
+
+impl World {
+    /// As `apps.rs` does it.
+    fn named(&self, apps: &Apps) -> Vec<(u32, bool)> {
+        let wanted = matches!(apps, Apps::Only(_));
+        if *apps == Apps::All { vec![] } else { self.processes.iter().filter(|p| apps.takes(p.1) == wanted).map(|p| (p.0, p.2)).collect() }
+    }
 }
 
 struct Fake(Rc<RefCell<World>>);
@@ -45,13 +61,29 @@ impl System for Fake {
         let mut w = self.0.borrow_mut();
         (w.asked, w.permission) = (w.asked + 1, Permission::Asked);
     }
-    fn output(&mut self) -> Result<Output, String> {
-        self.0.borrow().output.clone()
+    fn output(&mut self, wished: Option<&(String, String)>) -> Result<Output, String> {
+        let w = self.0.borrow();
+        let Some((uid, name)) = wished else { return w.output.clone() };
+        w.outputs.iter().find(|o| o.uid == *uid).cloned().ok_or(format!("{name} is not connected."))
     }
-    fn others_play(&mut self) -> bool {
-        self.0.borrow().playing
+    fn others_play(&mut self, apps: &Apps) -> bool {
+        let w = self.0.borrow();
+        *apps == Apps::All && w.playing || w.processes.iter().any(|p| p.2 && apps.takes(p.1))
     }
-    fn open(&mut self, output: &Output, block: usize, make: &mut dyn FnMut(f64, usize) -> Result<Mixer, String>) -> Result<Route, String> {
+    fn outdated(&mut self, _: &Route, apps: &Apps) -> bool {
+        let w = self.0.borrow();
+        let named = &w.capture.as_ref().unwrap().1;
+        w.named(apps).iter().any(|(id, plays)| *plays && !named.contains(id))
+    }
+    fn apps(&mut self) -> Vec<App> {
+        self.0.borrow_mut().looks += 1;
+        self.0.borrow().processes.iter().map(|p| App { id: p.1.into(), name: p.1.into(), plays: p.2 }).collect()
+    }
+    fn outputs(&mut self) -> (Vec<Output>, Option<String>) {
+        let w = self.0.borrow();
+        (w.outputs.clone(), w.output.as_ref().ok().map(|o| o.uid.clone()))
+    }
+    fn open(&mut self, capture: &Capture, output: &Output, block: usize, make: &mut dyn FnMut(f64, usize) -> Result<Mixer, String>) -> Result<Route, String> {
         let mixer = make(output.rate, block)?;
         let mut w = self.0.borrow_mut();
         w.broke_the_rule |= w.permission != Permission::Granted;
@@ -60,6 +92,7 @@ impl System for Fake {
             return Err("refused".into());
         }
         w.opened.push((output.name.clone(), block));
+        w.capture = Some((capture.clone(), w.named(&capture.apps).into_iter().map(|n| n.0).collect()));
         w.open += 1;
         assert_eq!(w.open, 1, "two routes at once would be heard twice");
         w.mixer = Some(mixer);
@@ -93,7 +126,7 @@ struct Stage {
 impl Stage {
     fn new(permission: Permission) -> Stage {
         let world = World {
-            permission, asked: 0, output: Ok(device("Speakers", 48000.0)), playing: false, block: None, refuses: 0, stalls: false, opened: vec![], open: 0, guarded: None, unguarded: false,
+            permission, asked: 0, output: Ok(device("Speakers", 48000.0)), outputs: vec![device("Speakers", 48000.0), device("Headphones", 44100.0)], playing: false, processes: vec![], capture: None, looks: 0, block: None, refuses: 0, stalls: false, opened: vec![], open: 0, guarded: None, unguarded: false,
             mixer: None, calls: 0, level: 0.1, broke_the_rule: false,
         };
         let world = Rc::new(RefCell::new(world));
@@ -297,4 +330,111 @@ fn opens_nothing_without_a_guard() {
     s.world.borrow_mut().unguarded = false;
     s.pass(6.0);
     assert!(s.plays_on().is_some());
+}
+
+fn only(apps: &[&str]) -> Apps {
+    Apps::Only(apps.iter().map(|a| a.to_string()).collect())
+}
+
+#[test]
+fn captures_the_chosen_apps_alone() {
+    let mut s = Stage::new(Permission::Granted);
+    s.world.borrow_mut().processes = vec![(1, "music", false), (2, "browser", true), (3, "browser", false)];
+    s.tell(Event::Capture(Box::new(Capture { apps: only(&["music"]), ..Default::default() })));
+    s.tell(Event::Enable(true));
+    s.pass(5.0);
+    assert_eq!((s.status(), s.world.borrow().open), (Status::Idle, 0), "another app is no reason to open a device");
+    s.world.borrow_mut().processes[0].2 = true;
+    s.tell(Event::Playing);
+    assert!(s.plays_on().is_some());
+    assert_eq!(s.world.borrow().capture.as_ref().unwrap().1, [1]);
+    // The same app plays by another process, which the tap does not name: it would be heard twice or untreated.
+    s.world.borrow_mut().processes.push((4, "music", false));
+    s.pass(3.0);
+    assert_eq!(s.world.borrow().opened.len(), 1, "silent, it changes nothing");
+    s.world.borrow_mut().processes[3].2 = true;
+    s.tell(Event::Playing);
+    assert_eq!((s.world.borrow().opened.len(), s.world.borrow().capture.as_ref().unwrap().1.clone()), (2, vec![1, 4]), "within the same turn");
+    s.pass(5.0);
+    assert_eq!(s.world.borrow().opened.len(), 2);
+    // The chosen one ends, the other one goes on.
+    s.world.borrow_mut().processes.retain(|p| p.1 != "music");
+    s.pass(6.0);
+    assert_eq!((s.status(), s.world.borrow().open), (Status::Idle, 0));
+}
+
+#[test]
+fn leaves_out_the_chosen_apps() {
+    let mut s = Stage::new(Permission::Granted);
+    s.world.borrow_mut().processes = vec![(1, "calls", true), (2, "browser", false)];
+    s.tell(Event::Enable(true));
+    assert!(s.plays_on().is_some(), "at first everything is captured");
+    assert_eq!(s.world.borrow().capture.as_ref().unwrap().0, Capture::default());
+    s.tell(Event::Capture(Box::new(Capture { apps: Apps::Except(vec!["calls".into()]), ..Default::default() })));
+    assert_eq!((s.status(), s.world.borrow().open), (Status::Idle, 0), "at once");
+    s.world.borrow_mut().processes[1].2 = true;
+    s.tell(Event::Playing);
+    assert_eq!(s.world.borrow().capture.as_ref().unwrap().1, [1]);
+    // A new process of the one that is left out.
+    s.world.borrow_mut().processes.push((3, "calls", true));
+    s.tell(Event::Playing);
+    assert_eq!(s.world.borrow().capture.as_ref().unwrap().1, [1, 3]);
+    // The same wish again opens nothing anew, another one does.
+    let opened = s.world.borrow().opened.len();
+    let same = Capture { apps: Apps::Except(vec!["calls".into()]), ..Default::default() };
+    s.tell(Event::Capture(Box::new(same.clone())));
+    assert_eq!(s.world.borrow().opened.len(), opened);
+    s.tell(Event::Capture(Box::new(Capture { listen: true, ..same })));
+    assert_eq!((s.world.borrow().opened.len(), s.world.borrow().capture.as_ref().unwrap().0.listen), (opened + 1, true));
+}
+
+#[test]
+fn keeps_to_the_chosen_output() {
+    let mut s = Stage::new(Permission::Granted);
+    s.tell(Event::Enable(true));
+    s.play(true);
+    s.pass(1.0);
+    s.tell(Event::Capture(Box::new(Capture { output: Some(("Headphones".into(), "Headphones".into())), ..Default::default() })));
+    assert_eq!(s.status(), Status::Playing { output: "Headphones".into(), rate: 44100.0, silent: false });
+    // What is chosen in macOS no longer matters.
+    s.world.borrow_mut().output = Ok(device("Display", 48000.0));
+    s.tell(Event::Devices);
+    s.pass(1.0);
+    assert_eq!(s.world.borrow().opened.len(), 2);
+    // It goes: an error, and nothing on any other device.
+    let phones = s.world.borrow_mut().outputs.pop().unwrap();
+    s.tell(Event::Devices);
+    assert_eq!(s.world.borrow().open, 0);
+    s.pass(4.0);
+    assert_eq!((s.status(), s.world.borrow().opened.len()), (Status::Error("Headphones is not connected.".into()), 2));
+    // It comes back.
+    s.world.borrow_mut().outputs.push(phones);
+    s.tell(Event::Devices);
+    s.pass(0.5);
+    assert_eq!(s.plays_on().as_deref(), Some("Headphones"));
+    s.tell(Event::Capture(Box::default()));
+    assert_eq!(s.plays_on().as_deref(), Some("Display"));
+}
+
+#[test]
+fn tells_what_there_is_only_while_somebody_looks() {
+    let mut s = Stage::new(Permission::Unknown);
+    s.world.borrow_mut().processes = vec![(1, "music", false)];
+    s.pass(5.0);
+    assert_eq!((s.follow.report(s.now).around, s.world.borrow().looks, s.due), (None, 0, None));
+    // Also before it is switched on, and without a question to the user.
+    s.tell(Event::Look(true));
+    let first = s.follow.report(s.now).around.unwrap();
+    assert_eq!((first.permission, first.apps.len(), first.outputs.len(), s.world.borrow().asked), (Permission::Unknown, 1, 2, 0));
+    s.pass(4.1);
+    assert_eq!(s.world.borrow().looks, 3);
+    assert!(std::sync::Arc::ptr_eq(&first, s.follow.report(s.now).around.as_ref().unwrap()), "nothing new, nothing to redraw");
+    s.world.borrow_mut().processes[0].2 = true;
+    s.tell(Event::Playing);
+    assert!(s.follow.report(s.now).around.unwrap().apps[0].plays, "at once");
+    s.tell(Event::Look(false));
+    assert_eq!((s.follow.report(s.now).around, s.due), (None, None));
+    let looks = s.world.borrow().looks;
+    s.pass(5.0);
+    assert_eq!((s.world.borrow().looks, s.world.borrow().opened.len()), (looks, 0));
 }

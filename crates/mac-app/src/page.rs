@@ -30,6 +30,13 @@ impl NetProvider for Folder {
                 Err(e) => handler.error(url, e.into()),
             };
         }
+        // An app's own picture, by its bundle ID: 20 pixels a side, 32 on the screen.
+        if let Some(id) = url.strip_prefix("icon:") {
+            return match icon(id, 40.0) {
+                Some(b) => handler.bytes(url, b.into()),
+                None => handler.error(url, "macOS has no picture for it".into()),
+            };
+        }
         let path = self.0.join(request.url.path().trim_start_matches('/'));
         match std::fs::read(&path) {
             Ok(b) => handler.bytes(url, b.into()),
@@ -40,13 +47,39 @@ impl NetProvider for Folder {
 
 /// Covers can have thousands of pixels a side, and all of them would be kept: no more than are shown, as a PNG.
 fn smaller(bytes: &[u8], most: f64) -> Option<Vec<u8>> {
+    objc2::rc::autoreleasepool(|_| {
+        let image = objc2_app_kit::NSBitmapImageRep::imageRepWithData(&objc2_foundation::NSData::with_bytes(bytes))?.CGImage()?;
+        png(&image, most)
+    })
+}
+
+/// The picture of an app; of one that is not known the one of apps in general.
+fn icon(id: &str, side: f64) -> Option<Vec<u8>> {
+    use objc2_app_kit::NSWorkspace;
+    use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
+    objc2::rc::autoreleasepool(|_| {
+        let all = NSWorkspace::sharedWorkspace();
+        let image = match all.URLForApplicationWithBundleIdentifier(&NSString::from_str(id)).and_then(|u| u.path()) {
+            Some(path) => all.iconForFile(&path),
+            // A program without an app, such as the one for macOS's own sounds.
+            #[allow(deprecated)]
+            None => all.iconForFileType(&NSString::from_str("app")),
+        };
+        let mut place = NSRect { origin: NSPoint::ZERO, size: NSSize { width: side, height: side } };
+        // SAFETY: the place is ours; neither a context nor hints are given.
+        let image = unsafe { image.CGImageForProposedRect_context_hints(&mut place, None, None) }?;
+        png(&image, side)
+    })
+}
+
+/// With no more pixels a side than these.
+fn png(image: &objc2_core_graphics::CGImage, most: f64) -> Option<Vec<u8>> {
     use objc2::AnyThread;
     use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep};
     use objc2_core_foundation::{CGPoint, CGRect, CGSize};
     use objc2_core_graphics::*;
     objc2::rc::autoreleasepool(|_| {
-        let image = NSBitmapImageRep::imageRepWithData(&objc2_foundation::NSData::with_bytes(bytes))?.CGImage()?;
-        let (w, h) = (CGImage::width(Some(&image)) as f64, CGImage::height(Some(&image)) as f64);
+        let (w, h) = (CGImage::width(Some(image)) as f64, CGImage::height(Some(image)) as f64);
         let k = (most / w.max(h)).min(1.0);
         let (w, h) = ((w * k).round().max(1.0), (h * k).round().max(1.0));
         // SAFETY: the context has memory of its own; the name is a constant of the framework.
@@ -54,7 +87,7 @@ fn smaller(bytes: &[u8], most: f64) -> Option<Vec<u8>> {
             let space = CGColorSpace::with_name(Some(kCGColorSpaceSRGB));
             let c = CGBitmapContextCreate(std::ptr::null_mut(), w as usize, h as usize, 8, 0, space.as_deref(), CGImageAlphaInfo::PremultipliedLast.0)?;
             CGContext::set_interpolation_quality(Some(&c), CGInterpolationQuality::High);
-            CGContext::draw_image(Some(&c), CGRect { origin: CGPoint { x: 0.0, y: 0.0 }, size: CGSize { width: w, height: h } }, Some(&image));
+            CGContext::draw_image(Some(&c), CGRect { origin: CGPoint { x: 0.0, y: 0.0 }, size: CGSize { width: w, height: h } }, Some(image));
             CGBitmapContextCreateImage(Some(&c))?
         };
         let rep = NSBitmapImageRep::initWithCGImage(NSBitmapImageRep::alloc(), &small);

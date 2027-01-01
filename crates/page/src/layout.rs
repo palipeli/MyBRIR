@@ -282,6 +282,7 @@ fn activate_tab(layout: &Shared, saved: &str, focus_button: bool) {
     call_global(&window, "syncFftTap");
     crate::spatial::tab_changed();
     crate::app::controls::show_player(id);
+    crate::app::capture::seen();
     sync_drawers(layout);
     storage_set(&window, TAB_KEY, id);
     if id == "analyze" {

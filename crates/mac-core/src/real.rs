@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use mac_audio::{guard::Guard, hal, permission, output::{Output as Playing, Play}, route::{Mute, Process, Route, Source, Wiring}, watch::{Notice, Watch}};
 
-use crate::{deck::{Deck, Feed}, follow::{Event, Output, Permission, Pulse, System}, mixer::Mixer, service::Tell};
+use crate::{apps::Owners, deck::{Deck, Feed}, follow::{App, Apps, Capture, Event, Output, Permission, Pulse, System}, mixer::Mixer, service::Tell};
 
 impl Process for Mixer {
     fn process(&mut self, input: &[f32], channels: usize, left: &mut [f32], right: &mut [f32]) {
@@ -22,9 +22,15 @@ pub struct Real {
     known: Option<(Permission, Instant)>,
     tell: Tell,
     watch: Watch,
+    owners: Owners,
 }
 
 impl Real {
+    /// Ours and the guard's.
+    fn own(&self) -> [i32; 2] {
+        [std::process::id() as i32, self.guard.pid().unwrap_or(-1)]
+    }
+
     pub fn new(tell: Tell) -> Real {
         let notices = tell.clone();
         let watch = Watch::new(move |n| notices.event(match n {
@@ -32,12 +38,12 @@ impl Real {
             Notice::Playing => Event::Playing,
             Notice::Restarted => Event::Restarted,
         }));
-        Real { guard: Guard::default(), known: None, tell, watch }
+        Real { guard: Guard::default(), known: None, tell, watch, owners: Owners::default() }
     }
 }
 
-/// A route, and what the device adds to the delay, in milliseconds.
-pub struct Opened(Route, f32);
+/// A route, what the device adds to the delay, in milliseconds, and the processes that its tap names.
+pub struct Opened(Route, f32, Vec<u32>);
 
 impl System for Real {
     type Route = Opened;
@@ -71,20 +77,43 @@ impl System for Real {
         });
     }
 
-    fn output(&mut self) -> Result<Output, String> {
-        output()
+    fn output(&mut self, wished: Option<&(String, String)>) -> Result<Output, String> {
+        self.watch.choose(wished.map(|w| w.0.as_str()));
+        let Some((uid, name)) = wished else { return output() };
+        // Not the one of macOS instead: who has chosen headphones does not want to hear it from the speakers.
+        let d = hal::device_by_uid(uid).ok().filter(|d| d.outputs > 0).ok_or_else(|| format!("{name} is not connected."))?;
+        Ok(Output { id: d.id, uid: d.uid, name: d.name, rate: d.rate })
     }
 
-    fn others_play(&mut self) -> bool {
-        hal::others_play(&[std::process::id() as i32, self.guard.pid().unwrap_or(-1)])
+    fn others_play(&mut self, apps: &Apps) -> bool {
+        self.owners.plays(&self.own(), apps)
     }
 
-    fn open(&mut self, output: &Output, block: usize, make: &mut dyn FnMut(f64, usize) -> Result<Mixer, String>) -> Result<Opened, String> {
+    fn outdated(&mut self, Opened(_, _, named): &Opened, apps: &Apps) -> bool {
+        self.owners.named(&self.own(), apps).iter().any(|(id, plays)| *plays && !named.contains(id))
+    }
+
+    fn apps(&mut self) -> Vec<App> {
+        self.owners.list(&self.own())
+    }
+
+    fn outputs(&mut self) -> (Vec<Output>, Option<String>) {
+        (hal::outputs().unwrap_or_default().into_iter().map(|d| Output { id: d.id, uid: d.uid, name: d.name, rate: d.rate }).collect(), output().ok().map(|o| o.uid))
+    }
+
+    fn open(&mut self, capture: &Capture, output: &Output, block: usize, make: &mut dyn FnMut(f64, usize) -> Result<Mixer, String>) -> Result<Opened, String> {
         let device = hal::device(output.id).map_err(|e| e.to_string())?;
         let mut why = None;
         // Split: the tap alone in its aggregate device. With the output device in it, one that has
         // a microphone too would need the permission for that as well.
-        let route = Route::start(Source::Everything, Mute::WhileRead, &device, block as u32, Wiring::Split, |rate, block| match make(rate, block) {
+        let named: Vec<u32> = self.owners.named(&self.own(), &capture.apps).into_iter().map(|n| n.0).collect();
+        let source = match &capture.apps {
+            Apps::All => Source::Everything,
+            Apps::Only(_) => Source::Processes(named.clone()),
+            Apps::Except(_) => Source::Except(named.clone()),
+        };
+        let mute = if capture.listen { Mute::Never } else { Mute::WhileRead };
+        let route = Route::start(source, mute, &device, block as u32, Wiring::Split, |rate, block| match make(rate, block) {
             Ok(mixer) => Some(Box::new(mixer)),
             Err(e) => {
                 why = Some(e);
@@ -93,10 +122,10 @@ impl System for Real {
         });
         let route = route.map_err(|e| why.unwrap_or_else(|| e.to_string()))?;
         let after = 1e3 * (route.buffer + hal::output_latency(device.id)) as f64 / route.rate;
-        Ok(Opened(route, after as f32))
+        Ok(Opened(route, after as f32, named))
     }
 
-    fn pulse(&mut self, Opened(route, after): &mut Opened) -> Pulse {
+    fn pulse(&mut self, Opened(route, after, _): &mut Opened) -> Pulse {
         pulse(route, *after)
     }
 
@@ -140,13 +169,13 @@ impl System for Tracks {
         Permission::Granted
     }
     fn ask(&mut self) {}
-    fn output(&mut self) -> Result<Output, String> {
+    fn output(&mut self, _: Option<&(String, String)>) -> Result<Output, String> {
         output()
     }
-    fn others_play(&mut self) -> bool {
+    fn others_play(&mut self, _: &Apps) -> bool {
         self.deck.playing()
     }
-    fn open(&mut self, output: &Output, block: usize, make: &mut dyn FnMut(f64, usize) -> Result<Mixer, String>) -> Result<Self::Route, String> {
+    fn open(&mut self, _: &Capture, output: &Output, block: usize, make: &mut dyn FnMut(f64, usize) -> Result<Mixer, String>) -> Result<Self::Route, String> {
         let device = hal::device(output.id).map_err(|e| e.to_string())?;
         let mut why = None;
         let route = Playing::start(&device, block as u32, |rate, block| match make(rate, block) {
@@ -162,7 +191,7 @@ impl System for Tracks {
     }
     fn pulse(&mut self, (route, after): &mut Self::Route) -> Pulse {
         // The deck's silence is no fault, so it always counts as heard.
-        Pulse { calls: route.stats.calls.load(std::sync::atomic::Ordering::Relaxed), peak: 1.0, delay: [0.0, *after] }
+        Pulse { calls: route.stats.calls.load(std::sync::atomic::Ordering::Relaxed), peak: 1.0, delay: [0.0, *after], ..Default::default() }
     }
     fn guard(&mut self, _: Option<&str>) -> Result<(), String> {
         Ok(())
@@ -186,5 +215,8 @@ fn pulse(route: &Route, after: f32) -> Pulse {
     let calls = s.calls.load(Relaxed);
     let queued = s.waiting.load(Relaxed) as f64 / calls.max(1) as f64 / route.rate * 1e3;
     let before = hal::ticks_to_ms(s.age.load(Relaxed)) + queued;
-    Pulse { calls, peak: f32::from_bits(s.peak.swap(0, Relaxed)), delay: [before as f32, after] }
+    Pulse {
+        calls, peak: f32::from_bits(s.peak.swap(0, Relaxed)), delay: [before as f32, after],
+        busy: hal::ticks_to_ms(s.ticks.load(Relaxed)) / 1e3, sound: s.frames.load(Relaxed) as f64 / route.rate, gaps: s.gaps.load(Relaxed),
+    }
 }

@@ -363,7 +363,7 @@ fn surround(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated, 
 }
 
 /// The page in another theme, as if macOS had changed it.
-fn theme(view: &PageView, dark: bool) {
+pub fn theme(view: &PageView, dark: bool) {
     page(view, || webish::dom::document().get("documentElement").call("setAttribute", &["data-theme".into(), if dark { "dark" } else { "light" }.into()])).ok();
 }
 
@@ -743,7 +743,7 @@ fn backup(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated, ch
     let (now, is) = (configuration(view), [level(false), level(true)]);
     check(now == first, format!("restored in {took:.2} s, everything as it was: {:?}", differs(&first, &now)));
     check(near(heard, is), format!("and heard as before, without a restart: {is:?}"));
-    check(page(view, || webish::dom::window().get("liveRoutingState").get("active").is_truthy()), "live input went on".into());
+    check(page(view, || webish::dom::window().get("liveRoutingState").get("active").is_truthy()), "the capture went on".into());
     check(rows() == 2 && text("snapshotList").contains("Before restore"), text("snapshotList"));
     shot(view, &format!("{dir}/backup-dark.png"));
     theme(view, false);
@@ -1025,7 +1025,7 @@ fn settings(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated, 
     choose("page", "sound");
     let same = |a: &str, b: &str| page(view, || (id(a).get("value").text(), id(b).get("value").text(), webish::object::length(&id(a).get("options"))));
     let block = same("settingsIrLatency", "liveIrLatencySelect");
-    check(block.0 == block.1 && block.2 == 6, format!("the convolution's block is the Live page's: {block:?}"));
+    check(block.0 == block.1 && block.2 == 6, format!("the convolution's block is the Capture page's: {block:?}"));
     shot(view, &format!("{dir}/settings-sound.png"));
     page(view, || ::page::listen(true));
     let level = |right: bool| page(view, || {
@@ -1133,7 +1133,7 @@ pub fn as_new(app: &NSApplication, view: &PageView, dir: &str, what: &str, holes
             kurbo::Rect::new(a.0 * k - 4.0, a.1 * k - 4.0, b.0 * k + 4.0, b.1 * k + 4.0)
         }));
     }
-    // The app's memory on the Live page is another number each second.
+    // The app's memory on the Capture page is another number each second.
     let k = view.state().size.get().scale;
     let (from, to) = (place(view, "liveDetailHeap", 0.0, 0.0), place(view, "liveDetailHeap", 1.0, 1.0));
     let counter = kurbo::Rect::new(from.0 * k - 80.0, from.1 * k - 4.0, to.0 * k + 4.0, to.1 * k + 4.0);
@@ -1489,6 +1489,9 @@ pub fn run(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated) {
     if std::env::var("MYBRIR_PART").as_deref() == Ok("autoeq") {
         return crate::tools_check::auto_eq(app, view, dir, &check);
     }
+    if std::env::var("MYBRIR_PART").as_deref() == Ok("capture") {
+        return crate::tools_check::capture(app, view, dir, other, &check);
+    }
     if std::env::var("MYBRIR_PART").as_deref() == Ok("typing") {
         return crate::tools_check::typing(app, view, dir, &check);
     }
@@ -1502,7 +1505,7 @@ pub fn run(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated) {
         return crate::menu_check::menubar(app, view, dir, other, &check);
     }
     // The target's own case and nothing before it: live sound, graph and meters shown.
-    // `LIVE=open` or `hidden`: only that, and for 6 seconds; `ROOM=1`: with the reference room.
+    // `LIVE=open`, `hidden` or `capture`: only that, and for 6 seconds; `ROOM=1`: with the reference room.
     if std::env::var("MYBRIR_PART").as_deref() == Ok("live") {
         let only = std::env::var("LIVE").unwrap_or_default();
         let seconds = if only.is_empty() { 10.0 } else { 6.0 };
@@ -1513,7 +1516,7 @@ pub fn run(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated) {
         other.lively.store(true, Relaxed);
         page(view, || id("liveInputToggleBtn").call("click", &[])).ok();
         view.run();
-        // As the window in front: in any other one the meters move only twice a second. `FPS`: as chosen on the Live page.
+        // As the window in front: in any other one the meters move only twice a second. `FPS`: as chosen on the Capture page.
         crate::system::seen(view, true, true);
         if let Ok(fps) = std::env::var("FPS") {
             page(view, || {
@@ -1528,6 +1531,20 @@ pub fn run(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated) {
         if let Some(s) = std::env::var("MYBRIR_HOLD_LIVE").ok().and_then(|s| s.parse().ok()) {
             println!("holding");
             wait(app, s);
+        }
+        // The Capture page with its waveform, and while it records.
+        if only == "capture" {
+            page(view, || id("uiTabBtn-live").call("click", &[])).ok();
+            view.run();
+            wait(app, 4.0);
+            part("live, the Capture page open", seconds);
+            crate::logic::catch_saved();
+            page(view, || id("recToggleBtn").call("click", &[])).ok();
+            view.run();
+            // The page is arranged anew, and its picture made smaller some seconds later.
+            wait(app, 7.0);
+            part("and it records", seconds);
+            return;
         }
         if only != "hidden" {
             part("live, graph and meters open", seconds);
@@ -1621,7 +1638,7 @@ pub fn run(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated) {
     check(beside(), format!("no bar: the meters stand beside the graph, DSP and Limiter are before undo: {:?} {:?}", area("playerMeters"), area("audioDspToggleBtn")));
     tab("live");
     let (meters, bar) = (area("playerMeters"), area("audioPlayerSection"));
-    check(shown("audioPlayerSection") && meters[1] >= bar[1] && meters[2] - meters[0] > 2.0 * (meters[3] - meters[1]), format!("on the Live page they lie in the bar: {meters:?}"));
+    check(shown("audioPlayerSection") && meters[1] >= bar[1] && meters[2] - meters[0] > 2.0 * (meters[3] - meters[1]), format!("on the Capture page they lie in the bar: {meters:?}"));
     tab("analyze");
     check(beside(), "and are back beside the graph".into());
 
@@ -1679,7 +1696,7 @@ pub fn run(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated) {
     }
 }
 
-/// Live input with a simulated system: the page's way to the sound and back. Nothing is heard.
+/// The capture with a simulated system: the page's way to the sound and back. Nothing is heard.
 fn sound(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated, part: &dyn Fn(&str, f64), check: &dyn Fn(bool, String)) {
     let text = |name: &str| page(view, || id(name).get("textContent").text().split_whitespace().collect::<Vec<_>>().join(" "));
     let press = |name: &str| {
@@ -1699,6 +1716,7 @@ fn sound(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated, par
         x.iter().fold(0f32, |m, x| m.max(x.abs()))
     });
     let near = |a: f32, b: f32| (a - b).abs() < 0.002 * b.max(0.01);
+    let recording = || page(view, || id("recToggleBtn").call("getAttribute", &["aria-pressed".into()]).unwrap_or_default().text()) == "true";
     // The bare signal, to know what is to be heard.
     let bypassed = || {
         if text("audioDspToggleLabel") == "DSP on" {
@@ -1708,14 +1726,14 @@ fn sound(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated, par
     bypassed();
     press("recToggleBtn");
     let said = page(view, || id("toastContainer").get("textContent").text());
-    check(said.contains("start live input first") && text("recToggleBtn") == "Record", format!("no recording without live input: {said}"));
+    check(said.contains("start the capture first") && !recording(), format!("no recording without a capture: {said}"));
     press("liveInputToggleBtn");
     wait(app, 0.5);
-    check(text("liveRoutingStatusText") == "Live: System audio (nothing plays)", format!("live without a player: {}", text("liveRoutingStatusText")));
+    check(text("liveRoutingStatusText") == "Capturing all apps · nothing plays", format!("captures without a player: {}", text("liveRoutingStatusText")));
     part("live, nothing plays", 3.0);
     other.plays.store(true, Relaxed);
     wait(app, 2.6);
-    check(text("liveRoutingStatusText") == "Live: System audio", format!("another app plays: {}", text("liveRoutingStatusText")));
+    check(text("liveRoutingStatusText") == "Capturing all apps · to Simulated output", format!("another app plays: {}", text("liveRoutingStatusText")));
     check(near(level("left"), 0.25), format!("bypassed, it is heard as it came: {}", level("left")));
     set("liveOutVolSlider", "-20");
     wait(app, 0.3);
@@ -1735,7 +1753,7 @@ fn sound(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated, par
         let n = d.read(&mut part).ok()?;
         Some((d.seconds(), part[..2 * n].iter().fold(0f32, |m, x| m.max(x.abs()))))
     });
-    check(peak.is_some_and(|(t, p)| (1.0..2.2).contains(&t) && near(p, 0.25)), format!("the live input recorded before mute and effects: {peak:?} {}", text("recStatus")));
+    check(peak.is_some_and(|(t, p)| (1.0..2.2).contains(&t) && near(p, 0.25)), format!("recorded before mute and effects: {peak:?} {}", text("recTakeAbout")));
     set("liveOutVolSlider", "0");
     wait(app, 0.3);
     let bare = level("left");
@@ -1774,10 +1792,9 @@ fn sound(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated, par
     other.lively.store(false, Relaxed);
     press("uiTabBtn-live");
     wait(app, 2.2);
-    for name in ["liveInputDb", "liveLatencyReadout", "liveDetailCtx", "liveDetailInput", "liveDetailOutput", "liveDetailGraph", "liveDetailEngine", "liveDetailFps", "audioCtxRateBadge"] {
+    for name in ["capWork", "capGaps", "liveLatencyReadout", "liveDetailCtx", "liveDetailGraph", "liveDetailEngine", "liveDetailFps", "audioCtxRateBadge"] {
         println!("     {name}: {}", text(name));
     }
-    check(text("liveInputDb") == "in -12.0 dBFS", format!("the input's level: {}", text("liveInputDb")));
     shot(view, &format!("{dir}/live-tab.png"));
     crate::system::seen(view, false, false);
     part("live, window hidden", 5.0);
@@ -1787,11 +1804,11 @@ fn sound(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated, par
     shot(view, &format!("{dir}/seen-again.png"));
     other.plays.store(false, Relaxed);
     wait(app, 5.0);
-    check(text("liveRoutingStatusText") == "Live: System audio (nothing plays)", format!("the player has stopped: {}", text("liveRoutingStatusText")));
+    check(text("liveRoutingStatusText") == "Capturing all apps · nothing plays", format!("the player has stopped: {}", text("liveRoutingStatusText")));
     part("live, nothing plays any more", 3.0);
     press("liveInputToggleBtn");
     wait(app, 0.5);
-    check(text("liveRoutingStatusText") == "Live input idle" && text("liveInputToggleBtn") == "Start live input", format!("stopped: {}", text("liveRoutingStatusText")));
+    check(text("liveRoutingStatusText") == "Not capturing" && text("liveInputToggleBtn") == "Start capture", format!("stopped: {}", text("liveRoutingStatusText")));
 }
 
 /// A room file loaded in the page sounds as it does in an engine made from the files themselves.
