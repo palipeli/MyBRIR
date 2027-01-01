@@ -21,7 +21,9 @@ impl Crew {
         let count = items.len();
         let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(count);
         if self.0.len() < threads {
-            self.0.resize_with(threads, Session::new);
+            let first = self.0.pop().unwrap_or_default();
+            self.0.resize_with(threads - 1, || first.sharing());
+            self.0.push(first);
         }
         let work = Mutex::new(items.enumerate());
         let next = || work.lock().unwrap().next();
@@ -38,6 +40,8 @@ impl Crew {
                         while let Some((i, item)) = next() {
                             made.push((i, f(session, item)));
                         }
+                        // The tables stay, the scratch space of each thread goes.
+                        session.reset_data();
                         made
                     })
                 })

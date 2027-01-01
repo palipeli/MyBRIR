@@ -125,7 +125,6 @@ impl Tiles {
         empty
     }
 
-
     pub fn bytes(&self) -> usize {
         self.tiles.iter().filter_map(|t| t.surface.as_ref()).map(|s| s.alloc_size()).sum::<usize>() + self.spare.bytes()
             + self.tiles.iter().flat_map(|t| &t.parts).filter(|p| p.part.kind != Kind::One).map(|p| p.surface.alloc_size()).sum::<usize>()
@@ -172,6 +171,9 @@ impl Tiles {
     /// A few at a time, for the sake of what moves meanwhile. True: there are more.
     pub fn compact(&mut self) -> bool {
         let due = |t: &Tile| t.surface.is_some() && !t.dense && t.drawn.elapsed().as_millis() >= 3000;
+        if crate::compact::HELD.load(std::sync::atomic::Ordering::Relaxed) {
+            return false;
+        }
         if self.loose || !crate::metal::idle() {
             return !self.loose && self.tiles.iter().any(due);
         }

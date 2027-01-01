@@ -1,38 +1,27 @@
-// Sum of the dB spectra of many short signals, for Apple's GPUs.
+// Sum of the dB spectra of many short signals over their rooms, for Apple's GPUs: the same as
+// `average.rs` does on the threads, whose layouts and tables these are.
 //
-// A signal is 512 samples, zero-padded to N = 65,536, the amplitudes of a few slow modes and the
-// spectrum of a room. Bins k = 256 q + r of one r are a 256-point FFT over q; r = 0..=128 is enough,
-// the others are their mirror images. One thread group takes one r and one batch of ear pairs: 32
-// threads, 16 for each ear, each with a column of the 16 x 16 points of the FFT in registers. The
-// dB values are not added one by one: mantissas are multiplied, exponents added, and one logarithm
-// is taken per bin at the end. Tables are in thread group memory: in registers they made it
-// almost twice as slow.
+// `coefficients` makes the cubics of 144 signals, `products` multiplies the powers at the needed
+// bins, four to a thread: mantissas are multiplied, exponents added, and one logarithm is taken
+// per bin at the end.
 //
-// Neither `simdgroup_barrier` nor `max_total_threads_per_threadgroup(32)`: with them column 15 now
-// and then read points before they were written (M1, macOS 15.8; `a_run_repeats_exactly`), and
-// they were not faster.
+// Neither `simdgroup_barrier` nor `max_total_threads_per_threadgroup`: with them some threads now
+// and then read points before they were written (M1, macOS 15.8; `a_run_repeats_exactly`).
 #include <metal_stdlib>
 using namespace metal;
 
-constant uint HEAD = 256;       // samples of a cell, and points of the FFT
-constant uint LOW = 16;         // values of q at each end whose bins have modes
+constant uint HEAD = 256;       // samples of a cell
+constant uint POINTS = 1024;    // of a transform
+constant uint BLOCKS = 513;
+constant uint ORDER = 4;
 
 struct Settings {
-    uint modes, pairs, batch, stride;
-    float scale;
+    uint modes, stride;
+    uint vectors, near;         // four bins each; the first `near` take the modes from tables
+    uint pairs;                 // ear pairs of a batch
     uint rooms;                 // 0: no room
+    float scale;
 };
-
-// Cells with their modes' first 256 samples, tapered: `[signal][512]`.
-kernel void bodies(constant Settings &s [[buffer(0)]], device const float *cells [[buffer(1)]],
-                   device const float *tails [[buffer(2)]], device float *out [[buffer(3)]],
-                   uint2 at [[thread_position_in_grid]]) {
-    device const float *cell = cells + at.y * s.stride;
-    out[at.y * 2 * HEAD + at.x] = cell[at.x] * s.scale;
-    float tail = 0;
-    for (uint m = 0; m < s.modes; m++) tail += cell[HEAD + m] * tails[m * HEAD + at.x];
-    out[at.y * 2 * HEAD + HEAD + at.x] = tail * s.scale;
-}
 
 static inline float2 mul(float2 a, float2 b) { return float2(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x); }
 static inline float2 turned(float2 a) { return float2(a.y, -a.x); }  // times -i
@@ -52,65 +41,92 @@ static inline void dft16(thread float2 *v) {
     for (uint i = 0; i < 16; i += 4) dft4(v[i], v[i + 1], v[i + 2], v[i + 3]);
 }
 
-// `turns[n]` = exp(-2 pi i n / N), n < 256 * 129. `rooms`: `[room][129][256]`; `room_of[pair]` counts
-// ear pairs of them. `modes`: `[mode][129][32]`, q = 0..16 and 240..256. Writes `[batch][r][q]`.
-kernel void average(constant Settings &s [[buffer(0)]], device const float *x [[buffer(1)]],
-                    device const float2 *turns [[buffer(2)]], device const float2 *rooms [[buffer(3)]],
-                    device const uint *room_of [[buffer(4)]], device const float2 *modes [[buffer(5)]],
-                    device const float *cells [[buffer(6)]], device float *out [[buffer(7)]],
-                    uint2 group [[threadgroup_position_in_grid]], uint thread_at [[thread_index_in_threadgroup]],
-                    threadgroup float2 *points [[threadgroup(0)]]) {
-    const uint r = group.x, column = thread_at % 16, ear = thread_at / 16;
-    threadgroup float2 *mine = points + ear * HEAD;
-    threadgroup float2 *first = points + 2 * HEAD + column, *second = points + 3 * HEAD + column;
-    if (ear == 0) for (uint j = 0; j < 16; j++) {
-        first[16 * j] = turns[(column + 16 * j) * r];
-        second[16 * j] = turns[column * j * 256];
+// One group of 64 threads takes an ear pair and a power `j` of the distance to the peak: a transform
+// of left + i right, whose bins 4 q + r are 256 points for each r. `turns[n]` = exp(-2 pi i n / 1024),
+// `cubics`: `[mode][ORDER][BLOCKS]`. Writes `[BLOCKS][signal][ORDER]`:
+// `products` reads them one after the other.
+kernel void coefficients(constant Settings &s [[buffer(0)]], device const float *cells [[buffer(1)]],
+                         device const float *weights [[buffer(2)]], constant float2 *turns [[buffer(3)]],
+                         device const float2 *cubics [[buffer(4)]], device float2 *out [[buffer(5)]],
+                         uint2 group [[threadgroup_position_in_grid]], uint at [[thread_index_in_threadgroup]],
+                         threadgroup float2 *z [[threadgroup(0)]]) {
+    const uint j = group.y, r = at / 16, column = at % 16;
+    threadgroup float2 *mine = z + r * HEAD;
+    device const float *left = cells + 2 * group.x * s.stride, *right = left + s.stride, *weight = weights + j * HEAD;
+    float2 v[16];
+    for (uint i = 0; i < 16; i++) {
+        const uint n = 16 * i + column;
+        v[i] = mul(float2(left[n], right[n]) * (weight[n] * s.scale), turns[n * r]);
     }
+    dft16(v);
+    for (uint m = 0; m < 16; m++) mine[16 * m + column] = mul(v[4 * (m % 4) + m / 4], turns[4 * column * m]);
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    threadgroup float2 *slow = points + 4 * HEAD;
-    if (ear == 0) for (uint m = 0; m < s.modes; m++) {
-        device const float2 *mode = modes + (m * 129 + r) * 2 * LOW + column;
-        slow[32 * m + column] = mode[0];
-        slow[32 * m + LOW + column] = mode[LOW];
-    }
+    for (uint i = 0; i < 16; i++) v[i] = mine[16 * column + i];
+    dft16(v);
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    const float2 half_way = turns[256 * r];
-    float product[16];
-    int power[16];
-    for (uint l = 0; l < 16; l++) { product[l] = 1; power[l] = 0; }
+    for (uint l = 0; l < 16; l++) z[4 * (16 * l + column) + r] = v[4 * (l % 4) + l / 4];
+    threadgroup_barrier(mem_flags::mem_threadgroup);
 
-    const uint from = group.y * s.batch, to = min(from + s.batch, s.pairs);
-    for (uint pair = from; pair < to; pair++) {
-        const uint signal = 2 * pair + ear;
-        device const float *body = x + signal * 2 * HEAD + column;
-        float2 v[16];
-        for (uint j = 0; j < 16; j++)
-            v[j] = mul(float2(body[16 * j], 0) + body[HEAD + 16 * j] * half_way, first[16 * j]);
-        dft16(v);
-        for (uint m = 0; m < 16; m++) mine[16 * m + column] = mul(v[4 * (m % 4) + m / 4], second[16 * m]);
-        threadgroup_barrier(mem_flags::mem_threadgroup);
-        for (uint j = 0; j < 16; j++) v[j] = mine[16 * column + j];
-        dft16(v);
-        device const float *amount = cells + signal * s.stride + HEAD;
-        for (uint m = 0; m < s.modes; m++) {
-            const float a = amount[m] * s.scale;
-            v[0] += a * slow[32 * m + column];
-            v[15] += a * slow[32 * m + LOW + column];
+    for (uint b = at; b < BLOCKS; b += 64) {
+        const float2 a = z[b], m = z[(POINTS - b) % POINTS];
+        float2 ears[2] = { 0.5f * float2(a.x + m.x, a.y - m.y), 0.5f * float2(a.y + m.y, m.x - a.x) };
+        for (uint ear = 0; ear < 2; ear++) {
+            float2 c = ears[ear];
+            if (j & 1) c = turned(c);
+            if (j & 2) c = -c;
+            device const float *amount = left + ear * s.stride + HEAD;
+            for (uint m = 0; m < s.modes; m++) c += amount[m] * s.scale * cubics[(m * ORDER + j) * BLOCKS + b];
+            out[(b * 2 * s.pairs + 2 * group.x + ear) * ORDER + j] = c;
         }
-        if (s.rooms != 0) {
-            device const float2 *room = rooms + ((2 * room_of[pair] + ear) * 129 + r) * HEAD + column;
-            for (uint l = 0; l < 16; l++) v[4 * (l % 4) + l / 4] += room[16 * l];
-        }
-        for (uint l = 0; l < 16; l++) {
-            const float2 z = v[4 * (l % 4) + l / 4];
-            const uint bits = as_type<uint>(dot(z, z) + 1e-24f);
-            // A batch has less than 126 pairs: below 2^126, no overflow.
-            power[l] += int(bits >> 23) - 127;
-            product[l] *= as_type<float>((bits & 0x007fffff) | 0x3f800000);
-        }
-        threadgroup_barrier(mem_flags::mem_threadgroup);
     }
-    device float *to_bins = out + ((group.y * 2 + ear) * 129 + r) * HEAD + column;
-    for (uint l = 0; l < 16; l++) to_bins[16 * l] = 3.01029995663981195f * (float(power[l]) + log2(product[l]));
+}
+
+struct Four { float4 re, im; };
+
+// `rooms`: `[room][ear][re, im][bins]`; `room_of[pair]` counts ear pairs of them. `low`: `[mode][near]`.
+kernel void products(constant Settings &s [[buffer(0)]], device const float *cells [[buffer(1)]],
+                     device const float2 *cubics [[buffer(2)]], device const float4 *place [[buffer(3)]],
+                     device const ushort *block [[buffer(4)]], device const float4 *rooms [[buffer(5)]],
+                     device const uint *room_of [[buffer(6)]], device const Four *low [[buffer(7)]],
+                     device float4 *out [[buffer(8)]], uint at [[thread_position_in_grid]]) {
+    const float4 t = place[at];
+    const uint b = block[at];
+    float4 product = 1;
+    uint4 power = 0;
+    Four room[2] = { { 0, 0 }, { 0, 0 } };
+    uint held = ~0u;
+    for (uint pair = 0; pair < s.pairs; pair++) {
+        if (s.rooms != 0 && room_of[pair] != held) {
+            held = room_of[pair];
+            for (uint ear = 0; ear < 2; ear++) {
+                device const float4 *from = rooms + (2 * held + ear) * 2 * s.vectors + at;
+                room[ear] = { from[0], from[s.vectors] };
+            }
+        }
+        for (uint ear = 0; ear < 2; ear++) {
+            const uint signal = 2 * pair + ear;
+            device const float2 *c = cubics + (b * 2 * s.pairs + signal) * ORDER;
+            const float2 c0 = c[0], c1 = c[1], c2 = c[2], c3 = c[3];
+            float4 x = fma(fma(fma(c3.x, t, c2.x), t, c1.x), t, c0.x + room[ear].re);
+            float4 y = fma(fma(fma(c3.y, t, c2.y), t, c1.y), t, c0.y + room[ear].im);
+            if (at < s.near) {
+                device const float *amount = cells + signal * s.stride + HEAD;
+                for (uint m = 0; m < s.modes; m++) {
+                    const float a = amount[m] * s.scale;
+                    x += a * low[m * s.near + at].re;
+                    y += a * low[m * s.near + at].im;
+                }
+            }
+            const uint4 p = as_type<uint4>(fma(x, x, fma(y, y, 1e-24f)));
+            power += p >> 23;
+            product *= as_type<float4>((p & 0x007fffff) | 0x3f800000);
+        }
+        // Below 2 to the power of 127.
+        if (pair % 32 == 31) {
+            const uint4 p = as_type<uint4>(product);
+            power += (p >> 23) - 127;
+            product = as_type<float4>((p & 0x007fffff) | 0x3f800000);
+        }
+    }
+    out[at] = 3.01029995663981195f * (float4(int4(power - 127 * 2 * s.pairs)) + log2(product));
 }

@@ -19,6 +19,41 @@ pub type Result<T> = std::result::Result<T, String>;
 /// Everything runs at this rate.
 pub const FS: f64 = 44100.0;
 
+/// Samples of a dataset: ours, or lent by whoever keeps them, for they can be many MB.
+pub enum Samples {
+    Own(Vec<f32>),
+    Lent(*const f32, usize),
+}
+
+// SAFETY: only read; for lent ones `lent` asks for all that this needs.
+unsafe impl Send for Samples {}
+unsafe impl Sync for Samples {}
+
+impl Samples {
+    /// # Safety
+    /// The samples stay where they are and as they are for as long as this lives.
+    pub unsafe fn lent(at: *const f32, len: usize) -> Samples {
+        Samples::Lent(at, len)
+    }
+}
+
+impl From<Vec<f32>> for Samples {
+    fn from(v: Vec<f32>) -> Samples {
+        Samples::Own(v)
+    }
+}
+
+impl std::ops::Deref for Samples {
+    type Target = [f32];
+    fn deref(&self) -> &[f32] {
+        match self {
+            Samples::Own(v) => v,
+            // SAFETY: promised to `lent`.
+            Samples::Lent(at, len) => unsafe { std::slice::from_raw_parts(*at, *len) },
+        }
+    }
+}
+
 /// Measured responses of a listener or a room, from a SOFA file or a precompiled grid.
 pub struct Measured {
     pub fs: f64,
@@ -28,7 +63,7 @@ pub struct Measured {
     pub ears: usize,
     pub len: usize,
     /// `[count][ears][len]`.
-    pub ir: Vec<f32>,
+    pub ir: Samples,
 }
 
 /// A dataset, and a number that is another one for other data.
@@ -39,9 +74,9 @@ pub struct Tagged<T> {
 
 pub enum Room {
     /// Ear pairs of the ASH catalog, one per sector of azimuths.
-    Sectors { fs: f64, pairs: Vec<Vec<Vec<f32>>> },
+    Sectors { fs: f64, pairs: Vec<Vec<Samples>> },
     /// An own true-stereo room: left speaker's ears, right speaker's ears.
-    Channels { fs: f64, channels: Vec<Vec<f32>> },
+    Channels { fs: f64, channels: Vec<Samples> },
     Measured(Measured),
 }
 
@@ -50,7 +85,7 @@ pub struct Reference {
     pub dirs: [usize; 2],
     pub channels: usize,
     pub len: usize,
-    pub values: Vec<f32>,
+    pub values: Samples,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]

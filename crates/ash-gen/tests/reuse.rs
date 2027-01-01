@@ -100,7 +100,7 @@ fn a_sparse_listener_needs_the_reference() {
     assert!(!needs_reference(&listener(10), &job.grid));
     assert!(Generator::default().run(&job, &mut |_, _| ()).is_err());
     let mut noise = Noise(3);
-    let values = (0..25 * 72 * 2).flat_map(|_| noise.response(256, 58, 10.0, 0.5)).collect();
+    let values = (0..25 * 72 * 2).flat_map(|_| noise.response(256, 58, 10.0, 0.5)).collect::<Vec<_>>().into();
     job.reference = Some(Reference { dirs: [25, 72], channels: 2, len: 256, values });
     run(&mut Generator::default(), &job);
 }

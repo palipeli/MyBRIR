@@ -6,7 +6,7 @@
 //! transforms perform zero heap allocations.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use realfft::{ComplexToReal, RealFftPlanner, RealToComplex};
 use rustfft::{Fft, FftPlanner};
@@ -190,9 +190,27 @@ impl Pruned256To65536 {
     }
 }
 
-pub struct FftCache {
+/// Makes the tables of transforms, once for all caches that share it.
+struct Plans {
     c_planner: FftPlanner<f32>,
     r_planner: RealFftPlanner<f32>,
+    #[cfg(any(all(target_arch = "wasm32", target_feature = "simd128"), target_arch = "aarch64"))]
+    rfft64k: Option<crate::rfft64k::Rfft64k>,
+}
+
+impl Default for Plans {
+    fn default() -> Self {
+        Plans {
+            c_planner: FftPlanner::new(),
+            r_planner: RealFftPlanner::new(),
+            #[cfg(any(all(target_arch = "wasm32", target_feature = "simd128"), target_arch = "aarch64"))]
+            rfft64k: None,
+        }
+    }
+}
+
+pub struct FftCache {
+    plans: Arc<Mutex<Plans>>,
     c_fwd: HashMap<usize, Arc<dyn Fft<f32>>>,
     c_inv: HashMap<usize, Arc<dyn Fft<f32>>>,
     r_fwd: HashMap<usize, Arc<dyn RealToComplex<f32>>>,
@@ -211,8 +229,7 @@ pub struct FftCache {
 impl Default for FftCache {
     fn default() -> Self {
         FftCache {
-            c_planner: FftPlanner::new(),
-            r_planner: RealFftPlanner::new(),
+            plans: Default::default(),
             c_fwd: HashMap::new(),
             c_inv: HashMap::new(),
             r_fwd: HashMap::new(),
@@ -230,9 +247,21 @@ impl Default for FftCache {
 }
 
 impl FftCache {
+    /// A cache for another thread that shares the tables.
+    pub fn sharing(&self) -> FftCache {
+        FftCache { plans: self.plans.clone(), ..Default::default() }
+    }
+
+    fn plans(&self) -> std::sync::MutexGuard<'_, Plans> {
+        self.plans.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     pub fn pruned_256(&mut self) -> &mut Pruned256To65536 {
         if self.pruned_256.is_none() {
-            let p = Pruned256To65536::new(&mut self.c_planner, &mut self.r_planner);
+            let p = {
+                let plans = &mut *self.plans();
+                Pruned256To65536::new(&mut plans.c_planner, &mut plans.r_planner)
+            };
             self.pruned_256 = Some(Box::new(p));
         }
         self.pruned_256.as_mut().unwrap()
@@ -242,7 +271,7 @@ impl FftCache {
         if let Some(p) = self.r_fwd.get(&n) {
             return Arc::clone(p);
         }
-        let p = self.r_planner.plan_fft_forward(n);
+        let p = self.plans().r_planner.plan_fft_forward(n);
         self.r_fwd.insert(n, Arc::clone(&p));
         p
     }
@@ -251,7 +280,7 @@ impl FftCache {
         if let Some(p) = self.r_inv.get(&n) {
             return Arc::clone(p);
         }
-        let p = self.r_planner.plan_fft_inverse(n);
+        let p = self.plans().r_planner.plan_fft_inverse(n);
         self.r_inv.insert(n, Arc::clone(&p));
         p
     }
@@ -262,9 +291,9 @@ impl FftCache {
             return Arc::clone(p);
         }
         let p = if inverse {
-            self.c_planner.plan_fft_inverse(n)
+            self.plans.lock().unwrap_or_else(|e| e.into_inner()).c_planner.plan_fft_inverse(n)
         } else {
-            self.c_planner.plan_fft_forward(n)
+            self.plans.lock().unwrap_or_else(|e| e.into_inner()).c_planner.plan_fft_forward(n)
         };
         map.insert(n, Arc::clone(&p));
         p
@@ -285,9 +314,11 @@ impl FftCache {
 
     #[cfg(any(all(target_arch = "wasm32", target_feature = "simd128"), target_arch = "aarch64"))]
     pub fn rfft64k(&mut self) -> &mut crate::rfft64k::Rfft64k {
-        let planner = &mut self.c_planner;
-        self.rfft64k
-            .get_or_insert_with(|| Box::new(crate::rfft64k::Rfft64k::new(planner)))
+        let plans = &self.plans;
+        self.rfft64k.get_or_insert_with(|| {
+            let plans = &mut *plans.lock().unwrap_or_else(|e| e.into_inner());
+            Box::new(plans.rfft64k.get_or_insert_with(|| crate::rfft64k::Rfft64k::new(&mut plans.c_planner)).clone())
+        })
     }
 
     /// In-place split-complex FFT (compatible with FFI `fft_forward`).

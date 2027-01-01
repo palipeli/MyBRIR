@@ -22,17 +22,19 @@ const BASE: usize = 32;
 const COLS: usize = M / BASE;
 const BLOCK: usize = 2048;
 
+/// The tables are shared by the copies, the scratch space is not.
+#[derive(Clone)]
 pub struct Rfft64k {
     base: Arc<dyn Fft<f32>>,
     /// `W_32^k`, split for `cmul_split`.
     tw_base: [(v128, v128); 22],
     /// Layer twiddles in rustfft order: per 2-bin column, W^i, W^2i, W^3i.
-    tw_inner: [Vec<(v128, v128)>; 3],
-    tw_8k: Vec<v128>,
-    tw_32k: Vec<v128>,
+    tw_inner: [Arc<Vec<(v128, v128)>>; 3],
+    tw_8k: Arc<Vec<v128>>,
+    tw_32k: Arc<Vec<v128>>,
     /// Post-processing twiddles `0.5 * W_65536^k`, split, k = 0..16384.
-    post_re: Vec<f32>,
-    post_im: Vec<f32>,
+    post_re: Arc<Vec<f32>>,
+    post_im: Arc<Vec<f32>>,
     out: Vec<v128>,
 }
 
@@ -119,8 +121,8 @@ impl Rfft64k {
             }
             v
         };
-        let split = |v: Vec<v128>| v.into_iter().map(|t| unsafe { split_tw(t) }).collect();
-        let (post_re, post_im) = (0..M / 2)
+        let split = |v: Vec<v128>| Arc::new(v.into_iter().map(|t| unsafe { split_tw(t) }).collect());
+        let (post_re, post_im): (Vec<f32>, Vec<f32>) = (0..M / 2)
             .map(|k| {
                 let t = tw(k, N);
                 (t.0 * 0.5, t.1 * 0.5)
@@ -133,10 +135,10 @@ impl Rfft64k {
                 unsafe { split_tw(f32x4(t.0, t.1, t.0, t.1)) }
             }),
             tw_inner: [split(layer(128)), split(layer(512)), split(layer(2048))],
-            tw_8k: layer(8192),
-            tw_32k: layer(32768),
-            post_re,
-            post_im,
+            tw_8k: Arc::new(layer(8192)),
+            tw_32k: Arc::new(layer(32768)),
+            post_re: Arc::new(post_re),
+            post_im: Arc::new(post_im),
             out: Vec::new(),
         }
     }

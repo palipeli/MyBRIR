@@ -99,6 +99,12 @@ pub struct Engine {
     pub sample_band: Vec<Complex<f32>>,
     /// `[group][ear][nfft]`: room and sub as heard (at least one group if a sub).
     pub base: Vec<f32>,
+    /// Leave `base` empty and mix its channels from `room` and sub each time: they are
+    /// 4 MB, and seldom read.
+    pub lean: bool,
+    has_base: bool,
+    /// Factor of `room` in the base.
+    room_level: f32,
     /// Per base channel: largest L2 norm of 512 samples from `EARLY - 256` on.
     base_near: Vec<f64>,
     /// Per base channel: spectrum of its first `EARLY` samples, length `2 * EARLY`.
@@ -255,7 +261,26 @@ impl Engine {
 
     /// Base channel for (azimuth, ear), if there is any room or sub.
     fn base_channel(&self, az: usize, ear: usize) -> Option<usize> {
-        (!self.base.is_empty()).then(|| self.group.get(az).copied().unwrap_or(0) as usize * 2 + ear)
+        self.has_base.then(|| self.group.get(az).copied().unwrap_or(0) as usize * 2 + ear)
+    }
+
+    /// Channels of the base, 0 if there is neither room nor sub.
+    pub fn base_channels(&self) -> usize {
+        if self.has_base { (self.room.len() / self.nfft).max(2) } else { 0 }
+    }
+
+    /// The first `out.len()` samples, at most `nfft`, of base channel `c`.
+    pub fn base_into(&self, c: usize, out: &mut [f32]) {
+        if !self.base.is_empty() {
+            return out.copy_from_slice(&self.base[c * self.nfft..][..out.len()]);
+        }
+        match self.room.get(c * self.nfft..(c + 1) * self.nfft) {
+            Some(room) => out.iter_mut().zip(room).for_each(|(b, r)| *b = r * self.room_level),
+            None => out.fill(0.0),
+        }
+        if let Some(sub) = self.sub.as_ref().filter(|_| self.has_sub) {
+            out.iter_mut().zip(&sub.out()[c % 2 * self.nfft..]).for_each(|(b, s)| *b += s);
+        }
     }
 
     /// The first `out.len()` samples of cell `c`, added to `out`.
@@ -290,7 +315,7 @@ impl Engine {
     /// Make the cells of the elevations in `elevs` available.
     pub fn filter_cells(&mut self, elevs: u32) {
         let stride = self.stride();
-        self.cells.resize(ELEVS * AZIMS * 2 * stride, 0.0);
+        self.size_cells();
         self.stats.resize(ELEVS * AZIMS * 2, [0.0; 3]);
         let mut row = vec![0.0f32; AZIMS * 2 * HRIR];
         for elev in (0..ELEVS).filter(|e| (elevs & !self.ready) >> e & 1 == 1) {
@@ -352,10 +377,19 @@ impl Engine {
         self.ready = (1 << ELEVS) - 1;
     }
 
+    /// New ones take memory only where they are written: not every elevation is needed.
+    fn size_cells(&mut self) {
+        let len = ELEVS * AZIMS * 2 * self.stride();
+        if self.cells.len() != len {
+            self.cells = Vec::new();
+            self.cells = vec![0.0; len];
+        }
+    }
+
     /// Buffers for cells (and their stats) that are filtered elsewhere.
     pub fn alloc_cells(&mut self) {
         (self.mirror, self.ready) = (0, 0);
-        self.cells.resize(ELEVS * AZIMS * 2 * self.stride(), 0.0);
+        self.size_cells();
         self.stats.resize(ELEVS * AZIMS * 2, [0.0; 3]);
     }
 
@@ -372,11 +406,10 @@ impl Engine {
 
     /// EQ input of one direction and ear: base plus cell.
     pub fn channel(&self, elev: usize, az: usize, ear: usize, len: usize) -> Vec<f32> {
-        let mut out = match self.base_channel(az, ear) {
-            Some(ch) => self.base[ch * self.nfft..][..len.min(self.nfft)].to_vec(),
-            None => Vec::new(),
-        };
-        out.resize(len, 0.0);
+        let mut out = vec![0.0; len];
+        if let Some(ch) = self.base_channel(az, ear) {
+            self.base_into(ch, &mut out[..len.min(self.nfft)]);
+        }
         self.add_cell((elev * AZIMS + az) * 2 + ear, &mut out);
         out
     }
@@ -495,31 +528,29 @@ impl Session {
         let e = &mut self.engine;
         let nfft = e.nfft;
         let inv = if level > 0.0 { 1.0 / level } else { 1.0 };
-        e.base.clear();
+        e.base = Vec::new();
         e.base_near.clear();
         e.base_blocks.clear();
         e.base_heads.clear();
-        if !e.room.is_empty() || e.has_sub {
-            let channels = (e.room.len() / nfft).max(2);
-            e.base.resize(channels * nfft, 0.0);
-            let k = (inv * e.room_gain) as f32;
-            let sub = if e.has_sub { e.sub.as_ref().map_or(&[][..], |s| s.out()) } else { &[] };
-            for (c, base) in e.base.chunks_exact_mut(nfft).enumerate() {
-                if let Some(room) = e.room.get(c * nfft..(c + 1) * nfft) {
-                    base.iter_mut().zip(room).for_each(|(b, r)| *b = r * k);
-                }
-                if let Some(sub) = sub.get((c % 2) * nfft..(c % 2 + 1) * nfft) {
-                    base.iter_mut().zip(sub).for_each(|(b, s)| *b += s);
-                }
-                let blocks: Vec<f64> = base.chunks(BLOCK).map(energy).collect();
-                let from = (EARLY - BLOCK) / BLOCK;
-                e.base_near.push(blocks[from..].windows(2).map(|w| w[0] + w[1]).fold(0.0, f64::max).sqrt());
-                e.base_blocks.push(blocks);
-                let mut head = vec![Complex::default(); EARLY + 1];
-                self.fft_cache.rfft_c(&base[..EARLY.min(nfft)], 2 * EARLY, &mut head);
-                e.base_heads.push(head);
+        e.has_base = !e.room.is_empty() || e.has_sub;
+        e.room_level = (inv * e.room_gain) as f32;
+        let channels = e.base_channels();
+        let mut all = if e.lean { Vec::new() } else { vec![0.0f32; channels * nfft] };
+        let mut base = vec![0.0f32; if channels > 0 { nfft } else { 0 }];
+        for c in 0..channels {
+            e.base_into(c, &mut base);
+            if let Some(out) = all.get_mut(c * nfft..(c + 1) * nfft) {
+                out.copy_from_slice(&base);
             }
+            let blocks: Vec<f64> = base.chunks(BLOCK).map(energy).collect();
+            let from = (EARLY - BLOCK) / BLOCK;
+            e.base_near.push(blocks[from..].windows(2).map(|w| w[0] + w[1]).fold(0.0, f64::max).sqrt());
+            e.base_blocks.push(blocks);
+            let mut head = vec![Complex::default(); EARLY + 1];
+            self.fft_cache.rfft_c(&base[..EARLY.min(nfft)], 2 * EARLY, &mut head);
+            e.base_heads.push(head);
         }
+        e.base = all;
 
         crop_index(&e.channel(12, 6, 0, nfft), crop_db)
     }

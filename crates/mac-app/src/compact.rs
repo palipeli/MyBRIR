@@ -7,6 +7,9 @@ use objc2_core_foundation::CFRetained;
 use objc2_io_surface::*;
 use simd::*;
 
+/// For checks: every tile stays whole.
+pub static HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// How many times smaller the picture under a covered window is.
 pub const K: usize = 4;
 

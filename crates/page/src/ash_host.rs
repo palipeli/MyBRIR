@@ -5,11 +5,12 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
-use ash_gen::{DfMode, Generator, GridOpts, Job, Measured, Method, Mirror, Output, Reference, Room, Speaker, Sub, Tagged};
+use ash_gen::{DfMode, Generator, GridOpts, Job, Measured, Method, Mirror, Output, Reference, Room, Samples, Speaker, Sub, Tagged};
 use futures_channel::{mpsc, oneshot};
 use futures_util::StreamExt;
 use js_sys::{Array, Float32Array};
 use wasm_bindgen::JsValue;
+use webish::value::{Kind, Ty};
 
 use crate::js::{error, J};
 
@@ -94,18 +95,37 @@ fn floats(v: &J) -> Vec<f32> {
     v.to::<Float32Array>().unwrap_or_else(|| Float32Array::new(&v.0)).to_vec()
 }
 
+/// The page's arrays that a job reads where they are. The page does not write to a dataset
+/// once it is loaded, and an array never moves; so it is enough that they live as long as the job.
+#[derive(Default)]
+struct Lent(RefCell<Vec<J>>);
+
+impl Lent {
+    fn samples(&self, v: &J) -> Samples {
+        if let Some(Kind::Typed { ty: Ty::F32, bytes, at, len }) = v.0.kind() {
+            let first = bytes.borrow()[*at..].as_ptr().cast::<f32>();
+            if first.is_aligned() {
+                self.0.borrow_mut().push(v.clone());
+                // SAFETY: `on_thread` keeps them until the thread has ended.
+                return unsafe { Samples::lent(first, *len) };
+            }
+        }
+        floats(v).into()
+    }
+}
+
 fn count(v: &J, key: &str) -> usize {
     v.f64_or(key, 0.0).max(0.0) as usize
 }
 
-fn measured(sofa: &J) -> Measured {
+fn measured(sofa: &J, lent: &Lent) -> Measured {
     Measured {
         fs: sofa.f64_or("fs", 0.0),
         positions: sofa.get("sourcePositions").f64s(),
         count: count(sofa, "nMeasurements"),
         ears: count(sofa, "nReceivers"),
         len: count(sofa, "irLen"),
-        ir: floats(&sofa.get("irFlat")),
+        ir: lent.samples(&sofa.get("irFlat")),
     }
 }
 
@@ -140,14 +160,14 @@ fn grid_opts(o: &J) -> GridOpts {
 }
 
 /// The listener's data if its grid is still to be made, and the reference if that needs it.
-async fn listener(sofa: &J, opts: &GridOpts) -> R<(Tagged<Option<Measured>>, Option<Reference>)> {
+async fn listener(sofa: &J, opts: &GridOpts, lent: &Lent) -> R<(Tagged<Option<Measured>>, Option<Reference>)> {
     let id = number(sofa);
     // It is only at work here while it gets ready: then it has none.
     let ready = GENERATOR.with(|g| g.try_lock().is_ok_and(|g| g.has_grid(id, opts)));
     if ready {
         return Ok((Tagged { id, data: None }, None));
     }
-    let data = measured(&with_responses(sofa).await?);
+    let data = measured(&with_responses(sofa).await?, lent);
     let mut reference = None;
     if ash_gen::needs_reference(&data, opts) {
         let m = hooks().ask("fetchNpy", &[REFERENCE.into()]).await?;
@@ -155,12 +175,12 @@ async fn listener(sofa: &J, opts: &GridOpts) -> R<(Tagged<Option<Measured>>, Opt
         let [elevations, azimuths, channels, len] = shape[shape.len().saturating_sub(4)..] else {
             return Err(error("The reference for sparse listeners has an unexpected shape"));
         };
-        reference = Some(Reference { dirs: [elevations, azimuths], channels, len, values: floats(&m.get("values")) });
+        reference = Some(Reference { dirs: [elevations, azimuths], channels, len, values: lent.samples(&m.get("values")) });
     }
     Ok((Tagged { id, data: Some(data) }, reference))
 }
 
-async fn room(room: &J) -> R<Option<Tagged<Room>>> {
+async fn room(room: &J, lent: &Lent) -> R<Option<Tagged<Room>>> {
     if !room.truthy() {
         return Ok(None);
     }
@@ -168,11 +188,11 @@ async fn room(room: &J) -> R<Option<Tagged<Room>>> {
     let (sectors, channels, sofa) = (room.get("sectors"), room.get("channels"), room.get("sofa"));
     let (id, fs) = (number(room), room.f64_or("fs", 0.0));
     let data = if sectors.len() > 0 {
-        Room::Sectors { fs, pairs: sectors.iter().map(|s| s.iter().map(|x| floats(&x)).collect()).collect() }
+        Room::Sectors { fs, pairs: sectors.iter().map(|s| s.iter().map(|x| lent.samples(&x)).collect()).collect() }
     } else if channels.truthy() {
-        Room::Channels { fs, channels: channels.iter().map(|x| if x.truthy() { floats(&x) } else { Vec::new() }).collect() }
+        Room::Channels { fs, channels: channels.iter().map(|x| if x.truthy() { lent.samples(&x) } else { Vec::new().into() }).collect() }
     } else if sofa.truthy() {
-        Room::Measured(measured(&with_responses(&sofa).await?))
+        Room::Measured(measured(&with_responses(&sofa).await?, lent))
     } else {
         return Ok(None);
     };
@@ -183,11 +203,11 @@ fn speaker(v: &J) -> Speaker {
     Speaker { azimuth: v.f64("azDeg"), elevation: v.f64("elevDeg"), gain_db: v.f64("gainDb") }
 }
 
-async fn job(j: &J) -> R<Job> {
+async fn job(j: &J, lent: &Lent) -> R<Job> {
     let opts = grid_opts(&j.get("grid"));
-    let (listener, reference) = listener(&j.get("sofa"), &opts).await?;
+    let (listener, reference) = listener(&j.get("sofa"), &opts, lent).await?;
     let rt60_ms = j.f64("measRt60Ms");
-    let room = if rt60_ms > 0.0 { room(&j.get("room")).await? } else { None };
+    let room = if rt60_ms > 0.0 { room(&j.get("room"), lent).await? } else { None };
     let rows = j.get("subRows");
     let sub = j.bool("useSub").then(|| Sub {
         rows: Tagged { id: number(&rows), data: [floats(&rows.idx(0)), floats(&rows.idx(1))] },
@@ -251,11 +271,26 @@ async fn job(j: &J) -> R<Job> {
     })
 }
 
+/// A thread, and what it reads of the page's: that goes when the thread has ended, also if
+/// nobody waits for the result any more.
+struct Work {
+    thread: Option<std::thread::JoinHandle<()>>,
+    _lent: Lent,
+}
+
+impl Drop for Work {
+    fn drop(&mut self) {
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
 /// `f` with the generator, on a thread of its own.
-async fn on_thread<T: Send + 'static>(f: impl FnOnce(&mut Generator) -> T + Send + 'static) -> R<T> {
+async fn on_thread<T: Send + 'static>(lent: Lent, f: impl FnOnce(&mut Generator) -> T + Send + 'static) -> R<T> {
     let (tx, rx) = oneshot::channel();
     let generator = GENERATOR.with(Arc::clone);
-    std::thread::Builder::new()
+    let thread = std::thread::Builder::new()
         .name("generation".into())
         .spawn(move || {
             let made = generator.lock().map(|mut g| f(&mut g));
@@ -264,6 +299,7 @@ async fn on_thread<T: Send + 'static>(f: impl FnOnce(&mut Generator) -> T + Send
             }
         })
         .map_err(|e| error(&format!("No thread for the generation: {e}")))?;
+    let _work = Work { thread: Some(thread), _lent: lent };
     rx.await.map_err(|_| error("The generation ended unexpectedly"))
 }
 
@@ -271,10 +307,14 @@ pub async fn synthesize(j: J) -> R {
     let turn = TURN.with(Rc::clone);
     let _one = turn.lock().await;
     let progress = j.get("progress");
-    let job = job(&j).await?;
+    let lent = Lent::default();
+    let job = job(&j, &lent).await?;
     let (say, mut said) = mpsc::unbounded::<(f64, String)>();
-    let made = on_thread(move |g| {
-        use_gpu(g);
+    let made = on_thread(lent, move |g| {
+        // The finer grids; for the others it is not worth its memory.
+        if job.resolution > 0 {
+            use_gpu(g);
+        }
         g.run(&job, &mut |percent, text| {
             let _ = say.unbounded_send((percent, text.into()));
         })

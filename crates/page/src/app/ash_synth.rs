@@ -177,7 +177,10 @@ fn target_biquads(target: &str) -> Vec<f64> {
 /// Load the EQ and sub filters of the current settings while others are still being
 /// chosen, so that a generation is all computing.
 fn prefetch() {
-    crate::ash_host::prepare();
+    // Only the finer grids use the GPU, which takes memory as long as it is ready.
+    if number("advSpatialRes", 0.0, 2.0, 0.0) >= 1.0 {
+        crate::ash_host::prepare();
+    }
     spawn(async {
         let _ = data::eq_filter("room", &value_of("ashRoomTargetSelect")).await;
         let _ = data::eq_filter("pinna", &value_of("ashDriverEarSelect")).await;

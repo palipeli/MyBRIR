@@ -21,14 +21,14 @@ pub fn listener(step: usize) -> Measured {
     let mut noise = Noise(1);
     let positions: Vec<f64> = [-30.0, 0.0, 30.0].iter().flat_map(|&e| (0..360).step_by(step).flat_map(move |a| [a as f64, e, 1.2])).collect();
     let count = positions.len() / 3;
-    let ir = (0..2 * count).flat_map(|i| noise.response(300, 40 + i % 7, 12.0, 0.5)).collect();
+    let ir = (0..2 * count).flat_map(|i| noise.response(300, 40 + i % 7, 12.0, 0.5)).collect::<Vec<_>>().into();
     Measured { fs: 48000.0, positions, count, ears: 2, len: 300, ir }
 }
 
 pub fn job() -> Job {
     let mut noise = Noise(2);
     let mut pair = |at, fade, level| vec![noise.response(20000, at, fade, level), noise.response(20000, at + 9, fade, level)];
-    let pairs = (0..7).map(|s| pair(100 + s, 2500.0, 0.05)).collect();
+    let pairs = (0..7).map(|s| pair(100 + s, 2500.0, 0.05).into_iter().map(Samples::from).collect()).collect();
     let sub = pair(0, 1500.0, 0.2);
     let fir = |level: f32| Some(vec![1.0, level, -level / 2.0]);
     Job {

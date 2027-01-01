@@ -8,7 +8,7 @@ use ash_core::session::{Session, AZIMS, DF_HALF, DF_NF, ELEVS, HRIR};
 
 use crate::average::{self, Bins, Modes, Pair, Setting, Tables};
 use crate::crew::Crew;
-use crate::gpu::{Cells, Gpu, Running};
+use crate::gpu::{Cells, Gpu};
 use crate::grid::{self, Ctf, Curve, Inputs, PAIR};
 use crate::room::{self, HighPass, RoomKey};
 use crate::*;
@@ -23,9 +23,13 @@ const PEAK_AZIMUTHS: [u32; 34] = [
 const RENDERS: usize = 4;
 /// Ear pairs of the calibration that a thread takes at a time.
 const SLICE: usize = 24;
-/// Part of the elevations that the GPU takes, so that it and the threads end together:
-/// measured on an M1, 22 ms for 34 without it (`examples/stages.rs`).
-const GPU_SHARE: f64 = 0.6;
+/// Part of the elevations that the GPU takes, so that it and the threads end together.
+/// Measured on an M1 (`examples/stages.rs`, high resolution): 7.8 ms, 11 with the threads
+/// alone, 12.8 with the GPU alone, whose clock is still low when a generation begins.
+const GPU_SHARE: f64 = 0.36;
+/// With the few elevations of the low resolution it would save less than 1 ms of 12, for 20 MB
+/// that Metal takes and up to 0.4 s until it is ready.
+const GPU_FROM: usize = 9;
 
 /// Elevations of the calibration, as indices.
 fn calibration_elevations(resolution: u32) -> Vec<usize> {
@@ -329,6 +333,7 @@ impl Generator {
             return Ok(p.clone());
         }
         self.prepared = None;
+        self.main.engine.lean = true;
 
         if self.grid.as_ref().is_none_or(|(k, _)| *k != key.grid) {
             let listener = job.listener.data.as_ref().ok_or("The listener's responses are missing")?;
@@ -368,7 +373,7 @@ impl Generator {
         let (level, crop_index) = self.main.engine_prepare(job.grid_scale, mirror, params, &fade, job.tail_crop_db, mask, false);
 
         say(58.0, "Stage 5/6: Integrated DF calibration...");
-        let average_db = self.calibrate(&elevations, key.bin);
+        let average_db = self.calibrate(&elevations, key.bin)?;
         let ctf = self.grid.as_ref().and_then(|g| g.1.clone());
         let prepared = Arc::new(Prepared { key, ctf, level, crop_index, average_db });
         self.prepared = Some(prepared.clone());
@@ -398,20 +403,32 @@ impl Generator {
         self.main.engine.ready = elevations;
     }
 
-    /// Mean dB spectrum over the directions as heard: cells, room and sub.
-    fn calibrate(&mut self, elevations: &[usize], bin: Option<usize>) -> Vec<f64> {
+    /// Mean dB spectrum over the directions as heard: cells, room and sub. With Metal, the
+    /// GPU takes the first elevations while the threads do the others. The shares are fixed:
+    /// the same settings always give the same bits.
+    fn calibrate(&mut self, elevations: &[usize], bin: Option<usize>) -> Result<Vec<f64>> {
         let (e, a) = (&self.main.engine, &mut self.average);
         if bin.is_some() || !a.usual {
             *a = Average { bins: Bins::new(bin.as_slice()), usual: bin.is_none(), modes: None, tables: std::mem::take(&mut a.tables) };
         }
         a.modes = match (&e.model, a.modes.take()) {
-            (Some(model), kept) => Some(kept.filter(|k| k.key == model.key).unwrap_or_else(|| Modes::new(&mut self.crew, model, &a.bins))),
+            (Some(model), kept) => Some(kept.filter(|k| k.key == model.key).unwrap_or_else(|| Modes::new(&mut self.main.fft64_cache, model, &a.bins))),
             (None, _) => None,
         };
-        let rooms = if e.base.is_empty() { Vec::new() } else { average::rooms(&mut self.crew, &a.bins, &e.base, e.nfft) };
+        let rooms = average::rooms(&mut self.crew, &a.bins, e.base_channels(), |c, x| e.base_into(c, x));
         let groups = self.room.as_ref().map_or(&[][..], |r| &r.1);
         let stride = e.cells.len() / (ELEVS * AZIMS * 2);
-        let pairs: Vec<Pair> = elevations
+        let share = if self.gpu.is_some() && elevations.len() > GPU_FROM { (elevations.len() as f64 * GPU_SHARE).round() as usize } else { 0 };
+        let (on_gpu, on_threads) = elevations.split_at(share);
+        let room_of: Vec<u32> = if rooms.is_empty() { vec![0; AZIMS] } else { groups.iter().map(|&g| g as u32).collect() };
+        let running = match &self.gpu {
+            Some(gpu) if share > 0 => {
+                let modes = a.modes.as_ref();
+                Some(gpu.start(&Cells { tables: &a.tables, bins: &a.bins, modes, cells: &e.cells, scale: e.scale as f32, rooms: &rooms, room_of: &room_of, elevations: on_gpu })?)
+            }
+            _ => None,
+        };
+        let pairs: Vec<Pair> = on_threads
             .iter()
             .flat_map(|el| (0..AZIMS).map(move |az| (el * AZIMS + az, az)))
             .map(|(cell, az)| {
@@ -420,8 +437,11 @@ impl Generator {
             })
             .collect();
         let setting = Setting { tables: &a.tables, bins: &a.bins, modes: a.modes.as_ref(), rooms: &rooms, gain: e.scale as f32 };
-        let sums = self.crew.each(pairs.chunks(SLICE), |_, pairs| average::sum(&setting, pairs));
-        a.bins.spread(&grid::mean(sums, (pairs.len() * 2) as f64))
+        let mut sums = self.crew.each(pairs.chunks(SLICE), |_, pairs| average::sum(&setting, pairs));
+        if let Some(running) = running {
+            sums.extend(running.finish()?);
+        }
+        Ok(a.bins.spread(&grid::mean(sums, (elevations.len() * AZIMS * 2) as f64)))
     }
 
     /// Put the EQ of `key` into the core, making only what differs from the one there.

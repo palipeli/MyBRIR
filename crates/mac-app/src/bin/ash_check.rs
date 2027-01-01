@@ -83,6 +83,14 @@ fn most() -> f64 {
     info[35] as f64 / 1048576.0
 }
 
+fn give_back() {
+    extern "C" {
+        fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void, goal: usize) -> usize;
+    }
+    // As the window does after its last frame.
+    unsafe { malloc_zone_pressure_relief(std::ptr::null_mut(), 0) };
+}
+
 fn check(data: &str, key: &str, exp: &Value, sofa: Option<(&str, &str)>) -> bool {
     let ui = concat!(env!("CARGO_MANIFEST_DIR"), "/ui");
     let read = |n: &str| std::fs::read_to_string(format!("{ui}/{n}")).unwrap();
@@ -91,6 +99,12 @@ fn check(data: &str, key: &str, exp: &Value, sofa: Option<(&str, &str)>) -> bool
     let root = doc.root_element().id;
     doc.mutate().set_attribute(root, name("data-theme"), "dark");
     let folder = data.to_string();
+    if std::env::var_os("MEMORY").is_some() {
+        // As in the app: what is let go is read again from the page's own folder.
+        let own = std::env::temp_dir().join(format!("ash-check-{}", std::process::id()));
+        std::fs::create_dir_all(&own).unwrap();
+        webish::files::keep_in(own);
+    }
     dom::enter(&mut doc, || {
         webish::globals::install(vec![ui.into(), concat!(env!("CARGO_MANIFEST_DIR"), "/../..").into()]);
         net::set_network(move |url| local(&folder, url));
@@ -156,7 +170,11 @@ fn check(data: &str, key: &str, exp: &Value, sofa: Option<(&str, &str)>) -> bool
             set(&format!("ash{side}ElevSelect"), &of("elev", 0.0));
             id(&format!("ash{side}GainInput")).set("value", of("gain_db", 0.0));
         }
+        give_back();
         most();
+        if std::env::var_os("MEMORY").is_some() {
+            println!("before any data: {:.1} MB", most());
+        }
         let _ = dom::window().call("wantAshDatasets", &[]);
     });
     let listener = || dom::window().get("ashState").get("loadedListenerSofa").get("loadedListenerKey").text();
@@ -171,9 +189,14 @@ fn check(data: &str, key: &str, exp: &Value, sofa: Option<(&str, &str)>) -> bool
         let text = String::from_utf8_lossy(&out.stdout).into_owned();
         println!("{when}: {}", text.lines().find_map(|l| l.split_once("Footprint: ").map(|(_, r)| r.split(" (").next().unwrap_or(r).to_string())).unwrap_or_default());
     };
+    if std::env::var_os("MEMORY").is_some() {
+        wait(8.0, &|| false); // until that has given its own back
+    }
+    give_back();
     memory("before");
     if std::env::var_os("MEMORY").is_some() {
         println!("while the data was loaded: at most {:.1} MB", most());
+        most();
     }
     let cpu = usage().0;
     let repeat: usize = std::env::var("REPEAT").ok().and_then(|r| r.parse().ok()).unwrap_or(1);
@@ -203,11 +226,7 @@ fn check(data: &str, key: &str, exp: &Value, sofa: Option<(&str, &str)>) -> bool
             wait(2.0, &|| false);
             memory(&format!("{} s later", 2 * s));
         }
-        extern "C" {
-            fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void, goal: usize) -> usize;
-        }
-        // As the window does after its last frame.
-        unsafe { malloc_zone_pressure_relief(std::ptr::null_mut(), 0) };
+        give_back();
         memory("given back");
     }
     let (channels, peak) = dom::enter(&mut doc, || {

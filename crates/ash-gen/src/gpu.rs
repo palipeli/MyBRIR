@@ -1,26 +1,22 @@
 //! Sums of the dB spectra of the grid's cells on the GPU (`average.metal`): the same as the
-//! threads do for the other elevations meanwhile. Memory is shared, so nothing is sent.
+//! threads do for the other elevations meanwhile (`average.rs`). Memory is shared, so nothing
+//! is sent; what lies on pages of its own is not even copied.
 
 use std::ffi::c_void;
 use std::ptr::NonNull;
 
-use ash_core::cells::{HpModel, BODY};
-use ash_core::fft::Complex;
-use ash_core::session::{DF_HALF, DF_NF, HRIR};
+use ash_core::session::HRIR;
 use objc2::rc::{autoreleasepool, Retained};
 use objc2::runtime::ProtocolObject;
 use objc2_foundation::NSString;
 use objc2_metal::*;
 
-use crate::crew::Crew;
+use crate::average::{Bins, Modes, Tables, BLOCKS, ORDER, STEP};
 use crate::Result;
 
-/// Values of `r` (`average.metal`).
-const ROWS: usize = 129;
-const ROOM: usize = ROWS * 256;
-const LOW: usize = 16;
-/// Ear pairs of one thread group: an elevation.
+/// Ear pairs of a batch, an elevation.
 const BATCH: usize = 72;
+const POINTS: usize = 65536 / STEP;
 
 type Buffer = Retained<ProtocolObject<dyn MTLBuffer>>;
 type Pipeline = Retained<ProtocolObject<dyn MTLComputePipelineState>>;
@@ -28,10 +24,8 @@ type Pipeline = Retained<ProtocolObject<dyn MTLComputePipelineState>>;
 pub struct Gpu {
     device: Retained<ProtocolObject<dyn MTLDevice>>,
     queue: Retained<ProtocolObject<dyn MTLCommandQueue>>,
-    bodies: Pipeline,
-    average: Pipeline,
-    /// `exp(-2 pi i n / 65536)`
-    turns: Buffer,
+    coefficients: Pipeline,
+    products: Pipeline,
 }
 
 // SAFETY: Metal's devices, queues, pipelines and buffers may be used from any thread; the
@@ -41,21 +35,27 @@ unsafe impl Send for Gpu {}
 #[repr(C)]
 struct Settings {
     modes: u32,
-    pairs: u32,
-    batch: u32,
     stride: u32,
-    scale: f32,
+    vectors: u32,
+    near: u32,
+    pairs: u32,
     rooms: u32,
+    scale: f32,
 }
 
+/// What `average::Setting` says, for whole elevations of cells.
 pub struct Cells<'a> {
+    pub tables: &'a Tables,
+    pub bins: &'a Bins,
+    pub modes: Option<&'a Modes>,
     /// `[pair][2][256 + modes]`, to be multiplied by `scale`.
     pub cells: &'a [f32],
     pub scale: f32,
-    pub model: Option<&'a HpModel>,
-    /// Channels of at least 65,536 samples, two for each room, and the room of every pair.
-    pub rooms: Vec<&'a [f32]>,
-    pub room_of: Vec<u32>,
+    /// `average::rooms`, and the room of each of the 72 pairs of an elevation.
+    pub rooms: &'a [f32],
+    pub room_of: &'a [u32],
+    /// Elevations to add up.
+    pub elevations: &'a [usize],
 }
 
 impl Gpu {
@@ -68,146 +68,145 @@ impl Gpu {
             let f = library.newFunctionWithName(&NSString::from_str(name)).ok_or(format!("Metal: no {name}"))?;
             device.newComputePipelineStateWithFunction_error(&f).map_err(|e| format!("Metal: {name}: {}", e.localizedDescription()))
         };
-        let (bodies, average) = (pipeline("bodies")?, pipeline("average")?);
-        if average.maxTotalThreadsPerThreadgroup() < 32 {
+        let (coefficients, products) = (pipeline("coefficients")?, pipeline("products")?);
+        if coefficients.maxTotalThreadsPerThreadgroup() < 64 {
             return Err("Metal: this GPU's thread groups are too small".into());
         }
-        let turns: Vec<[f32; 2]> = (0..DF_NF)
+        Ok(Gpu { device, queue, coefficients, products })
+    }
+
+    /// Start to sum the dB of the elevations' signals at the needed bins. The signals and
+    /// rooms are read until `Running` is done with.
+    pub fn start<'a>(&self, c: &Cells<'a>) -> Result<Running<'a>> {
+        autoreleasepool(|_| self.start_in_pool(c))
+    }
+
+    fn start_in_pool<'a>(&self, c: &Cells<'a>) -> Result<Running<'a>> {
+        let (modes, near) = c.modes.map_or((0, 0), |m| (m.cubics.len(), m.near / 4));
+        let (stride, vectors) = (HRIR + modes, c.bins.list.len() / 4);
+        let settings = Settings {
+            modes: modes as u32,
+            stride: stride as u32,
+            vectors: vectors as u32,
+            near: near as u32,
+            pairs: BATCH as u32,
+            rooms: (c.rooms.len() / (16 * vectors)) as u32,
+            scale: c.scale,
+        };
+        let turns: Vec<[f32; 2]> = (0..POINTS)
             .map(|n| {
-                let (s, c) = (-2.0 * std::f64::consts::PI * n as f64 / DF_NF as f64).sin_cos();
+                let (s, c) = (-std::f64::consts::TAU * n as f64 / POINTS as f64).sin_cos();
                 [c as f32, s as f32]
             })
             .collect();
-        let turns = filled(&device, &turns)?;
-        Ok(Gpu { device, queue, bodies, average, turns })
-    }
-
-    /// Start to sum the dB of all signals for each of the 32,769 bins.
-    pub fn start(&self, crew: &mut Crew, c: &Cells) -> Result<Running> {
-        autoreleasepool(|_| self.start_in_pool(crew, c))
-    }
-
-    fn start_in_pool(&self, crew: &mut Crew, c: &Cells) -> Result<Running> {
-        let modes = c.model.map_or(0, |m| m.nb);
-        let stride = HRIR + modes;
-        let pairs = c.cells.len() / (2 * stride);
-        let batches = pairs.div_ceil(BATCH);
-        let settings = Settings { modes: modes as u32, pairs: pairs as u32, batch: BATCH as u32, stride: stride as u32, scale: c.scale, rooms: c.rooms.len() as u32 / 2 };
-
-        // The modes' first 256 samples, tapered, and the low bins of the rest.
-        let mut tails = vec![0.0f32; (modes * HRIR).max(1)];
-        let mut low = vec![[0.0f32; 2]; (modes * ROWS * 2 * LOW).max(1)];
-        if let Some(model) = c.model {
-            let (mut cell, mut body) = (vec![0.0; stride], vec![0.0; BODY]);
-            let spectra = model.lf_spectra(&mut crew.one().fft_cache);
-            for (m, (tail, low)) in tails.chunks_exact_mut(HRIR).zip(low.chunks_exact_mut(ROWS * 2 * LOW)).enumerate() {
-                cell.fill(0.0);
-                cell[HRIR + m] = 1.0;
-                model.body(&cell, &mut body);
-                tail.copy_from_slice(&body[HRIR..]);
-                for (i, v) in low.iter_mut().enumerate() {
-                    let (r, q) = (i / (2 * LOW), i % (2 * LOW));
-                    *v = bin(&spectra[m], 256 * if q < LOW { q } else { 256 - 2 * LOW + q } + r);
-                }
-            }
+        let mut cubics = Vec::with_capacity(modes * ORDER * BLOCKS);
+        let mut low = Vec::with_capacity(modes * near * 8);
+        for (cubic, [re, im]) in c.modes.iter().flat_map(|m| m.cubics.iter().zip(&m.low)) {
+            cubics.extend(cubic.iter().flat_map(|[re, im]| re[..BLOCKS].iter().zip(&im[..BLOCKS]).map(|(&a, &b)| [a, b])));
+            low.extend(re.chunks_exact(4).zip(im.chunks_exact(4)).flat_map(|(a, b)| a.iter().chain(b).copied()));
         }
-        let rooms = self.empty(c.rooms.len().max(1) * ROOM * 8)?;
-        {
-            // SAFETY: just made with this size, and the GPU has not seen it yet.
-            let all = unsafe { std::slice::from_raw_parts_mut(rooms.contents().as_ptr().cast::<[f32; 2]>(), c.rooms.len() * ROOM) };
-            crew.each(all.chunks_exact_mut(ROOM).zip(&c.rooms), |s, (out, x)| {
-                let mut spec = vec![Complex::new(0.0f32, 0.0); DF_HALF];
-                s.fft_cache.rfft_c(&x[..DF_NF], DF_NF, &mut spec);
-                out.iter_mut().enumerate().for_each(|(i, v)| *v = bin(&spec, 256 * (i % 256) + i / 256));
-            });
-        }
-        let room_of = if c.rooms.is_empty() { &[0][..] } else { &c.room_of };
-        let (cells, tails, low, room_of) = (filled(&self.device, c.cells)?, filled(&self.device, &tails)?, filled(&self.device, &low)?, filled(&self.device, room_of)?);
-        let bodies = self.empty_private(2 * pairs * BODY * 4)?;
-        let sums = self.empty(batches * 2 * ROOM * 4)?;
+        let block: Vec<u16> = c.bins.parts.iter().enumerate().flat_map(|(b, p)| std::iter::repeat_n(b as u16, p.vectors)).collect();
+        let cells = self.lent(c.cells)?;
+        let rooms = if c.rooms.is_empty() { self.filled(&[0.0f32; 4])? } else { self.lent(c.rooms)? };
+        let (turns, cubics, low) = (self.filled(&turns)?, self.filled(&cubics)?, self.filled(&low)?);
+        let (weights, place, block, room_of) = (self.filled(c.tables.weights.as_flattened())?, self.filled(&c.bins.place)?, self.filled(&block)?, self.filled(c.room_of)?);
+        let made = self.empty(2 * BATCH * BLOCKS * ORDER * 8, MTLResourceOptions::StorageModePrivate)?;
+        let bytes = 16 * vectors;
+        let sums = self.empty(c.elevations.len() * bytes, MTLResourceOptions::StorageModeShared)?;
 
         let commands = self.queue.commandBuffer().ok_or("Metal: no command buffer")?;
         let encoder = commands.computeCommandEncoder().ok_or("Metal: no encoder")?;
         let size = |width, height| MTLSize { width, height, depth: 1 };
-        // SAFETY: the buffers have the sizes that `average.metal` reads and writes.
+        let set = |buffers: &[(&Buffer, usize)]| {
+            for (i, (b, offset)) in buffers.iter().enumerate() {
+                // SAFETY: the buffers have the sizes that `average.metal` reads and writes.
+                unsafe { encoder.setBuffer_offset_atIndex(Some(b), *offset, i + 1) };
+            }
+        };
+        // SAFETY: as above; the settings are copied at once.
         unsafe {
-            let bytes = NonNull::from(&settings).cast::<c_void>();
-            encoder.setBytes_length_atIndex(bytes, size_of::<Settings>(), 0);
-            encoder.setComputePipelineState(&self.bodies);
-            for (i, b) in [&cells, &tails, &bodies].into_iter().enumerate() {
-                encoder.setBuffer_offset_atIndex(Some(b), 0, i + 1);
-            }
-            encoder.dispatchThreads_threadsPerThreadgroup(size(HRIR, 2 * pairs), size(HRIR, 1));
-            encoder.setComputePipelineState(&self.average);
-            for (i, b) in [&bodies, &self.turns, &rooms, &room_of, &low, &cells, &sums].into_iter().enumerate() {
-                encoder.setBuffer_offset_atIndex(Some(b), 0, i + 1);
-            }
-            encoder.setThreadgroupMemoryLength_atIndex((4 * HRIR + modes * 2 * LOW).next_multiple_of(2) * 8, 0);
+            encoder.setBytes_length_atIndex(NonNull::from(&settings).cast::<c_void>(), size_of::<Settings>(), 0);
+            encoder.setThreadgroupMemoryLength_atIndex(POINTS * 8, 0);
         }
-        encoder.dispatchThreadgroups_threadsPerThreadgroup(size(ROWS, batches), size(32, 1));
+        // One after the other: with two elevations at work at a time it was no faster.
+        for (i, elevation) in c.elevations.iter().enumerate() {
+            let from = elevation * BATCH * 2 * stride * 4;
+            encoder.setComputePipelineState(&self.coefficients);
+            set(&[(&cells, from), (&weights, 0), (&turns, 0), (&cubics, 0), (&made, 0)]);
+            encoder.dispatchThreadgroups_threadsPerThreadgroup(size(BATCH, ORDER), size(64, 1));
+            encoder.setComputePipelineState(&self.products);
+            set(&[(&cells, from), (&made, 0), (&place, 0), (&block, 0), (&rooms, 0), (&room_of, 0), (&low, 0), (&sums, i * bytes)]);
+            encoder.dispatchThreads_threadsPerThreadgroup(size(vectors, 1), size(32, 1));
+        }
         encoder.endEncoding();
         commands.commit();
-        Ok(Running { commands, sums, len: batches * 2 * ROOM })
+        Ok(Running { commands, sums, len: 4 * vectors, count: c.elevations.len(), read: std::marker::PhantomData })
     }
 
-    fn empty(&self, bytes: usize) -> Result<Buffer> {
-        self.device.newBufferWithLength_options(bytes, MTLResourceOptions::StorageModeShared).ok_or("Metal: no memory".into())
+    fn empty(&self, bytes: usize, options: MTLResourceOptions) -> Result<Buffer> {
+        self.device.newBufferWithLength_options(bytes, options).ok_or("Metal: no memory".into())
     }
 
-    fn empty_private(&self, bytes: usize) -> Result<Buffer> {
-        self.device.newBufferWithLength_options(bytes, MTLResourceOptions::StorageModePrivate).ok_or("Metal: no memory".into())
+    fn filled<T: Copy>(&self, v: &[T]) -> Result<Buffer> {
+        if v.is_empty() {
+            return self.empty(16, MTLResourceOptions::StorageModeShared);
+        }
+        // SAFETY: copied at once, and read only within the slice.
+        unsafe { self.device.newBufferWithBytes_length_options(NonNull::from(v).cast(), size_of_val(v), MTLResourceOptions::StorageModeShared) }.ok_or("Metal: no memory".into())
+    }
+
+    /// The numbers where they are, if they fill pages of their own, as large allocations do;
+    /// else a copy. `Running` keeps them borrowed.
+    fn lent(&self, v: &[f32]) -> Result<Buffer> {
+        let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as usize;
+        let whole = size_of_val(v).next_multiple_of(page);
+        // SAFETY: only asks for the size of an allocation, 0 if none begins there.
+        if v.as_ptr() as usize % page != 0 || unsafe { libc::malloc_size(v.as_ptr().cast()) } < whole {
+            return self.filled(v);
+        }
+        // SAFETY: whole pages of one allocation, which outlives its use; the GPU only reads.
+        unsafe { self.device.newBufferWithBytesNoCopy_length_options_deallocator(NonNull::from(v).cast(), whole, MTLResourceOptions::StorageModeShared, None) }.ok_or("Metal: no memory".into())
     }
 }
 
 /// The GPU at work.
-pub struct Running {
+pub struct Running<'a> {
     commands: Retained<ProtocolObject<dyn MTLCommandBuffer>>,
     sums: Buffer,
     len: usize,
+    count: usize,
+    read: std::marker::PhantomData<&'a [f32]>,
 }
 
-impl Running {
-    /// Wait, and add the sums to `all`.
-    pub fn finish(self, all: &mut [f64]) -> Result<()> {
+impl Running<'_> {
+    /// Wait; the sums of each elevation.
+    pub fn finish(self) -> Result<Vec<Vec<f32>>> {
         self.commands.waitUntilCompleted();
         if let Some(e) = self.commands.error() {
             return Err(format!("Metal: {}", e.localizedDescription()));
         }
         // SAFETY: written completely by the GPU, which is done.
-        let sums = unsafe { std::slice::from_raw_parts(self.sums.contents().as_ptr().cast::<f32>(), self.len) };
-        for part in sums.chunks_exact(ROOM) {
-            for (r, row) in part.chunks_exact(256).enumerate() {
-                for (q, v) in row.iter().enumerate() {
-                    let k = 256 * q + r;
-                    // Those of r = 0 and r = 128 are there twice.
-                    if k < DF_HALF {
-                        all[k] += *v as f64;
-                    } else if r != 0 && r != 128 {
-                        all[DF_NF - k] += *v as f64;
-                    }
-                }
-            }
-        }
-        Ok(())
+        let sums = unsafe { std::slice::from_raw_parts(self.sums.contents().as_ptr().cast::<f32>(), self.count * self.len) };
+        Ok(sums.chunks_exact(self.len).map(<[f32]>::to_vec).collect())
     }
 }
 
-fn filled<T: Copy>(device: &ProtocolObject<dyn MTLDevice>, v: &[T]) -> Result<Buffer> {
-    // SAFETY: copied at once, and read only within the slice.
-    unsafe { device.newBufferWithBytes_length_options(NonNull::from(v).cast(), size_of_val(v), MTLResourceOptions::StorageModeShared) }.ok_or("Metal: no memory".into())
-}
-
-/// Bin `k` of 65,536 from the first bins of a half spectrum; zero where there are none.
-fn bin(half: &[Complex<f32>], k: usize) -> [f32; 2] {
-    let (k, sign) = if k < DF_HALF { (k, 1.0) } else { (DF_NF - k, -1.0) };
-    half.get(k).map_or([0.0; 2], |c| [c.re, sign * c.im])
+impl Drop for Running<'_> {
+    /// What it reads is only borrowed until here.
+    fn drop(&mut self) {
+        self.commands.waitUntilCompleted();
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::average::{self, Pair, Setting};
+    use crate::crew::Crew;
+    use ash_core::cells::HpModel;
 
-    /// The same input gives the same bits every time: a missing barrier shows here.
+    /// The same input gives the same bits every time, a missing barrier shows here, and what
+    /// the threads give.
     #[test]
     fn a_run_repeats_exactly() {
         let mut seed = 1u32;
@@ -217,27 +216,30 @@ mod tests {
                 (seed as f32 / 2f32.powi(31) - 1.0) * (-(i as f32) / fade).exp()
             }).collect()
         };
-        let sos = [0.99, -1.98, 0.99, -1.979, 0.9801, 0.98, -1.96, 0.98, -1.959, 0.9605];
-        let model = HpModel::new(&sos, true);
-        let cells: Vec<f32> = (0..15 * 144).flat_map(|_| { let mut c = noise(HRIR, 30.0); c.resize(HRIR + model.nb, 0.01); c }).collect();
-        let rooms: Vec<Vec<f32>> = (0..14).map(|_| noise(DF_NF, 5000.0)).collect();
-        let c = Cells { cells: &cells, scale: 0.7, model: Some(&model), rooms: rooms.iter().map(|r| &r[..]).collect(), room_of: (0..15 * 72).map(|i| (i % 72 / 11) as u32).collect() };
-        let (gpu, mut crew) = (Gpu::new().unwrap(), Crew::default());
-        let mut raw = || {
-            let r = gpu.start(&mut crew, &c).unwrap();
-            r.commands.waitUntilCompleted();
-            unsafe { std::slice::from_raw_parts(r.sums.contents().as_ptr().cast::<f32>(), r.len) }.to_vec()
-        };
-        let first = raw();
-        let mut wrong = Vec::new();
+        let model = HpModel::new(&crate::butterworth(105.0, 4, true).unwrap(), true);
+        let (mut crew, bins, tables) = (Crew::default(), Bins::new(&[]), Tables::default());
+        let modes = Modes::new(&mut Default::default(), &model, &bins);
+        let cells: Vec<f32> = (0..15 * 2 * BATCH).flat_map(|_| { let mut c = noise(HRIR, 30.0); c.resize(HRIR + model.nb, 0.01); c }).collect();
+        let base: Vec<f32> = (0..14).flat_map(|_| noise(65536, 5000.0)).collect();
+        let rooms = average::rooms(&mut crew, &bins, 14, |c, x| x.copy_from_slice(&base[c * 65536..][..65536]));
+        let room_of: Vec<u32> = (0..BATCH as u32).map(|i| i / 11).collect();
+        let elevations: Vec<usize> = (0..15).collect();
+        let c = Cells { tables: &tables, bins: &bins, modes: Some(&modes), cells: &cells, scale: 0.7, rooms: &rooms, room_of: &room_of, elevations: &elevations };
+        let gpu = Gpu::new().unwrap();
+        let first = gpu.start(&c).unwrap().finish().unwrap();
         for round in 0..60 {
-            let now = raw();
-            for (i, (a, b)) in first.iter().zip(&now).enumerate() {
-                if a.to_bits() != b.to_bits() {
-                    wrong.push((round, i / ROOM / 2, i / ROOM % 2, i % ROOM / 256, i % 256, *a, *b));
-                }
-            }
+            let now = gpu.start(&c).unwrap().finish().unwrap();
+            let wrong = first.iter().flatten().zip(now.iter().flatten()).filter(|(a, b)| a.to_bits() != b.to_bits()).count();
+            assert_eq!(wrong, 0, "values differ in round {round}");
         }
-        assert!(wrong.is_empty(), "{} values differ, the first (round, batch, ear, r, q, before, now): {:?}", wrong.len(), wrong[0]);
+        let setting = Setting { tables: &tables, bins: &bins, modes: Some(&modes), rooms: &rooms, gain: 0.7 };
+        for (elevation, got) in first.iter().enumerate() {
+            let stride = HRIR + model.nb;
+            let cells = cells[elevation * BATCH * 2 * stride..].chunks_exact(2 * stride).zip(&room_of);
+            let pairs: Vec<Pair> = cells.map(|(c, &r)| Pair { ears: [&c[..stride], &c[stride..]], room: Some(r as usize) }).collect();
+            let want = average::sum(&setting, &pairs);
+            let far = got.iter().zip(&want).zip(&bins.list).filter(|(_, &k)| k > 13).map(|((a, b), _)| (a - b).abs() / (2 * BATCH) as f32).fold(0.0, f32::max);
+            assert!(far < 1e-3, "{far} dB apart at elevation {elevation}");
+        }
     }
 }

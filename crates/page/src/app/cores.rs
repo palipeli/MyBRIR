@@ -6,8 +6,9 @@
 //! (another 3 MB) and made again when needed.
 
 
-use js_sys::{Float32Array, Uint8Array};
+use js_sys::{Float32Array, Float64Array, Uint8Array};
 use wasm_bindgen::JsValue;
+use webish::value::Kind;
 
 use super::{ash_data, ash_synth, brir, heap::Heap};
 use crate::{args, js::*, obj};
@@ -104,11 +105,12 @@ pub async fn decode_wav(bytes: J) -> R {
 /// `{descr, shape, values}` of a .npy file's bytes.
 pub async fn parse_npy(bytes: J) -> R {
     let data = Uint8Array::new(&bytes.0);
-    let heap = decoder(data.length() as f64, "NPY decode").await?;
-    let (input, info, name) = (heap.put_u8(&data), heap.alloc(128), heap.alloc(32));
-    let rc = heap.run("npy_info", args![input, data.length(), info, name, 32])? as i32;
-    let m = heap.read_f64(info, 16).to_vec();
-    let descr = String::from_utf8_lossy(&heap.read_u8(name, (m[5] as usize).min(32)).to_vec()).into_owned();
+    let (mut m, mut name) = ([0.0f64; 16], [0u8; 32]);
+    let rc = match data.kind() {
+        Some(Kind::Typed { bytes, at, len, .. }) => ash_core::analyzer::npy_info(&bytes.borrow()[*at..at + len], &mut m, &mut name),
+        _ => 1,
+    };
+    let descr = String::from_utf8_lossy(&name[..(m[5] as usize).min(32)]).into_owned();
     match rc {
         0 => {}
         1 => return Err(error("Invalid NPY file header.")),
@@ -116,72 +118,55 @@ pub async fn parse_npy(bytes: J) -> R {
         4 => return Err(error("Invalid NPY data length.")),
         _ => return Err(error(&format!("Unsupported NPY dtype: {descr}"))),
     }
-    let (offset, double, n) = (m[1], m[2] == 1.0, m[3] as usize);
-    let size = if double { 8 } else { 4 };
-    let out = heap.alloc(n * size);
-    if heap.run("npy_decode", args![input, data.length(), offset, size as u32, out, n as u32])? == 0.0 {
-        return Err(error("Invalid NPY data length."));
-    }
-    let values: J = if double { heap.read_f64(out, n).into() } else { heap.read_f32(out, n).into() };
+    // The numbers are in the file as they are in memory: one copy, and the file can go.
+    let (offset, double, n) = (data.byte_offset() + m[1] as u32, m[2] == 1.0, m[3] as u32);
+    let file = data.buffer();
+    let values: J = if double {
+        Float64Array::new_with_byte_offset_and_length(&file, offset, n).slice(0, n).into()
+    } else {
+        Float32Array::new_with_byte_offset_and_length(&file, offset, n).slice(0, n).into()
+    };
     let shape: J = m[6..6 + m[4] as usize].iter().map(|&d| d.into()).collect();
-    drop(heap);
-    if data.length() >= 1024 * 1024 {
-        collect_soon();
-    }
     Ok(obj! { "descr" => descr, "shape" => shape, "values" => values })
 }
 
-/// The datasets of a SOFA file (a Blob, read in pieces so that it is in memory only
-/// once, or bytes), as they are in the file.
+/// The datasets of a SOFA file (a Blob or bytes), as they are in the file.
 pub async fn parse_sofa(source: &J, name: &str) -> R {
-    const PIECE: f64 = 4.0 * 1024.0 * 1024.0;
+    use ash_core::sofa;
     let file = if source.get("slice").is_fn() && source.get("size").some() { source.clone() } else { super::export::blob(source, "") };
-    let size = file.f64("size");
-    let heap = decoder(size, "SOFA decode").await?;
-    let input = heap.alloc(size as usize);
-    let mut at = 0.0;
-    while at < size {
-        let part = Uint8Array::new(&file.call("slice", args![at, at + PIECE]).ask("arrayBuffer", &[]).await?.0);
-        heap.u8_view(input + at as u32, part.length() as usize).set(&part, 0);
-        at += PIECE;
-    }
-    let (info, texts) = (heap.alloc(128), heap.alloc(128));
-    match heap.run("sofa_info", args![input, size, info, texts, 128])? as i32 {
+    // A file of 1 MB or more is mapped: it takes no memory of ours.
+    let data = webish::files::shared(&file.0).ok_or_else(|| error("Failed to parse SOFA file (HDF5)."))?;
+    let data: &[u8] = (*data).as_ref();
+    let (mut m, mut texts) = ([0.0f64; 16], [0u8; 128]);
+    match sofa::sofa_info(data, &mut m, &mut texts) {
         0 => {}
         2 => return Err(error("Missing Data.IR dataset in SOFA file.")),
         _ => return Err(error("Failed to parse SOFA file (HDF5).")),
     }
-    let m = heap.read_f64(info, 16).to_vec();
     let (count, ears, len) = (m[0] as usize, m[1] as usize, m[2] as usize);
     let rows = if m[14] > 0.0 { m[14] as usize } else { count }; // responses to read at a time
-    let text = String::from_utf8_lossy(&heap.read_u8(texts, (m[11] as usize).min(128)).to_vec()).to_lowercase();
+    let text = String::from_utf8_lossy(&texts[..(m[11] as usize).min(128)]).to_lowercase();
     let mut text = text.split('\0');
     let mut word = |default: &str| text.next().filter(|t| !t.is_empty()).unwrap_or(default).to_string();
     let (kind, units) = (word("spherical"), word("degree"));
 
     let ir = Float32Array::new_with_length((count * ears * len) as u32);
-    let out = heap.alloc(rows * ears * len * 4);
+    let mut out = vec![0.0f32; rows * ears * len];
     for row in (0..count).step_by(rows.max(1)) {
-        let n = rows.min(count - row) * ears * len;
-        let ok = if m[14] > 0.0 {
-            heap.run("sofa_ir_rows", args![input, size, row as u32, rows.min(count - row) as u32, out, n as u32])?
-        } else {
-            heap.run("sofa_decode_f32", args![input, size, 0, out, n as u32])?
-        };
-        if ok == 0.0 {
+        let part = &mut out[..rows.min(count - row) * ears * len];
+        let ok = if m[14] > 0.0 { sofa::sofa_ir_rows(data, row as u64, rows.min(count - row) as u64, part) } else { sofa::sofa_decode_f32(data, 0, part) };
+        if !ok {
             return Err(error("Failed to read Data.IR dataset from SOFA file."));
         }
-        ir.set(&heap.f32_view(out, n), (row * ears * len) as u32);
+        ir.subarray((row * ears * len) as u32, (row * ears * len + part.len()) as u32).copy_from(part);
     }
-    heap.free(out);
+    drop(out);
     let read = |which: u32, n: usize, what: &str| -> R {
-        let out = heap.alloc(n * 8);
-        if heap.run("sofa_decode_f64", args![input, size, which, out, n as u32])? == 0.0 {
+        let mut out = vec![0.0f64; n];
+        if !sofa::sofa_decode_f64(data, which, &mut out) {
             return Err(error(&format!("Failed to read {what} dataset from SOFA file.")));
         }
-        let values = heap.read_f64(out, n);
-        heap.free(out);
-        Ok(values.into())
+        Ok(Float64Array::from(out).into())
     };
     let positions = if m[12] != 0.0 && m[4] > 0.0 { read(1, m[4] as usize, "SourcePosition")? } else { NULL };
     // As upstream, the delays are only metadata.

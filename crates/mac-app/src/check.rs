@@ -1467,6 +1467,9 @@ pub fn run(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated) {
     if std::env::var("MYBRIR_PART").as_deref() == Ok("surround") {
         return surround(app, view, dir, other, &part, &check);
     }
+    if std::env::var("MYBRIR_PART").as_deref() == Ok("closed") {
+        return closed(app, view, dir, &check);
+    }
     if std::env::var("MYBRIR_PART").as_deref() == Ok("settings") {
         return settings(app, view, dir, other, &check);
     }
@@ -2381,21 +2384,30 @@ fn memory(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated, ch
     println!("memory: live {live:.0}, all opened {opened:.0}, Spatial {spatial:.0}, back {back:.0}, covered {covered:.0}, uncovered {again:.0}, closed {closed:.0} MB");
 }
 
+/// Memory without what the heap only holds back: the pictures that a check takes of the window are 20 MB each.
+fn settled() -> f64 {
+    extern "C" {
+        fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void, goal: usize) -> usize;
+    }
+    // SAFETY: all zones, as much as there is.
+    unsafe { malloc_zone_pressure_relief(std::ptr::null_mut(), 0) };
+    usage().1
+}
+
 fn closed(app: &NSApplication, view: &PageView, dir: &str, check: &dyn Fn(bool, String)) {
     let Some(window) = view.window() else { return };
     wait(app, 4.0);
-    let before = usage().1;
-    let again = || {
+    let before = settled();
+    // macOS itself composes a window that was at rest for some seconds a little differently (up to 8 of 255, also with one and the same
+    // picture of ours): so both are looked at after the same rest. Nothing moves by itself here: nothing plays.
+    let rested = |whole: bool| {
+        crate::compact::HELD.store(whole, Relaxed);
         view.state().frame.take();
         view.soon();
-        wait(app, 1.0);
+        wait(app, 6.0);
         (view.pictures(), pixels(view))
     };
-    again();
-    wait(app, 5.0);
-    let compact = (view.pictures(), pixels(view));
-    let whole = again();
-    // Nothing moves by itself here: nothing plays.
+    let (whole, compact) = (rested(true), rested(false));
     let off = whole.1.zip(compact.1).map(|(a, b)| a.2.chunks(4).zip(b.2.chunks(4)).filter(|(a, b)| a != b).count());
     check(off == Some(0) && compact.0 < whole.0 * 3 / 4, format!("at rest the window's picture takes {:.1} for {:.1} MB: {off:?} pixels differ", compact.0 as f64 / 1048576.0, whole.0 as f64 / 1048576.0));
     wait(app, 5.0);
@@ -2406,7 +2418,7 @@ fn closed(app: &NSApplication, view: &PageView, dir: &str, check: &dyn Fn(bool, 
     let kept = view.pictures();
     crate::system::seen(view, false, false);
     wait(app, 8.0);
-    let (under, left) = (usage().1, view.pictures());
+    let (under, left) = (settled(), view.pictures());
     check(kept > 5 << 20 && left == 0 && before - under > 12.0, format!("covered: {under:.1} MB after {before:.1}; its picture {:.1}, then {:.1}", kept as f64 / 1048576.0, left as f64 / 1048576.0));
     shot(view, &format!("{dir}/covered.png"));
     let begun = Instant::now();
@@ -2414,12 +2426,12 @@ fn closed(app: &NSApplication, view: &PageView, dir: &str, check: &dyn Fn(bool, 
     println!("     uncovered: drawn after {:.0} ms", begun.elapsed().as_secs_f64() * 1e3);
     as_new(app, view, dir, "uncovered", true, check);
     wait(app, 4.0);
-    let before = usage().1;
+    let before = settled();
     window.close();
     // Checks do not listen to macOS's notices.
     crate::window::put_away_later(view);
     wait(app, 4.0);
-    let shut = usage().1;
+    let shut = settled();
     check(before - shut > 12.0, format!("closed: {shut:.1} MB after {before:.1}"));
     // Something changes meanwhile.
     page(view, || id("uiTabBtn-spatial").call("click", &[])).ok();

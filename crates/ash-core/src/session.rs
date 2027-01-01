@@ -89,6 +89,11 @@ impl Session {
         Session::default()
     }
 
+    /// A session for another thread that shares the tables of the transforms.
+    pub fn sharing(&self) -> Session {
+        Session { fft_cache: self.fft_cache.sharing(), ..Default::default() }
+    }
+
     /// Release all session datasets & scratch buffers while keeping cached FFT
     /// plans warm across consecutive syntheses.
     pub fn reset_data(&mut self) {
