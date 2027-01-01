@@ -77,14 +77,25 @@ The look may now leave the web app's: `tests/mac-page-logic.py` still guards cur
   - `compact.rs`: 3 s after a tile's last drawing its areas with equal rows or columns keep one of them, which the window server stretches: **20.6 -> 13.8 MB**, 0 of
     5.18 million pixels differ. Note for such comparisons: macOS composes a window at rest differently by up to 8 of 255, also with one and the same picture of ours.
   - Tiles without colour in one byte (7.3): not done; text has colour in nearly every tile that is left
+  - Since 0.3.1b what is kept of up to eight tiles lies in one sheet (`compact::sheet`), in cells of 32 and then 16 pixels: 13.5 -> 9.7 MB with nothing
+    moving. While something moves it is cut less (`LAYER`, `LAYER_MOVING`, `LAYER_BELOW`), for **layers are not free**: counted with Core Animation's own renderer
+    (`tiles::tests::server`), one under the moving shape costs the window server 5,000 instructions a frame, any other 1,300. Its CPU as `ps` has it says nothing:
+    9 to 44% for the same program, by what else is on the screen.
 - [ ] **1.4 Drawing**: letters, fonts, recorded frame, Metal pipelines (old plan, step 4)
+  - Done in 0.3.1b: a frame at rest keeps a digest of each command and only the large ones themselves (`Frame::rest`), 2 MB less. Spare tiles by the real pace of frames
+    (`Pool::frame`), not three sets for everything. A change below 20,000 pixels does not wake a GPU at rest: Core Graphics patches the tile (`Painter::patch`).
+    Memory goes back at least every 5 s, also where frames keep coming: a clock that went on each second had held it back for good.
   - Done: fonts go with the GPU's part at rest (`Resources::rest`), and with them Core Graphics' own pictures of each letter, 4.8 MB. Open: fallback fonts of macOS for
     Chinese track names (`fontique`, 10 MB mapped, about 1 MB dirty)
 - [ ] **1.5 Layout and styles**: hidden parts give back boxes, lazy panels, `Node` size, fonts, unused rules (old plan, step 3)
   - Done: `BaseDocument::release_hidden` (`crates/blitz-dom/src/resolve.rs`). Stylo drops the styles below `display: none` anyway, so boxes, text and caches there were
     never used again: they go at once, opening again costs nothing more. With 1.2 to 1.4: everything opened once 82 -> 50 MB, the same as before it was opened.
   - `tools/memory.py` says who holds the heap
-- [ ] **1.6 Page data**: one copy of a room, history as text, element objects (old plan, step 5). Not begun: about 5 MB, the next step for memory
+- [ ] **1.6 Page data**: one copy of a room, history as text, element objects (old plan, step 5)
+  - Done in 0.3.1b: the 1,100 measured people of the catalog are listed when somebody chooses among them (1.5 MB), tables of the analysis go after 5 s (1.5), the text
+    of the style sheets (0.25), the listener's grid after 20 s instead of two minutes (3.5). Open: one copy of a room (1.5), history as text, empty text nodes
+    (1,907 of 4,519 nodes of the markup are only white space)
+  - Tried: `MallocNanoZone` on or off makes no difference (56-59 MB both)
 - [x] **1.7 Sound and guard**: convolver buffers, idle services, a small guard program (old plan, step 6)
   - The guard is a program of its own, `mybrir-guard`: 2.8 -> 1.4 MB. If it cannot start, that is an error and nobody is muted
   - Convolver rings only as long as needed; four pairs of products side by side (NEON); scopes are made with their first mixer. All gates as before
@@ -94,12 +105,26 @@ The look may now leave the web app's: `tests/mac-page-logic.py` still guards cur
     effects folded 0.74%, with the reference room 1.2%. The ladder of block sizes is the cheapest one (all others tried), and leaving out parts of the room's spectrum below
     -105 to -120 dB saves 1-2% of the products: not worth it
   - Would help, is the owner's choice: callbacks of 1,024 frames while hidden (about -0.3%), for 11 ms more delay and perhaps a gap at each change
+  - 0.3.1b: **the effects are folded with the window open, too**, after 4 s without a change. The first change takes over at once: the old engine gets no more input and rings
+    out, the new one gets all (`mixer::Ringing`), which for linear effects is exact; tested below -100 dB. With a room 58 -> 41 M instructions a second
+  - Tried and taken back: spectra laid out by frequency so that the convolver reads one stretch of memory (331 and 337 instructions a frame, the same time)
 - [ ] **1.9 Graph at 60 fps** below 1%: smooth at the display's rate now, but **missed**: 7.0 -> 2.6%, of it the sound 0.7-0.9
   - 15 readings a second; between them Core Animation moves the shapes (`webish::canvas::set_glide`, `live.rs`: `go`), which costs this process nothing. The window server takes the
     same as for 60 drawings of ours (measured by turns, twice). Smooth is the default; 15 fps and less draw as before
-  - Measure with `FPS=60 MYBRIR_THREADS=1 MYBRIR_PART=live`
-- [ ] **1.10 Spatial** with visualizer below 40 MB: **missed**, 139-150 -> 75-85 MB
+  - Measure with `FPS=60 MYBRIR_THREADS=1 MYBRIR_PART=live`. **Compare by instructions**, which it prints: they vary by 1% from run to run, CPU by 30%. `LIVE=open` or `hidden` is one
+    short run, `ROOM=1` with the reference room
+  - 0.3.1b: 41 -> 26 M instructions a second. The timers are one of the run loop's own (dispatch's woke threads, 0.3%); a timer set within the loop no longer rings for a second pass;
+    the spectrum by Accelerate's transform and as power all the way (395,000 -> 170,000 a reading); undo writes the state down only after something was done
+    (`promise::doings`), not every 5 s (8 M each); one animation object for each shape
+- [ ] **1.10 Spatial** with visualizer below 40 MB: **missed**, 139-150 -> 75-85 MB, in 0.3.1b 66 by the same test that has 112-118 for 0.3 without it
+  - 0.3.1b: the objects on the stage are a live canvas in cells of 128 pixels, drawn without the GPU; before, all of the page was laid out and compared ten times a second (main thread
+    18 -> 6%). The speakers' responses as spectra, 7 MB, lie in a mapped file: the decoder's thread reads them a second ahead (`Fold::set_aside`)
   - What is left: picture of the stage 13-20, GPU 9, twelve speakers' responses as spectra 12, the decoder's stock 4. The next big step would be fewer bytes for the responses
+
+- [x] **1.11 Usability with a recorder** (0.3.1b): `MYBRIR_PART=usability` (`journey.rs`), 45 steps of use with the mouse, the wheel and keys, memory and CPU twenty times a second in
+  `usage.csv`, each step in `steps.csv`; `JOURNEY=eq`, `room`, `effects`, `spatial`, `settings` or `window` alone. It says what is in the way: not there, out of sight, covered, too small, no answer
+  - **Where the next work is**: recording the page for a frame is 15-21 of 25 M instructions with the Effects menu open, also if a button of 50 x 40 pixels fades. Paint only what has changed
+  - Answers above 50 ms: undo and the theme (57), the graph's page (50). While it is used memory is at 80-190 MB for moments, mostly two whole pictures of the window
 
 ### 2. BRIR generation
 

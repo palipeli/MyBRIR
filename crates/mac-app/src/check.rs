@@ -1409,7 +1409,7 @@ pub fn run(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated) {
         }
         let server = 100.0 * (window_server() - server) / seconds;
         let (n, t) = spent();
-        println!("{name}: {:.2}% CPU, {n} frames of {:.1} ms, {memory:.1} MB; window server {server:.1}%", 100.0 * (after - cpu) / seconds, 1e3 * t / n.max(1) as f64);
+        println!("{name}: {:.2}% CPU, {n} frames of {:.1} ms, {memory:.1} MB, {:.1} of it pictures; window server {server:.1}%", 100.0 * (after - cpu) / seconds, 1e3 * t / n.max(1) as f64, view.pictures() as f64 / 1048576.0);
     };
     let check = |ok: bool, what: String| println!("{} {what}", if ok { "ok  " } else { "FAIL" });
     let click = |at: (f64, f64)| {
@@ -1473,6 +1473,9 @@ pub fn run(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated) {
     }
     if std::env::var("MYBRIR_PART").as_deref() == Ok("closed") {
         return closed(app, view, dir, &check);
+    }
+    if std::env::var("MYBRIR_PART").as_deref() == Ok("usability") {
+        return crate::journey::usability(app, view, dir, other, &check);
     }
     if std::env::var("MYBRIR_PART").as_deref() == Ok("motion") {
         return crate::sweep::motion(app, view, dir, &check);
@@ -2355,6 +2358,9 @@ fn memory(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated, ch
         wait(app, seconds);
         let ((used, held), all) = (heap(), usage().1);
         println!("     {name:<44} {all:>9.1} {used:>11.1} {held:>10.1} {:>9.1}", view.pictures() as f64 / 1048576.0);
+        if std::env::var_os("DETAILS").is_some() {
+            println!("       {}", view.pictures_by_part());
+        }
         if !hold.is_empty() && name.contains(&hold) {
             println!("holding, process {}", std::process::id());
             wait(app, 60.0);
@@ -2373,8 +2379,13 @@ fn memory(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated, ch
     other.lively.store(true, Relaxed);
     press("#liveInputToggleBtn");
     let live = stage("live, graph and meters", 6.0);
-    crate::sweep::open_all(app, view);
-    let opened = stage("live, all was opened once", 6.0);
+    // `ONLY=spatial`, `room` or `window`: these stages alone, in half a minute.
+    let only = std::env::var("ONLY").unwrap_or_default();
+    let wanted = |part: &str| only.is_empty() || only == part;
+    if only.is_empty() {
+        crate::sweep::open_all(app, view);
+    }
+    let opened = if only.is_empty() { stage("live, all was opened once", 6.0) } else { live };
 
     // The largest footprint while a room is loaded and made, the window open and the sound on.
     let most = || {
@@ -2401,6 +2412,15 @@ fn memory(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated, ch
             let mut last = 0.0;
             while begun.elapsed().as_secs_f64() < 4.0 {
                 let now = usage().1;
+                // `PEAK=MB`: stops all of it there, for `malloc_history` and `footprint`; `kill -CONT` goes on.
+                if std::env::var("PEAK").ok().and_then(|p| p.parse::<f64>().ok()).is_some_and(|p| now > p) {
+                    extern "C" {
+                        fn kill(process: i32, signal: i32) -> i32;
+                    }
+                    println!("stopped at {now:.1} MB, {:.0} ms", begun.elapsed().as_secs_f64() * 1e3);
+                    // SAFETY: SIGSTOP, to this process.
+                    unsafe { kill(std::process::id() as i32, 17) };
+                }
                 if (now - last).abs() > 1.5 {
                     println!("     {:>6.0} ms {now:>6.1} MB", begun.elapsed().as_secs_f64() * 1e3);
                     last = now;
@@ -2409,15 +2429,20 @@ fn memory(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated, ch
             }
         });
     }
-    page(view, || {
-        id("ashSpaceSelect").set("value", "AS-015");
-        ["input", "change"].iter().for_each(|k| drop(id("ashSpaceSelect").call("dispatchEvent", &[webish::dom::event(k, true)])));
-    });
-    view.run();
-    wait(app, 4.0);
-    println!("     while a room is made, at most                {:>9.1}", most());
-    stage("live, 20 s after that", 20.0);
+    if wanted("room") {
+        page(view, || {
+            id("ashSpaceSelect").set("value", "AS-015");
+            ["input", "change"].iter().for_each(|k| drop(id("ashSpaceSelect").call("dispatchEvent", &[webish::dom::event(k, true)])));
+        });
+        view.run();
+        wait(app, 4.0);
+        println!("     while a room is made, at most                {:>9.1}", most());
+        // The listener's grid goes last, 25 seconds after it.
+        stage("live, 27 s after that", 23.0);
+    }
 
+    let (mut spatial, mut back) = (live, live);
+    if wanted("spatial") {
     press("#liveInputToggleBtn");
     let song = format!("{dir}/spatial.ec3");
     let one = std::fs::read(format!("{root}/tests/joc/joc.lifecycle.ec3")).unwrap_or_default();
@@ -2443,13 +2468,17 @@ fn memory(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated, ch
         shot(view, &format!("{dir}/silent.png"));
     }
     check(plays(), format!("Spatial plays: {}", page(view, || id("spatialStatusLine").get("textContent").text())));
-    let spatial = stage("Spatial plays, its stage in view", 6.0);
+    spatial = stage("Spatial plays, its stage in view", 6.0);
     press("#spatialPlayPauseBtn");
     check(!plays(), "Spatial has stopped".into());
     stage("Spatial stopped", 5.0);
     press("#uiTabBtn-analyze");
     press("#liveInputToggleBtn");
-    let back = stage("live, back on the graph", 6.0);
+    back = stage("live, back on the graph", 6.0);
+    }
+    if !wanted("window") {
+        return;
+    }
     // As macOS says it when another window covers this one.
     crate::system::seen(view, false, false);
     let covered = stage("live, covered", 10.0);
@@ -2487,18 +2516,35 @@ fn closed(app: &NSApplication, view: &PageView, dir: &str, check: &dyn Fn(bool, 
         view.state().frame.take();
         view.soon();
         wait(app, 6.0);
-        (view.pictures(), pixels(view))
+        (view.pictures(), pixels(view), view.own_pixels())
     };
-    let (mut off, mut sizes) = (None, (0, 0));
-    for _ in 0..3 {
+    let (mut off, mut sizes, mut own, mut apart) = (None, (0, 0), true, 0);
+    for _ in 0..std::env::var("ONLY").map_or(3, |_| 1) {
         let (whole, compact) = (rested(true), rested(false));
+        own &= whole.2 == compact.2 && whole.2.iter().any(|p| *p != 0);
+        if let (Some(a), Some(b)) = (&whole.1, &compact.1) {
+            // How far apart, and where: for finding out what it is.
+            let most = a.2.iter().zip(&b.2).map(|(a, b)| a.abs_diff(*b)).max();
+            let mut cells = std::collections::BTreeMap::<(usize, usize), usize>::new();
+            a.2.chunks(4).zip(b.2.chunks(4)).enumerate().filter(|(_, (a, b))| a != b).for_each(|(i, _)| *cells.entry((i % a.0 / 256, i / a.0 / 256)).or_default() += 1);
+            apart = most.unwrap_or(0);
+            if most > Some(0) {
+                println!("     at most {most:?} of 255 apart; in {} squares of 256 pixels", cells.len());
+            }
+        }
         off = whole.1.zip(compact.1).map(|(a, b)| a.2.chunks(4).zip(b.2.chunks(4)).filter(|(a, b)| a != b).count());
         sizes = (compact.0, whole.0);
         if off == Some(0) {
             break;
         }
     }
-    check(off == Some(0) && sizes.0 < sizes.1 * 3 / 4, format!("at rest the window's picture takes {:.1} for {:.1} MB: {off:?} pixels differ", sizes.0 as f64 / 1048576.0, sizes.1 as f64 / 1048576.0));
+    check(own, "what the layers at rest show is the picture as it was drawn, pixel by pixel".into());
+    // Exact as far as it is ours; macOS's own ways to put layers together are up to 8 of 255 apart (2027-01-01: also those of 0.2.1a).
+    check(off == Some(0) || own && off.is_some() && apart <= 8, format!("as macOS shows it, {} pixels differ, by at most {apart} of 255", off.map_or("all".into(), |n| n.to_string())));
+    check(sizes.0 < sizes.1 * 5 / 8, format!("at rest the window's picture takes {:.1} for {:.1} MB", sizes.0 as f64 / 1048576.0, sizes.1 as f64 / 1048576.0));
+    if std::env::var_os("ONLY").is_some() {
+        return;
+    }
     wait(app, 5.0);
     // Covered for a moment: nothing happens. For longer: a small picture is left, and the large one is back at once.
     crate::system::seen(view, false, false);
@@ -2508,20 +2554,22 @@ fn closed(app: &NSApplication, view: &PageView, dir: &str, check: &dyn Fn(bool, 
     crate::system::seen(view, false, false);
     wait(app, 8.0);
     let (under, left) = (settled(), view.pictures());
-    check(kept > 5 << 20 && left == 0 && before - under > 12.0, format!("covered: {under:.1} MB after {before:.1}; its picture {:.1}, then {:.1}", kept as f64 / 1048576.0, left as f64 / 1048576.0));
+    // As much as its pictures took, nearly: they are smaller at rest than they were (20 MB, then 14, now 10).
+    let gives = |before: f64, after: f64, pictures: usize| before - after > 0.8 * pictures as f64 / 1048576.0;
+    check(kept > 5 << 20 && left == 0 && gives(before, under, sizes.0), format!("covered: {under:.1} MB after {before:.1}; its picture {:.1}, then {:.1}", kept as f64 / 1048576.0, left as f64 / 1048576.0));
     shot(view, &format!("{dir}/covered.png"));
     let begun = Instant::now();
     crate::system::seen(view, true, false);
     println!("     uncovered: drawn after {:.0} ms", begun.elapsed().as_secs_f64() * 1e3);
     as_new(app, view, dir, "uncovered", true, check);
     wait(app, 4.0);
-    let before = settled();
+    let (before, pictures) = (settled(), view.pictures());
     window.close();
     // Checks do not listen to macOS's notices.
     crate::window::put_away_later(view);
     wait(app, 4.0);
     let shut = settled();
-    check(before - shut > 12.0, format!("closed: {shut:.1} MB after {before:.1}"));
+    check(pictures > 5 << 20 && view.pictures() == 0 && gives(before, shut, pictures), format!("closed: {shut:.1} MB after {before:.1}, {:.1} of it pictures", pictures as f64 / 1048576.0));
     // Something changes meanwhile.
     page(view, || id("uiTabBtn-spatial").call("click", &[])).ok();
     view.run();

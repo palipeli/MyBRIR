@@ -48,6 +48,13 @@ pub use session::Session;
 
 static mut SESS: Option<Session> = None;
 
+/// Gives back the tables of the transforms that the functions below have made (1.5 MB). They are made again when they are needed.
+pub fn release_caches() {
+    let s = sess();
+    (s.fft_cache, s.fft64_cache) = Default::default();
+    analyze_chain::release_caches();
+}
+
 #[inline]
 fn sess() -> &'static mut Session {
     unsafe {

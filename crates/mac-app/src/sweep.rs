@@ -333,15 +333,20 @@ pub fn motion(app: &NSApplication, view: &PageView, dir: &str, check: &dyn Fn(bo
     click(view, "#uiTabBtn-analyze");
     wait(app, 4.0);
     for (name, what) in [("room", "[data-drawer=room]"), ("deeper", "[data-room-open=space]"), ("back", "#roomBack"), ("opened", "[data-drawer=files]"), ("below", "[data-drawer=surround][data-tabs=analyze]"), ("menu", "#effetunePopoverBtn"), ("no menu", "#effetunePopoverBtn"), ("settings", "#settingsBtn"), ("part", "#settingsPanel [data-value=backup]"), ("no settings", "#settingsClose"), ("spatial", "#uiTabBtn-spatial"), ("graph", "#uiTabBtn-analyze")] {
+        let begun = Instant::now();
         click(view, what);
-        wait(app, 0.06);
+        // From the click until it is on its way: a frame for the new page, and the GPU for its picture.
+        while layers() == 0 && begun.elapsed().as_secs_f64() < 0.2 {
+            wait(app, 0.004);
+        }
+        let started = begun.elapsed().as_secs_f64() * 1e3;
         view.state().spent.take();
         let (during, more) = (view.state().spent.get(), layers());
         crate::check::shot(view, &format!("{dir}/{name}.png"));
         wait(app, 0.12);
         let drawn = view.state().spent.get().0 - during.0;
         wait(app, 0.5);
-        check(more > 0 && layers() == 0, format!("{name}: {more} layers on their way, {} left; {drawn} frames of ours meanwhile", layers()));
+        check(more > 0 && layers() == 0 && started < 100.0, format!("{name}: after {started:.0} ms {more} layers on their way, {} left; {drawn} frames of ours meanwhile", layers()));
         as_new(app, view, dir, name, false, check);
     }
     page(view, || webish::globals::set_still(true));

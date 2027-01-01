@@ -851,6 +851,20 @@ struct Job {
     place: Option<CGRect>,
     /// What it takes the place of, and where that goes then.
     old: Option<(CFRetained<IOSurfaceRef>, Pool)>,
+    /// What was there, and the few parts that are others now: see `Painter::patch`.
+    patch: Option<Patch>,
+}
+
+#[derive(Clone)]
+struct Patch {
+    base: CFRetained<IOSurfaceRef>,
+    parts: Vec<(Rect, Which)>,
+}
+
+impl Patch {
+    fn area(&self) -> f64 {
+        self.parts.iter().map(|p| p.0.area()).sum()
+    }
 }
 
 /// How long it took lately until the GPU was done, in microseconds, after the last of a frame's commands.
@@ -889,16 +903,27 @@ pub fn idle() -> bool {
     BATCHES.with_borrow(VecDeque::is_empty)
 }
 
+/// Milliseconds after which a picture that another one took the place of is not shown any more.
+const RETIRED: u128 = 25;
+
 /// Pictures that were on the screen and can be filled again, for tiles of the same kind.
 #[derive(Clone, Default)]
-pub struct Pool(Rc<(RefCell<Vec<(CFRetained<IOSurfaceRef>, Instant)>>, Cell<usize>)>);
+pub struct Pool(Rc<Held>);
+
+#[derive(Default)]
+struct Held {
+    list: RefCell<Vec<(CFRetained<IOSurfaceRef>, Instant)>>,
+    most: Cell<usize>,
+    /// How many the last frame took, and when.
+    last: Cell<Option<(usize, Instant)>>,
+}
 
 impl Pool {
     /// One of this size, old or new. That another picture took its place is not enough: the window server may show it for
     /// some frames more, and says so (`is_in_use`) only once it has begun. After a frame on the screen and these milliseconds it has.
     pub fn take(&self, w: u32, h: u32) -> Option<CFRetained<IOSurfaceRef>> {
-        let mut list = self.0.0.borrow_mut();
-        let fits = |(s, since): &(CFRetained<IOSurfaceRef>, Instant)| (s.width(), s.height()) == (w as usize, h as usize) && since.elapsed().as_millis() >= 25 && !s.is_in_use();
+        let mut list = self.0.list.borrow_mut();
+        let fits = |(s, since): &(CFRetained<IOSurfaceRef>, Instant)| (s.width(), s.height()) == (w as usize, h as usize) && since.elapsed().as_millis() >= RETIRED && !s.is_in_use();
         match list.iter().position(fits) {
             Some(i) => Some(list.swap_remove(i).0),
             None => crate::tiles::surface(w, h),
@@ -907,19 +932,29 @@ impl Pool {
 
     /// Not more than these, neither now nor when others come back.
     pub fn keep(&self, most: usize) {
-        self.0.1.set(most);
-        let mut list = self.0.0.borrow_mut();
+        self.0.most.set(most);
+        let mut list = self.0.list.borrow_mut();
         let more = list.len().saturating_sub(most);
         list.drain(..more);
     }
 
+    /// A frame has taken so many. Keeps as many as the next ones of the same movement need: one comes back after `RETIRED`, and until
+    /// then others are filled. At 60 frames a second that is twice what a frame takes, at ten once; and nothing for a frame like no
+    /// other, as when a dialog dims all of the window (20 MB).
+    pub fn frame(&self, used: usize) {
+        let before = self.0.last.replace(Some((used, Instant::now())));
+        let (again, gap) = before.map_or((0, 1000.0), |(n, t)| (n.min(used), t.elapsed().as_secs_f64() * 1e3));
+        let sets = (RETIRED as f64 / gap.max(1.0)).ceil().clamp(1.0, 4.0) as usize;
+        self.keep(sets * again + 2);
+    }
+
     pub fn bytes(&self) -> usize {
-        self.0.0.borrow().iter().map(|(s, _)| s.alloc_size()).sum()
+        self.0.list.borrow().iter().map(|(s, _)| s.alloc_size()).sum()
     }
 
     fn put(&self, surface: CFRetained<IOSurfaceRef>) {
-        self.0.0.borrow_mut().push((surface, Instant::now()));
-        self.keep(self.0.1.get());
+        self.0.list.borrow_mut().push((surface, Instant::now()));
+        self.keep(self.0.most.get());
     }
 }
 
@@ -975,7 +1010,22 @@ impl Painter {
     pub fn add(&mut self, surface: &CFRetained<IOSurfaceRef>, area: Rect, parts: Vec<(Rect, Which)>, layer: &Retained<CALayer>, place: Option<CGRect>, old: Option<(CFRetained<IOSurfaceRef>, Pool)>) {
         let waits = BATCHES.with_borrow(|b| b.iter().flat_map(|b| &b.jobs).chain(&self.jobs).any(|j| j.surface == *surface));
         CLASHES.set(CLASHES.get() + waits as u32);
-        self.jobs.push(Job { surface: surface.clone(), area, parts, layer: layer.clone(), place, old });
+        self.jobs.push(Job { surface: surface.clone(), area, parts, layer: layer.clone(), place, old, patch: None });
+    }
+
+    /// Whether changes as little as these should not wake the GPU: it has gone, or nothing has used it for a second. A clock that goes
+    /// on while something plays kept all it needs for good.
+    pub fn leaves_out_gpu(&self, dirty: &[Rect]) -> bool {
+        const LITTLE: f64 = 20_000.0;
+        (self.gpu.is_none() || self.used.is_none_or(|t| t.elapsed().as_secs() >= 1)) && dirty.iter().map(|d| d.area()).sum::<f64>() < LITTLE
+    }
+
+    /// Of what was added last only these areas differ from `base`: so Core Graphics makes them, if the GPU is not at work anyway.
+    pub fn patch(&mut self, base: CFRetained<IOSurfaceRef>, dirty: &[Rect]) {
+        let Some(job) = self.jobs.last_mut() else { return };
+        let whole = |r: Rect| Rect::new(r.x0.floor(), r.y0.floor(), r.x1.ceil(), r.y1.ceil());
+        let parts = job.parts.iter().flat_map(|&(r, which)| dirty.iter().map(move |d| (whole(d.inflate(1.0, 1.0)).intersect(r), which))).filter(|(r, _)| r.width() > 0.0 && r.height() > 0.0);
+        job.patch = Some(Patch { base, parts: parts.collect() });
     }
 
     /// This layer moves with the next `flush`.
@@ -1001,14 +1051,19 @@ impl Painter {
     /// else as soon as the GPU is done.
     pub fn flush(&mut self, frame: &Frame, res: &Resources, until: Option<Instant>) {
         // What Metal and AppKit make on the way goes at once.
-        objc2::rc::autoreleasepool(|_| self.fill(frame, res, until));
+        objc2::rc::autoreleasepool(|_| self.fill(frame, res, until, false));
     }
 
-    fn fill(&mut self, frame: &Frame, res: &Resources, until: Option<Instant>) {
+    /// The same by Core Graphics, for a few small things.
+    pub fn flush_by_hand(&mut self, frame: &Frame, res: &Resources) {
+        objc2::rc::autoreleasepool(|_| self.fill(frame, res, None, true));
+    }
+
+    fn fill(&mut self, frame: &Frame, res: &Resources, until: Option<Instant>, by_hand: bool) {
         let (jobs, gone, moved) = (std::mem::take(&mut self.jobs), std::mem::take(&mut self.gone), std::mem::take(&mut self.moved));
         self.number += 1;
         let number = self.number;
-        let list: Vec<_> = jobs.iter().map(|j| (j.surface.clone(), j.area, j.parts.clone())).collect();
+        let list: Vec<_> = jobs.iter().map(|j| (j.surface.clone(), j.area, j.parts.clone(), j.patch.clone())).collect();
         BATCHES.with_borrow_mut(|b| b.push_back(Batch { number, done: false, jobs, gone, moved, then: self.then.take() }));
         if list.is_empty() {
             return ready(number);
@@ -1021,7 +1076,7 @@ impl Painter {
             self.wanted = false;
         }
         // A few numbers are not worth waking the GPU for.
-        let small = list.iter().map(|j| j.1.area()).sum::<f64>() < 40_000.0;
+        let small = by_hand || list.iter().map(|j| j.3.as_ref().map_or(j.1.area(), Patch::area)).sum::<f64>() < 40_000.0;
         if self.wanted && !small && self.gpu.is_none() {
             let t = Instant::now();
             match Metal::new() {
@@ -1069,7 +1124,11 @@ impl Painter {
                 }
             }
         }
-        for (surface, area, parts) in &list {
+        for (surface, area, parts, patch) in &list {
+            if let Some(p) = patch {
+                crate::tiles::patch(surface, &p.base, *area, &p.parts, |s, r, which| frame.draw_timed(s, r, which, None), res);
+                continue;
+            }
             crate::tiles::draw(surface, *area, |s| {
                 for (r, which) in parts {
                     s.within(*r, |s| frame.draw_timed(s, *r, *which, None));

@@ -3,10 +3,9 @@
 //! for it, and a quarter of a second later the layers are gone. What is under them is the new page already, so a click never waits.
 
 use kurbo::Rect;
-use objc2::{rc::Retained, runtime::AnyObject};
-use objc2_core_foundation::{CFRetained, CGPoint, CGRect, CGSize};
+use objc2::rc::Retained;
+use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_foundation::{ns_string, NSNumber, NSString};
-use objc2_io_surface::IOSurfaceRef;
 use objc2_quartz_core::*;
 
 /// Seconds.
@@ -14,7 +13,7 @@ const FADE: f64 = 0.16;
 const SLIDE: f64 = 0.26;
 
 /// Pictures with their places in device pixels.
-pub type Pictures = Vec<(CFRetained<IOSurfaceRef>, Rect)>;
+pub type Pictures = Vec<crate::tiles::Picture>;
 
 pub struct Stage {
     /// The page's layer.
@@ -67,14 +66,10 @@ impl Stage {
         behind.setMasksToBounds(true);
         holder.addSublayer(&behind);
         inner.setFrame(CGRect { origin: CGPoint { x: 0.0, y: 0.0 }, size: frame.size });
-        for (s, r) in pictures.iter().filter(|(_, r)| r.overlaps(area)) {
+        for p in pictures.iter().filter(|p| p.area.overlaps(area)) {
             let l = CALayer::new();
-            l.setFrame(points(*r - area.origin().to_vec2(), self.scale));
-            // SAFETY: constants of the framework; a layer takes a surface as its contents.
-            unsafe {
-                l.setMagnificationFilter(kCAFilterNearest);
-                l.setContents(Some(&*(CFRetained::as_ptr(s).as_ptr() as *const AnyObject)));
-            }
+            l.setFrame(points(p.area - area.origin().to_vec2(), self.scale));
+            p.show_in(&l);
             inner.addSublayer(&l);
         }
         holder.addSublayer(&inner);

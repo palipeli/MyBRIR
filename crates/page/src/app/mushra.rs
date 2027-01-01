@@ -544,7 +544,7 @@ impl Pools {
         }).map(|s| Space::read(&s)).filter(|s| (lo..=hi).contains(&s.rt60)).collect();
         let (kind, dataset) = (value_of("mushraListenerType"), value_of("mushraListenerDataset"));
         let mut listeners: Vec<Listener> = Vec::new();
-        for d in data::ash().at("datasets").get(if kind == "human" { "human" } else { "dummy" }).iter() {
+        for d in data::listeners(kind == "human").iter() {
             if dataset == "all" || dataset.is_empty() || d.str("id") == dataset {
                 let any = |l: &J| ["url", "urlAlt", "npyPath"].iter().any(|k| l.bool(k));
                 listeners.extend(d.get("listeners").iter().filter(any).map(|l| listener_of(&kind, &d, &l)));
@@ -1129,7 +1129,7 @@ fn fill_filters() {
     let human = value_of("mushraListenerType") == "human";
     let select = id("mushraListenerDataset");
     let before = select.str("value");
-    let list: Vec<J> = data::ash().get("datasets").get(if human { "human" } else { "dummy" }).iter().collect();
+    let list: Vec<J> = data::listeners(human).iter().collect();
     let mut html = format!(r#"<option value="all">All datasets ({})</option>"#, if human { "human" } else { "dummy" });
     html.extend(list.iter().map(|d| format!(r#"<option value="{}">{}</option>"#, escape(&d.str("id")), escape(&d.str("name")))));
     select.set("innerHTML", html);

@@ -134,3 +134,16 @@ impl IndexMut<NodeId> for NodeTree {
         &mut self.map[to_key(id)]
     }
 }
+
+// MyBRIR
+impl crate::BaseDocument {
+    /// Once all sheets are read, the text within `style` elements goes. The rules stay as they are.
+    pub fn forget_style_text(&mut self) {
+        let texts: Vec<NodeId> = self.nodes.iter().filter(|(_, n)| n.data.is_element_with_tag_name(&markup5ever::local_name!("style"))).flat_map(|(_, n)| n.children.iter().copied()).collect();
+        for id in texts {
+            if let Some(crate::NodeData::Text(text)) = self.nodes.get_mut(id).map(|n| &mut n.data) {
+                text.content = String::new();
+            }
+        }
+    }
+}

@@ -15,6 +15,123 @@ pub struct Frame {
     pub lives: Vec<Live>,
     /// Draws what is hidden, too: for checks.
     pub all: bool,
+    /// Instead of the commands, once nothing has moved for some seconds: enough to see which of them are others in the next frame.
+    digests: Vec<Digest>,
+    /// The few large ones all the same: where such a one becomes another, hardly anything of it may look different.
+    large: std::collections::HashMap<usize, RenderCommand>,
+}
+
+/// A command, for comparing: the kind, and a sum over all it consists of.
+#[derive(Clone, Copy, PartialEq)]
+struct Digest(u8, [u64; 2]);
+
+/// Sums up bits. Two sums of 64, for with one a change could be missed in some years.
+struct Sum([u64; 2]);
+
+impl Sum {
+    fn bits(&mut self, x: u64) {
+        self.0[0] = (self.0[0].rotate_left(23) ^ x).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        self.0[1] = (self.0[1].rotate_left(31) ^ x).wrapping_mul(0xd6e8_feb8_6659_fd93);
+    }
+    fn numbers(&mut self, all: impl IntoIterator<Item = f64>) {
+        all.into_iter().for_each(|x| self.bits(x.to_bits()));
+    }
+    fn at(&mut self, t: Affine) {
+        self.numbers(t.as_coeffs());
+    }
+    fn path(&mut self, p: &BezPath) {
+        self.bits(p.elements().len() as u64);
+        for e in p.elements() {
+            match *e {
+                PathEl::MoveTo(p) => self.numbers([0.0, p.x, p.y]),
+                PathEl::LineTo(p) => self.numbers([1.0, p.x, p.y]),
+                PathEl::QuadTo(p, q) => self.numbers([2.0, p.x, p.y, q.x, q.y]),
+                PathEl::CurveTo(p, q, r) => self.numbers([3.0, p.x, p.y, q.x, q.y, r.x, r.y]),
+                PathEl::ClosePath => self.bits(4),
+            }
+        }
+    }
+    fn brush(&mut self, b: &anyrender::Paint) {
+        match b {
+            anyrender::Paint::Solid(c) => self.numbers(c.components.map(f64::from)),
+            // Few, and with too many parts to name them all. What a picture's data is known by is in this, too.
+            other => self.words(other),
+        }
+    }
+    /// What has no numbers of its own here, as it is written for finding errors: all its parts are in that.
+    fn words(&mut self, x: &impl std::fmt::Debug) {
+        let _ = std::fmt::Write::write_fmt(self, format_args!("{x:?}"));
+    }
+}
+
+impl std::fmt::Write for Sum {
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        s.as_bytes().chunks(8).for_each(|c| {
+            let mut b = [0; 8];
+            b[..c.len()].copy_from_slice(c);
+            self.bits(u64::from_le_bytes(b));
+        });
+        self.bits(s.len() as u64);
+        Ok(())
+    }
+}
+
+fn kind(c: &RenderCommand) -> u8 {
+    match c {
+        RenderCommand::PushLayer(_) => 0,
+        RenderCommand::PushClipLayer(_) => 1,
+        RenderCommand::PushMaskLayer(_) => 2,
+        RenderCommand::PopLayer => 3,
+        RenderCommand::Stroke(_) => 4,
+        RenderCommand::Fill(_) => 5,
+        RenderCommand::GlyphRun(_) => 6,
+        RenderCommand::BoxShadow(_) => 7,
+    }
+}
+
+fn digest(c: &RenderCommand) -> Digest {
+    let mut s = Sum([1, 2]);
+    match c {
+        RenderCommand::PushLayer(c) => {
+            s.words(&(c.fill, c.blend, c.alpha, &c.filter, &c.backdrop_filter));
+            s.at(c.transform);
+            s.path(&c.clip);
+        }
+        RenderCommand::PushClipLayer(c) => {
+            s.words(&c.fill);
+            s.at(c.transform);
+            s.path(&c.clip);
+        }
+        RenderCommand::PushMaskLayer(c) => s.words(c),
+        RenderCommand::PopLayer => {}
+        RenderCommand::Stroke(c) => {
+            s.words(&(&c.style, c.brush_transform, c.anti_aliasing));
+            s.at(c.transform);
+            s.brush(&c.brush);
+            s.path(&c.shape);
+        }
+        RenderCommand::Fill(c) => {
+            s.bits(c.fill as u64 * 2 + c.anti_aliasing.is_enabled() as u64);
+            if c.brush_transform.is_some() {
+                s.words(&c.brush_transform);
+            }
+            s.at(c.transform);
+            s.brush(&c.brush);
+            s.path(&c.shape);
+        }
+        RenderCommand::GlyphRun(c) => {
+            s.bits(c.font_data.data.id());
+            s.bits(c.font_data.index as u64);
+            s.numbers([c.font_size as f64, c.embolden.x, c.embolden.y, c.brush_alpha as f64]);
+            s.words(&(c.pixel_snap, &c.style, c.glyph_transform, c.anti_aliasing));
+            c.normalized_coords.iter().for_each(|x| s.bits(*x as u64));
+            s.at(c.transform);
+            s.brush(&c.brush);
+            c.glyphs.iter().for_each(|g| s.numbers([g.id as f64, g.x as f64, g.y as f64]));
+        }
+        RenderCommand::BoxShadow(c) => s.words(c),
+    }
+    Digest(kind(c), s.0)
 }
 
 /// A canvas that is shown over the page's picture (`webish::canvas::make_live`). Within `hole` the
@@ -196,7 +313,7 @@ impl Frame {
             RenderCommand::Fill(c) if opaque(&c.brush) => form(&c.shape, c.transform),
             _ => None,
         }).collect();
-        let mut frame = Frame { scene, bounds, forms, lives: Vec::new(), all: false };
+        let mut frame = Frame { scene, bounds, forms, lives: Vec::new(), all: false, digests: Vec::new(), large: Default::default() };
         frame.lives = frame.scene.commands.iter().zip(&frame.bounds).enumerate().filter_map(|(at, (c, seen))| {
             let RenderCommand::Fill(c) = c else { return None };
             let anyrender::Paint::Solid(colour) = &c.brush else { return None };
@@ -209,7 +326,28 @@ impl Frame {
     }
 
     pub fn len(&self) -> usize {
-        self.scene.commands.len()
+        self.bounds.len()
+    }
+
+    /// The commands go, 2 MB. It cannot be drawn any more, only compared with.
+    pub fn rest(&mut self) {
+        if self.digests.is_empty() {
+            /// Device pixels: a card of the page.
+            const LARGE: f64 = 100_000.0;
+            self.digests = self.scene.commands.iter().map(digest).collect();
+            let few = |c: &RenderCommand| match c {
+                RenderCommand::PushLayer(c) => c.clip.elements().len() <= 64,
+                RenderCommand::PushClipLayer(c) => c.clip.elements().len() <= 64,
+                RenderCommand::Stroke(c) => c.shape.elements().len() <= 64,
+                RenderCommand::Fill(c) => c.shape.elements().len() <= 64,
+                RenderCommand::BoxShadow(_) => true,
+                _ => false,
+            };
+            let commands = std::mem::take(&mut self.scene).commands;
+            self.large = commands.into_iter().zip(&self.bounds).enumerate().filter(|(_, (c, r))| r.area() > LARGE && few(c)).map(|(i, (c, _))| (i, c)).collect();
+            self.large.shrink_to_fit();
+            self.forms = Vec::new();
+        }
     }
 
     /// The commands with the areas they can touch.
@@ -234,7 +372,15 @@ impl Frame {
 
     /// Areas that look different after `old`, few and possibly larger than needed.
     pub fn changed_from(&self, old: &Frame) -> Vec<Rect> {
-        let (a, b) = (&old.scene.commands, &self.scene.commands);
+        if !old.digests.is_empty() {
+            let new: Vec<Digest> = self.scene.commands.iter().map(digest).collect();
+            // Of a small one that is another now all is drawn anew: what it was is not known any more. That is for one frame.
+            return self.changed(old, &old.digests, &new, |d| d.0, |i, j| between(old.large.get(&i)?, &self.scene.commands[j]));
+        }
+        self.changed(old, &old.scene.commands, &self.scene.commands, kind, |i, j| between(&old.scene.commands[i], &self.scene.commands[j]))
+    }
+
+    fn changed<C: PartialEq>(&self, old: &Frame, a: &[C], b: &[C], kind: impl Fn(&C) -> u8, between: impl Fn(usize, usize) -> Option<Vec<Rect>>) -> Vec<Rect> {
         let mut dirty: Vec<Rect> = Vec::new();
         let mut mark = |r: Rect| {
             if r.area() <= 0.0 {
@@ -248,7 +394,7 @@ impl Frame {
             dirty.push(r);
         };
         // One command in the place of another: all of both, or only what lies between them.
-        let mut pair = |i: usize, j: usize| match between(&a[i], &b[j]) {
+        let mut pair = |i: usize, j: usize| match between(i, j) {
             Some(list) => {
                 let seen = old.bounds[i].union(self.bounds[j]);
                 list.iter().for_each(|r| mark(r.intersect(seen)));
@@ -265,7 +411,6 @@ impl Frame {
         let (a_end, b_end) = (a.len() - end, b.len() - end);
         let (mut i, mut j) = (start, start);
         let mut plain: Vec<&Rect> = Vec::new();
-        let kind = |c: &RenderCommand| std::mem::discriminant(c);
         while i < a_end && j < b_end {
             if a[i] == b[j] {
                 (i, j) = (i + 1, j + 1);
@@ -508,14 +653,21 @@ mod tests {
         });
         let res = crate::screen::Resources::default();
         for (a, b, least) in [((400.0, 300.0, false), (392.5, 300.0, false), 0.45), ((400.0, 300.0, false), (400.0, 280.0, true), 0.0), ((380.0, 290.0, true), (400.0, 300.0, false), 0.0)] {
-            let (a, b) = (frame(a.0, a.1, a.2), frame(b.0, b.1, b.2));
+            let (mut a, same, b) = (frame(a.0, a.1, a.2), frame(a.0, a.1, a.2), frame(b.0, b.1, b.2));
             let all = Rect::new(0.0, 0.0, 400.0, 300.0);
             let dirty = b.changed_from(&a);
             let picture = |f: &Frame| crate::screen::picture(400, 300, &res, |s| f.draw(s, all));
             let (was, is) = (picture(&a), picture(&b));
+            // At rest less is known of it: what has changed is in what is drawn then, perhaps with more around it.
+            a.rest();
+            assert!(a.len() == same.len() && same.changed_from(&a).is_empty());
+            let after_rest = b.changed_from(&a);
             let mut clean = 0;
             for i in 0..400 * 300 {
                 let p = Rect::new((i % 400) as f64, (i / 400) as f64, (i % 400 + 1) as f64, (i / 400 + 1) as f64);
+                if !after_rest.iter().any(|d| d.overlaps(p)) {
+                    assert_eq!(was[4 * i..4 * i + 4], is[4 * i..4 * i + 4], "after a rest, at {p:?}, {after_rest:?}");
+                }
                 if !dirty.iter().any(|d| d.overlaps(p)) {
                     clean += 1;
                     assert_eq!(was[4 * i..4 * i + 4], is[4 * i..4 * i + 4], "at {p:?}, {dirty:?}");

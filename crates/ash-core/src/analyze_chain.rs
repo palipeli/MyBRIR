@@ -35,6 +35,10 @@ thread_local! {
     static TRIG_CACHE: RefCell<Option<TrigTables>> = const { RefCell::new(None) };
 }
 
+pub(crate) fn release_caches() {
+    TRIG_CACHE.set(None);
+}
+
 fn with_trig<R>(freqs: &[f64], fs: f64, f: impl FnOnce(&[f64], &[f64], &[f64], &[f64]) -> R) -> R {
     let n = freqs.len();
     let first = freqs.first().copied().unwrap_or(0.0);

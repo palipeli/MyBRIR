@@ -391,7 +391,13 @@ impl PageView {
             self.soon();
         }
         if webish::canvas::take_live_touched() && !s.away.get() {
+            let was = s.lives.borrow().moving();
             s.lives.borrow_mut().show(&s.res.borrow(), &mut s.painter.borrow_mut());
+            if !was && s.lives.borrow().moving() {
+                // The pictures at rest are cut for a window in which nothing moves.
+                RESTS.set(objc2::rc::Weak::from(self));
+                rest_later();
+            }
             // These come without end while it plays, so not after the last of them.
             thread_local!(static GIVEN: Cell<Option<Instant>> = const { Cell::new(None) });
             if GIVEN.get().is_none_or(|t| t.elapsed().as_secs() >= 15) {
@@ -702,6 +708,9 @@ impl PageView {
         }
         if std::env::var_os("MYBRIR_TIMES").is_some() {
             let area: f64 = dirty.iter().map(|r| r.area()).sum();
+            if std::env::var("MYBRIR_TIMES").as_deref() == Ok("2") {
+                println!("       {:?}", dirty.iter().map(|r| [r.x0, r.y0, r.x1, r.y1].map(|v| v as i32)).collect::<Vec<_>>());
+            }
             println!("frame: laid out and recorded {recorded:.1}, compared {compared:.1}, shown {:.1} ms; {} areas, {:.0}% of the window", begun.elapsed().as_secs_f64() * 1e3, dirty.len(), 100.0 * area / (w as f64 * h as f64));
         }
         let (n, t) = s.spent.get();
@@ -861,6 +870,10 @@ fn rest_later() {
                     v.ivars().res.borrow().rest();
                 }
             }
+            // Only if nothing has moved in the meantime: else there is another turn of this.
+            if let (true, Ok(mut f)) = (v.ivars().link.borrow().is_none(), v.ivars().frame.try_borrow_mut()) {
+                f.rest();
+            }
             compact_later(20);
             give_back_soon();
         }
@@ -874,7 +887,12 @@ fn give_back_soon() {
 }
 
 pub fn give_back_in(seconds: u64) {
-    thread_local!(static ASKED: Cell<u32> = const { Cell::new(0) });
+    thread_local! {
+        static ASKED: Cell<u32> = const { Cell::new(0) };
+        static GIVEN: Cell<Option<Instant>> = const { Cell::new(None) };
+    }
+    /// Seconds, where others keep coming: a clock that goes on is a frame each second.
+    const AT_LEAST: u64 = 5;
     ASKED.set(ASKED.get().wrapping_add(1));
     let turn = ASKED.get();
     let Ok(at) = dispatch2::DispatchTime::try_from(std::time::Duration::from_secs(seconds)) else { return };
@@ -882,7 +900,8 @@ pub fn give_back_in(seconds: u64) {
         extern "C" {
             fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void, goal: usize) -> usize;
         }
-        if ASKED.get() == turn {
+        if ASKED.get() == turn || GIVEN.get().is_none_or(|t| t.elapsed().as_secs() >= AT_LEAST) {
+            GIVEN.set(Some(Instant::now()));
             // SAFETY: no zone and no goal: as much as there is, in all of them.
             unsafe { malloc_zone_pressure_relief(std::ptr::null_mut(), 0) };
         }
@@ -1024,7 +1043,7 @@ impl PageView {
     /// The page as it is on the screen, without what lives on canvases of its own.
     fn picture_now(&self) -> crate::motion::Pictures {
         let s = self.ivars();
-        let mut all: crate::motion::Pictures = s.tiles.borrow().pictures().map(|(s, r)| (s.clone(), r)).collect();
+        let mut all: crate::motion::Pictures = s.tiles.borrow().pictures().collect();
         all.extend(s.lives.borrow().tops());
         all
     }
@@ -1032,7 +1051,8 @@ impl PageView {
     /// The pixels of every tile as they are, for checks: `tile-X-Y-WIDTH-HEIGHT.bgra`.
     pub fn write_tiles(&self, dir: &str) {
         use objc2_io_surface::IOSurfaceLockOptions as Lock;
-        for (s, r) in self.picture_now() {
+        for p in self.picture_now() {
+            let (s, r) = (p.surface, p.area);
             let (w, h, row) = (s.width(), s.height(), s.bytes_per_row());
             // SAFETY: the memory is only read between lock and unlock, within its size.
             let all: Vec<u8> = unsafe {
@@ -1046,9 +1066,40 @@ impl PageView {
         }
     }
 
+    /// The page's own pixels as its layers show them, put together without the window server: for checks of `Tiles::compact`.
+    pub fn own_pixels(&self) -> Vec<u32> {
+        use objc2_io_surface::IOSurfaceLockOptions as Lock;
+        let size = self.state().size.get();
+        let (w, h) = ((size.width * size.scale).round() as usize, (size.height * size.scale).round() as usize);
+        let mut all = vec![0u32; w * h];
+        // Without what lies on the live canvases, which is over the others.
+        for p in self.ivars().tiles.borrow().pictures() {
+            let ([x, y, kw, kh], [x0, y0, x1, y1]) = (p.kept, [p.area.x0, p.area.y0, p.area.x1, p.area.y1].map(|v| v as usize));
+            // SAFETY: the memory is only read between lock and unlock, within its size.
+            unsafe {
+                p.surface.lock(Lock::ReadOnly, std::ptr::null_mut());
+                for row in y0..y1.min(h) {
+                    let line = (p.surface.base_address().as_ptr() as *const u8).add((y + (row - y0).min(kh - 1)) * p.surface.bytes_per_row()).cast::<u32>().add(x);
+                    for column in x0..x1.min(w) {
+                        all[row * w + column] = *line.add((column - x0).min(kw - 1));
+                    }
+                }
+                p.surface.unlock(Lock::ReadOnly, std::ptr::null_mut());
+            }
+        }
+        all
+    }
+
+    /// What takes them, for checks.
+    pub fn pictures_by_part(&self) -> String {
+        let (tiles, lives) = (self.ivars().tiles.borrow(), self.ivars().lives.borrow());
+        format!("page {:.1}, spare {:.1} MB; {}", crate::tiles::bytes(tiles.surfaces()) as f64 / 1048576.0, tiles.spare() as f64 / 1048576.0, lives.details())
+    }
+
     /// Bytes of all pictures of the window, for checks.
     pub fn pictures(&self) -> usize {
-        self.ivars().tiles.borrow().bytes() + self.ivars().lives.borrow().bytes()
+        let (tiles, lives) = (self.ivars().tiles.borrow(), self.ivars().lives.borrow());
+        crate::tiles::bytes(tiles.surfaces().chain(lives.surfaces())) + tiles.spare() + lives.spare()
     }
 
     pub fn state(&self) -> &Rc<State> {

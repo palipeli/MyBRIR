@@ -234,9 +234,12 @@ fn fold(set: &SpeakerSet, rate: u32, code: u32) -> Result<Fold, String> {
     if samples == 0 || samples % (2 * count) != 0 {
         return Err("The speaker set has the wrong number of channels.".into());
     }
-    Ok(Fold::read(BLOCK, rate as f64, samples, samples / (2 * count), count, layout.fold_centre(), &layout.fold_lfes(), |at, pair| {
+    let mut fold = Fold::read(BLOCK, rate as f64, samples, samples / (2 * count), count, layout.fold_centre(), &layout.fold_lfes(), |at, pair| {
         pair.copy_from_slice(&set.irs[at..at + pair.len()]);
-    })?)
+    })?;
+    // The decoder's thread reads them, a second ahead. The audio thread never does.
+    fold.set_aside(crate::deck::set_aside).map_err(|e| format!("The room's responses cannot be stored: {e}"))?;
+    Ok(fold)
 }
 
 pub struct Joc {

@@ -2,7 +2,7 @@
 //! value is dropped. The pages' code speaks to it as in the web app, where the core was a WASM
 //! instance.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use js_sys::{Float32Array, Float64Array, Uint8Array};
 use wasm_bindgen::JsValue;
@@ -19,6 +19,27 @@ pub fn footprint() -> f64 {
     // SAFETY: larger than `rusage_info_v4`.
     unsafe { proc_pid_rusage(std::process::id() as i32, 4, info.as_mut_ptr()) };
     info[9] as f64 / 1048576.0
+}
+
+/// Some seconds after the last job the tables go that the core has made for it.
+fn release_later() {
+    const KEEP_MS: f64 = 5000.0;
+    thread_local! {
+        static USED: Cell<f64> = const { Cell::new(0.0) };
+        static WAITS: Cell<bool> = const { Cell::new(false) };
+    }
+    fn look() {
+        let left = KEEP_MS - (now() - USED.get());
+        if left > 0.0 {
+            return after(left as u32 + 1, look);
+        }
+        WAITS.set(false);
+        ash_core::release_caches();
+    }
+    USED.set(now());
+    if !WAITS.replace(true) {
+        after(KEEP_MS as u32, look);
+    }
 }
 
 /// Space for one job. A "pointer" is a place in it.
@@ -78,6 +99,7 @@ impl Heap {
     }
 
     pub fn run(&self, name: &str, args: &[JsValue]) -> R<f64> {
+        release_later();
         // Held for the whole call: the memory cannot move.
         let mut memory = self.memory.borrow_mut();
         let base = memory.as_mut_ptr() as usize;

@@ -152,5 +152,7 @@ pub fn load(html: &str, folder: PathBuf, fonts: Vec<Font>, size: Size) -> BaseDo
         doc.handle_messages();
         doc.resolve_frame(Default::default());
     }
+    // The sheets are read: their text, 0.25 MB, is not needed any more.
+    doc.forget_style_text();
     doc
 }

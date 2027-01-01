@@ -73,6 +73,8 @@ pub fn live_layers() {
     for name in ["spectrumCanvas", "playerMeters", "audioScrubFill", "spatialSeekFill", "surroundMeters", "spatialRingTurning"] {
         webish::canvas::make_live(&js::id(name).0);
     }
+    // The objects on Spatial's stage and their trails. In the page's picture all of the page was drawn with each of their steps.
+    webish::canvas::as_picture(webish::canvas::make_live(&js::id("spatialSoundCanvas").0));
     app::live::draw_dot_by_itself();
 }
 

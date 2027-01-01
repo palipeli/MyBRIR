@@ -53,6 +53,30 @@ impl Lowpass {
 /// One spectrum: the real parts, then the imaginary parts.
 type Spectrum = Box<[f32]>;
 
+/// Bytes that somebody else keeps.
+pub type Kept = std::sync::Arc<dyn AsRef<[u8]> + Send + Sync>;
+
+/// A spectrum of a response: in memory of its own, or a part (from a byte on, so many numbers) of what is kept elsewhere.
+enum Response {
+    Own(Spectrum),
+    Kept(Kept, usize, usize),
+}
+
+impl std::ops::Deref for Response {
+    type Target = [f32];
+    fn deref(&self) -> &[f32] {
+        match self {
+            Response::Own(s) => s,
+            Response::Kept(all, from, len) => {
+                let bytes = &(**all).as_ref()[*from..from + 4 * len];
+                assert!(bytes.as_ptr().cast::<f32>().is_aligned());
+                // SAFETY: as many numbers as there are bytes for, aligned; any bits are a number.
+                unsafe { std::slice::from_raw_parts(bytes.as_ptr().cast(), *len) }
+            }
+        }
+    }
+}
+
 /// Stockham radix-4 FFT with one radix-2 stage where needed, unnormalized.
 struct Fft {
     /// Per radix-4 stage of `m` butterflies: cos and sin of 1, 2 and 3 steps.
@@ -577,7 +601,7 @@ fn accumulate_lr_tiled(acc_lr: &mut [f32], terms: &[(*const f32, *const f32)], g
 
 struct Speaker {
     /// Active L+R IR partitions, packed as 4-bin quads `[hlr, hli, hrr, hri]` with delay in blocks.
-    pairs: Vec<(usize, Spectrum)>,
+    pairs: Vec<(usize, Response)>,
     /// Input spectra, a ring over blocks packed as 4-bin pairs `[xr, xi]`; `false` where silent.
     history: Vec<(bool, Spectrum)>,
     /// The previous block, then the current one.
@@ -705,7 +729,7 @@ impl Fold {
                         spec_r.fill(0.0);
                     }
                     partitions = partitions.max(delay + 1);
-                    pairs.push((delay, pack_h_lr(&spec_l, &spec_r)));
+                    pairs.push((delay, Response::Own(pack_h_lr(&spec_l, &spec_r))));
                 }
             }
             speakers.push(Speaker { pairs, history: Vec::new(), window: Vec::new(), gain: 0.0 });
@@ -736,6 +760,21 @@ impl Fold {
 
     pub fn block(&self) -> usize {
         self.block
+    }
+
+    /// Hands the spectra of the responses (7 MB for 12 speakers) over to `keep`, and reads them there from now on. For one that works
+    /// ahead of time: it can wait for a file. On an error all stays as it was.
+    pub fn set_aside<E>(&mut self, keep: impl FnOnce(&[u8]) -> Result<Kept, E>) -> Result<(), E> {
+        let all: Vec<f32> = self.speakers.iter().flat_map(|s| &s.pairs).flat_map(|(_, h)| h.iter().copied()).collect();
+        // SAFETY: numbers are bytes, too.
+        let kept = keep(unsafe { std::slice::from_raw_parts(all.as_ptr().cast(), 4 * all.len()) })?;
+        let mut from = 0;
+        for (_, h) in self.speakers.iter_mut().flat_map(|s| &mut s.pairs) {
+            let len = h.len();
+            *h = Response::Kept(kept.clone(), 4 * from, len);
+            from += len;
+        }
+        Ok(())
     }
 
     /// Length of the response in blocks: what is left to hear after the input ends.

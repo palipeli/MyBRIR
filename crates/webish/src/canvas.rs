@@ -61,6 +61,8 @@ struct Board {
     size: (f64, f64),
     /// Its number, if the window shows it by itself (`make_live`).
     live: Option<usize>,
+    /// Then, whether it is shown as one picture: see `as_picture`.
+    picture: bool,
 }
 
 thread_local! {
@@ -100,6 +102,11 @@ pub fn make_live(canvas: &JsValue) -> usize {
     slot
 }
 
+/// A live canvas with too many shapes, or too different ones each time, to be a layer for each: it is drawn at once.
+pub fn as_picture(slot: usize) {
+    LIVE.with_borrow(|l| l[slot].borrow_mut().picture = true);
+}
+
 /// A live canvas was drawn on since the last call.
 pub fn take_live_touched() -> bool {
     LIVE_TOUCHED.take()
@@ -115,9 +122,9 @@ pub fn glide() -> f64 {
     GLIDE.get()
 }
 
-/// What a live canvas shows, in its own pixels, and their number.
-pub fn live(slot: usize) -> Option<(Scene, (f64, f64))> {
-    LIVE.with_borrow(|l| l.get(slot).map(|b| (b.borrow().scene.clone(), b.borrow().size)))
+/// What a live canvas shows, in its own pixels, their number, and whether as one picture.
+pub fn live(slot: usize) -> Option<(Scene, (f64, f64), bool)> {
+    LIVE.with_borrow(|l| l.get(slot).map(|b| b.borrow()).map(|b| (b.scene.clone(), b.size, b.picture)))
 }
 
 /// The canvas as the page has it: shows what its board holds.
@@ -401,14 +408,14 @@ impl HtmlCanvasElement {
     /// As in the browser, a new size empties it.
     pub fn set_width(&self, w: u32) {
         let b = board(self.as_ref());
-        let (h, live) = (b.borrow().size.1, b.borrow().live);
-        *b.borrow_mut() = Board { size: (w as f64, h), live, ..Default::default() };
+        let (h, live, picture) = (b.borrow().size.1, b.borrow().live, b.borrow().picture);
+        *b.borrow_mut() = Board { size: (w as f64, h), live, picture, ..Default::default() };
         b.borrow().touch();
     }
     pub fn set_height(&self, h: u32) {
         let b = board(self.as_ref());
-        let (w, live) = (b.borrow().size.0, b.borrow().live);
-        *b.borrow_mut() = Board { size: (w, h as f64), live, ..Default::default() };
+        let (w, live, picture) = (b.borrow().size.0, b.borrow().live, b.borrow().picture);
+        *b.borrow_mut() = Board { size: (w, h as f64), live, picture, ..Default::default() };
         b.borrow().touch();
     }
     pub fn get_context(&self, _: &str) -> R<Option<JsValue>> {

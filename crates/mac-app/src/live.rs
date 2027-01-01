@@ -3,6 +3,8 @@
 //! server as shapes, without a picture in our memory. What the page has on top of such a canvas gets
 //! small pictures over it, so that all looks as if drawn in one.
 
+use std::time::Instant;
+
 use anyrender::{recording::{RenderCommand, Scene}, Paint, PaintScene};
 use kurbo::{Affine, BezPath, PathEl, Rect};
 use objc2::{rc::Retained, runtime::AnyObject};
@@ -13,7 +15,7 @@ use objc2_io_surface::IOSurfaceRef;
 use objc2_quartz_core::*;
 use peniko::{color::Srgb, Color, GradientKind};
 
-use crate::{frame::{Frame, Live, Which}, screen::Resources, metal::{Painter, Pool}, tiles::{Tile, SIDE}};
+use crate::{frame::{Frame, Live, Which}, screen::Resources, metal::{Painter, Pool}, tiles::{Picture, Tile, SIDE}};
 
 /// A command as a layer.
 enum Piece {
@@ -43,9 +45,15 @@ struct Shown {
     drawn: Vec<RenderCommand>,
     shown: Option<CFRetained<IOSurfaceRef>>,
     spare: Pool,
+    /// Instead of the one, for a canvas that is a picture altogether (`webish::canvas::as_picture`): only where something is drawn.
+    cells: Vec<Tile>,
     /// What the page has on top of it.
     top: Vec<Tile>,
 }
+
+/// Device pixels a side.
+const CELL: f64 = 128.0;
+
 
 #[derive(Default)]
 pub struct Lives {
@@ -54,6 +62,8 @@ pub struct Lives {
     scale: f64,
     /// For what lies on top, while something moves there.
     spare: Pool,
+    /// The last two drawings on the canvases by themselves.
+    shown: [Option<Instant>; 2],
 }
 
 /// In pieces of a tile's size at most: each is drawn only if it changed, and takes less memory at rest (`Tile::compact`).
@@ -132,7 +142,7 @@ impl Shown {
         holder.setMasksToBounds(true);
         holder.setZPosition(1.0);
         parent.addSublayer(&holder);
-        Shown { live, holder, pieces: Vec::new(), placed: Default::default(), picture: None, drawn: Vec::new(), shown: None, spare: Pool::default(), top: Vec::new() }
+        Shown { live, holder, pieces: Vec::new(), placed: Default::default(), picture: None, drawn: Vec::new(), shown: None, spare: Pool::default(), cells: Vec::new(), top: Vec::new() }
     }
 
     fn remove(self) {
@@ -236,12 +246,12 @@ impl Shown {
 
     /// Shows the canvas as it is now.
     fn show(&mut self, scale: f64, res: &Resources, painter: &mut Painter) {
-        let Some((scene, (w, h))) = webish::canvas::live(self.live.slot) else { return };
+        let Some((scene, (w, h), picture)) = webish::canvas::live(self.live.slot) else { return };
         let (all, hole) = (self.live.all, self.live.hole);
         // To device pixels of the hole.
         let fit = Affine::translate((all.x0 - hole.x0, all.y0 - hole.y0)) * Affine::scale_non_uniform(all.width() / w.max(1.0), all.height() / h.max(1.0));
         // Shapes at the beginning are layers, the rest is a picture on top of them.
-        let shapes = scene.commands.iter().take_while(|c| is_shape(c)).count();
+        let shapes = if picture { 0 } else { scene.commands.iter().take_while(|c| is_shape(c)).count() };
         self.shapes(&scene.commands[..shapes], Affine::scale(1.0 / scale) * fit, scale);
         if shapes == scene.commands.len() {
             if let Some(p) = self.picture.take() {
@@ -250,14 +260,23 @@ impl Shown {
                 self.spare = Pool::default();
                 self.drawn.clear();
             }
+            if !self.cells.is_empty() {
+                self.cells.drain(..).for_each(|t| painter.remove(t.layer));
+                painter.flush(&Frame::default(), res, None);
+                self.spare = Pool::default();
+                self.drawn.clear();
+            }
             return;
         }
         let mut placed = Scene::new();
         placed.append_scene(Scene { commands: scene.commands[shapes..].to_vec(), ..scene }, fit);
-        if self.picture.is_some() && self.drawn == placed.commands {
+        if (self.picture.is_some() || !self.cells.is_empty()) && self.drawn == placed.commands {
             return;
         }
         self.drawn = placed.commands.clone();
+        if picture {
+            return self.show_cells(Frame::record(|s| *s = placed), scale, res, painter);
+        }
         let layer = self.picture.get_or_insert_with(|| {
             let l = CALayer::new();
             l.setZPosition(1.0);
@@ -283,6 +302,43 @@ impl Shown {
         painter.add(&to, area, vec![(area, Which::All)], layer, Some(cg(area, scale)), old);
         painter.flush(&frame, res, None);
         self.spare.keep(2);
+    }
+}
+
+impl Shown {
+    /// A few things that wander about in a large area: the objects on Spatial's stage take 3 MB of its 9 so, and as much for the next frame.
+    fn show_cells(&mut self, frame: Frame, scale: f64, res: &Resources, painter: &mut Painter) {
+        let (wide, high) = ((self.live.hole.width() / CELL).ceil() as usize, (self.live.hole.height() / CELL).ceil() as usize);
+        let mut wanted = vec![false; wide * high];
+        for (_, r) in frame.list().filter(|(_, r)| r.area() > 0.0) {
+            let along = |from: f64, to: f64, most: usize| (from / CELL).floor().max(0.0) as usize..((to / CELL).ceil().max(0.0) as usize).min(most);
+            for y in along(r.y0, r.y1, high) {
+                along(r.x0, r.x1, wide).for_each(|x| wanted[y * wide + x] = true);
+            }
+        }
+        let place = |t: &Tile| (t.area.y0 / CELL) as usize * wide + (t.area.x0 / CELL) as usize;
+        for gone in self.cells.extract_if(.., |t| t.area.x1 > wide as f64 * CELL || !wanted.get(place(t)).is_some_and(|w| *w)) {
+            painter.remove(gone.layer);
+        }
+        let mut used = 0;
+        for i in (0..wanted.len()).filter(|&i| wanted[i]) {
+            let Some(to) = self.spare.take(CELL as u32, CELL as u32) else { continue };
+            let area = Rect::from_origin_size(((i % wide) as f64 * CELL, (i / wide) as f64 * CELL), (CELL, CELL));
+            let known = self.cells.iter().position(|t| t.area == area).unwrap_or_else(|| {
+                let layer = CALayer::new();
+                layer.setZPosition(1.0);
+                self.holder.addSublayer(&layer);
+                self.cells.push(Tile::new(layer, area));
+                self.cells.len() - 1
+            });
+            let t = &mut self.cells[known];
+            let old = t.renew(to.clone(), painter).map(|o| (o, self.spare.clone()));
+            painter.add(&to, area, vec![(area, Which::All)], &t.layer, Some(cg(area, scale)), old);
+            used += 1;
+        }
+        // Some hundred discs. For them the GPU would stay awake, with 18 MB and threads of its own.
+        painter.flush_by_hand(&frame, res);
+        self.spare.frame(used);
     }
 }
 
@@ -345,13 +401,17 @@ impl Lives {
                     s.top.len() - 1
                 });
                 let t = &mut s.top[i];
+                let base = known.filter(|_| painter.leaves_out_gpu(dirty)).and_then(|_| t.whole());
                 let old = t.renew(to.clone(), painter);
                 painter.add(&to, area, vec![(area, l.on_top())], &t.layer, Some(cg(area, scale)), old.map(|o| (o, self.spare.clone())));
+                if let Some(base) = base {
+                    painter.patch(base, dirty);
+                }
                 used += 1;
             }
         }
         if used > 0 {
-            self.spare.keep(2 * used);
+            self.spare.frame(used);
         }
     }
 
@@ -366,25 +426,48 @@ impl Lives {
     }
 
     /// The pictures of what lies on top, with their places.
-    pub fn tops(&self) -> Vec<(CFRetained<IOSurfaceRef>, Rect)> {
-        self.all.iter().flat_map(|s| s.top.iter().flat_map(Tile::pictures).map(|(s, a)| (s.clone(), a))).collect()
+    pub fn tops(&self) -> Vec<Picture> {
+        self.all.iter().flat_map(|s| s.top.iter().flat_map(Tile::pictures)).collect()
+    }
+
+    /// Where something moves.
+    pub fn holes(&self) -> Vec<Rect> {
+        self.all.iter().map(|s| s.live.hole).collect()
     }
 
     /// Nobody sees the window: all goes, and comes with the next frame.
     pub fn clear(&mut self, off: bool) {
         if off {
-            self.all.iter().flat_map(|s| s.top.iter().flat_map(Tile::pictures).map(|(s, _)| s).chain(&s.shown)).for_each(|s| crate::tiles::empty(s));
+            self.surfaces().for_each(|s| crate::tiles::empty(s));
         }
         self.all.drain(..).for_each(Shown::remove);
         self.spare = Pool::default();
     }
 
-    pub fn bytes(&self) -> usize {
-        self.all.iter().map(|s| s.top.iter().map(Tile::bytes).sum::<usize>() + s.shown.iter().map(|s| s.alloc_size()).sum::<usize>() + s.spare.bytes()).sum::<usize>() + self.spare.bytes()
+    pub fn surfaces(&self) -> impl Iterator<Item = &CFRetained<IOSurfaceRef>> {
+        self.all.iter().flat_map(|s| s.top.iter().chain(&s.cells).flat_map(Tile::surfaces).chain(&s.shown))
+    }
+
+    /// What takes the memory, for checks.
+    pub fn details(&self) -> String {
+        let mb = |b: usize| b as f64 / 1048576.0;
+        let each = self.all.iter().map(|s| format!("canvas {} {:.0}x{:.0}: {} cells, picture {}, spare {:.1}, on top {:?} {:.1}", s.live.slot, s.live.hole.width(), s.live.hole.height(), s.cells.len(), s.shown.as_ref().map_or("-".into(), |p| format!("{}x{}", p.width(), p.height())), mb(s.spare.bytes()), s.top.iter().map(|t| (t.area.width(), t.area.height())).collect::<Vec<_>>(), mb(crate::tiles::bytes(s.top.iter().flat_map(Tile::surfaces)))));
+        format!("{}; spare for on top {:.1}", each.collect::<Vec<_>>().join("; "), mb(self.spare.bytes()))
+    }
+
+    /// Of what is only held for the next pictures.
+    pub fn spare(&self) -> usize {
+        self.all.iter().map(|s| s.spare.bytes()).sum::<usize>() + self.spare.bytes()
+    }
+
+    /// Whether the window server has something to move many times a second.
+    pub fn moving(&self) -> bool {
+        matches!(self.shown, [Some(a), Some(b)] if b.elapsed().as_millis() < 1000 && (b - a).as_millis() < 250)
     }
 
     /// The canvases were drawn on, and nothing else has changed.
     pub fn show(&mut self, res: &Resources, painter: &mut Painter) {
+        self.shown = [self.shown[1], Some(Instant::now())];
         CATransaction::begin();
         CATransaction::setDisableActions(true);
         let scale = self.scale;

@@ -206,8 +206,7 @@ fn sofas() -> Rc<Sofas> {
 
 fn read_sofas() -> Sofas {
     let mut all = Sofas::new();
-    let sets = data::ash().get("datasets");
-    for set in ["dummy", "human"].iter().flat_map(|k| sets.get(k).iter().collect::<Vec<_>>()) {
+    for set in [false, true].into_iter().flat_map(|human| data::listeners(human).iter().collect::<Vec<_>>()) {
         let name = set.str("id");
         for l in set.get("listeners").iter() {
             let url = l.str("url");

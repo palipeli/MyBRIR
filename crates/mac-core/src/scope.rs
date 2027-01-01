@@ -138,35 +138,35 @@ struct Split {
 
 #[link(name = "Accelerate", kind = "framework")]
 extern "C" {
-    fn vDSP_create_fftsetup(log2n: usize, radix: i32) -> *mut std::ffi::c_void;
-    fn vDSP_destroy_fftsetup(setup: *mut std::ffi::c_void);
+    fn vDSP_DFT_zrop_CreateSetup(other: *mut std::ffi::c_void, n: usize, direction: i32) -> *mut std::ffi::c_void;
+    fn vDSP_DFT_DestroySetup(setup: *mut std::ffi::c_void);
+    fn vDSP_DFT_Execute(setup: *const std::ffi::c_void, re: *const f32, im: *const f32, to_re: *mut f32, to_im: *mut f32);
     fn vDSP_ctoz(from: *const f32, step: isize, to: *const Split, stride: isize, n: usize);
-    fn vDSP_fft_zrip(setup: *mut std::ffi::c_void, x: *const Split, stride: isize, log2n: usize, direction: i32);
 }
 
-/// The transform of real numbers. Accelerate's takes a quarter of the instructions of `realfft` and a third of the time
-/// (8,192 points: 47,900 for 189,300, and 4.9 us for 16.7).
+/// The transform of real numbers. Accelerate's takes a quarter of the instructions of `realfft` and less than half of the time
+/// (8,192 points: 49,700 for 189,300, and 6.9 us for 16.7). Its older `vDSP_fft_zrip` is 2 us faster, for 0.6 MB more of tables.
 struct Transform(*mut std::ffi::c_void, usize);
 
 impl Transform {
     fn new(size: usize) -> Transform {
         assert!(size.is_power_of_two() && size >= 16);
-        let log = size.ilog2() as usize;
-        // SAFETY: radix 2, which has the number 0.
-        let setup = unsafe { vDSP_create_fftsetup(log, 0) };
+        // SAFETY: shares its tables with none; 1 is forward.
+        let setup = unsafe { vDSP_DFT_zrop_CreateSetup(std::ptr::null_mut(), size, 1) };
         assert!(!setup.is_null(), "no memory");
-        Transform(setup, log)
+        Transform(setup, size)
     }
 
     /// Twice the bins below the middle one, which takes the place of the imaginary part of the first.
     fn run(&self, x: &[f32], re: &mut [f32], im: &mut [f32]) {
-        let n = 1 << self.1;
+        let n = self.1;
         assert!(x.len() == n && re.len() == n / 2 && im.len() == n / 2);
         let z = Split { re: re.as_mut_ptr(), im: im.as_mut_ptr() };
         // SAFETY: the lengths were just looked at.
         unsafe {
             vDSP_ctoz(x.as_ptr(), 2, &z, 1, n / 2);
-            vDSP_fft_zrip(self.0, &z, 1, self.1, 1);
+            // In place, which it allows.
+            vDSP_DFT_Execute(self.0, z.re, z.im, z.re, z.im);
         }
     }
 }
@@ -174,7 +174,7 @@ impl Transform {
 impl Drop for Transform {
     fn drop(&mut self) {
         // SAFETY: made by `new`, once.
-        unsafe { vDSP_destroy_fftsetup(self.0) }
+        unsafe { vDSP_DFT_DestroySetup(self.0) }
     }
 }
 

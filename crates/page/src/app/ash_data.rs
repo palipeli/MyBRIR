@@ -545,24 +545,43 @@ pub fn release_sectors(room: &J) {
 
 // --- Catalog and selects ---
 
+/// The rooms, and the listeners by kind: of people none yet (`listeners`).
 fn built_in() -> (J, J) {
     let spaces = app_core::assets::spaces_text().and_then(|t| parse_json(&t).ok()).unwrap_or(arr![]);
-    let expand = |human: bool| -> J {
-        let groups: Value = app_core::assets::datasets_text(human).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
-        let groups: Vec<Value> = groups.as_array().into_iter().flatten().map(|g| {
-            let listeners: Vec<Value> = g["items"].as_array().into_iter().flatten().map(|i| json!({
-                "id": i[0], "name": i[1], "url": i[2].as_str().unwrap_or(""), "urlAlt": i[3].as_str().unwrap_or(""),
-                "npyPath": i[4].as_str().unwrap_or(""), "flipPolarity": i[5] == json!(true) || i[5] == json!(1),
-            })).collect();
-            json!({ "id": g["id"], "name": g["name"], "listeners": listeners })
-        }).collect();
-        from_value(&Value::Array(groups))
-    };
-    (spaces, obj! { "dummy" => expand(false), "human" => expand(true) })
+    (spaces, obj! { "dummy" => built_in_listeners(false), "human" => NULL })
+}
+
+fn built_in_listeners(human: bool) -> J {
+    let groups: Value = app_core::assets::datasets_text(human).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    let groups: Vec<Value> = groups.as_array().into_iter().flatten().map(|g| {
+        let listeners: Vec<Value> = g["items"].as_array().into_iter().flatten().map(|i| json!({
+            "id": i[0], "name": i[1], "url": i[2].as_str().unwrap_or(""), "urlAlt": i[3].as_str().unwrap_or(""),
+            "npyPath": i[4].as_str().unwrap_or(""), "flipPolarity": i[5] == json!(true) || i[5] == json!(1),
+        })).collect();
+        json!({ "id": g["id"], "name": g["name"], "listeners": listeners })
+    }).collect();
+    from_value(&Value::Array(groups))
+}
+
+/// The datasets of listeners of a kind. More than a thousand people are in them, 1.5 MB, and only who chooses among them needs the list: it
+/// is made then, and goes a minute later.
+pub fn listeners(human: bool) -> J {
+    thread_local!(static PEOPLE: RefCell<Option<J>> = const { RefCell::new(None) });
+    let held = ash().get("datasets").get(if human { "human" } else { "dummy" });
+    if !human || held.truthy() {
+        return held;
+    }
+    PEOPLE.with_borrow_mut(|p| p.get_or_insert_with(|| {
+        after(60_000, || PEOPLE.set(None));
+        built_in_listeners(true)
+    }).clone())
 }
 
 fn count_listeners(datasets: &J) -> usize {
-    ["dummy", "human"].iter().flat_map(|k| datasets.get(k).iter().collect::<Vec<_>>()).map(|d| d.get("listeners").len()).sum()
+    ["dummy", "human"].iter().map(|k| match datasets.get(k) {
+        d if !d.truthy() => app_core::assets::listeners(*k == "human"),
+        d => d.iter().map(|d| d.get("listeners").len()).sum(),
+    }).sum()
 }
 
 fn use_catalog(spaces: J, datasets: J) {
@@ -622,7 +641,7 @@ fn use_stored_catalog() -> R<()> {
         rows(path, (*file).as_ref(), columns)
     };
     let (rooms, listeners) = (read(ROOMS_TABLE)?, read(LISTENERS_TABLE)?);
-    let (spaces, datasets) = (rooms_of(&rooms), listeners_of(&listeners, &built_in().1));
+    let (spaces, datasets) = (rooms_of(&rooms), listeners_of(&listeners));
     text_of("ashSyncBadge", &format!("Stored catalog ({}): {} spaces, {} listeners", &datasets::commit()[..7], spaces.len(), count_listeners(&datasets)));
     use_catalog(spaces, datasets);
     Ok(())
@@ -681,11 +700,11 @@ fn rooms_of(rows: &[Value]) -> J {
 }
 
 /// `ours`: the catalog that comes with the app.
-fn listeners_of(rows: &[Value], ours: &J) -> J {
+fn listeners_of(rows: &[Value]) -> J {
     // Precompiled files are listed only in the built-in catalog.
     let mut files: HashMap<String, String> = HashMap::new();
-    for kind in ["dummy", "human"] {
-        for listener in ours.get(kind).iter().flat_map(|d| d.get("listeners").iter().collect::<Vec<_>>()) {
+    for human in [false, true] {
+        for listener in built_in_listeners(human).iter().flat_map(|d| d.get("listeners").iter().collect::<Vec<_>>()) {
             files.insert(listener.str("id"), listener.str("npyPath"));
         }
     }
@@ -725,7 +744,7 @@ async fn sync_catalog() -> R<()> {
     // Without a table, the catalog that comes with the app stays.
     let spaces = table(ROOMS_TABLE).await.map_or(spaces, |rows| rooms_of(&rows));
     let datasets = match table(LISTENERS_TABLE).await {
-        Ok(rows) => listeners_of(&rows, &datasets),
+        Ok(rows) => listeners_of(&rows),
         Err(_) => datasets,
     };
     let (rooms, people) = (spaces.len(), count_listeners(&datasets));
@@ -774,7 +793,7 @@ pub fn fill_spaces() {
 
 /// Datasets of the listener type chosen.
 pub fn datasets() -> J {
-    ash().get("datasets").get(if text_value("ashListenerTypeSelect") == "human" { "human" } else { "dummy" })
+    listeners(text_value("ashListenerTypeSelect") == "human")
 }
 
 fn chosen_dataset() -> J {
@@ -1230,6 +1249,8 @@ pub async fn sub_response(key: &str) -> R {
     let ear = |c: u32| Float64Array::new(&values.call("subarray", args![c * n, (c + 1) * n]).0);
     let ears = arr![ear(0), ear(1)];
     LF.set(Some((key.into(), ears.clone())));
+    // 0.6 MB, also if no generation follows, which would give it back. One that is at work has its own hold on it.
+    after(10_000, release_caches);
     Ok(ears)
 }
 

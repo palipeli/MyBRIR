@@ -264,6 +264,11 @@ pub fn datasets_text(human: bool) -> Option<String> {
     catalog().ok().map(|c| datasets_to_json(if human { &c.human } else { &c.dummy }))
 }
 
+/// How many listeners are in the datasets of a kind.
+pub fn listeners(human: bool) -> usize {
+    catalog().map_or(0, |c| if human { &c.human } else { &c.dummy }.iter().map(|d| d.items.len()).sum())
+}
+
 /// kind: unused placeholder for future filtered queries (0 = all spaces).
 #[cfg_attr(feature = "ffi", no_mangle)]
 pub extern "C" fn catalog_spaces_json(out_ptr: usize, out_cap: i32) -> i32 {

@@ -1,7 +1,6 @@
 //! A tile at rest in less memory, without any loss: where all rows or all columns of an area are alike, one of them is kept and
 //! stretched by the window server. The rest stays as it is. Which areas: the cheapest way to cut the tile again and again in two.
-
-use std::collections::HashMap;
+//! What is kept of some tiles lies together in one sheet, for a surface of its own takes whole pages of memory.
 
 use objc2_core_foundation::CFRetained;
 use objc2_io_surface::*;
@@ -13,12 +12,16 @@ pub static HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::
 /// How many times smaller the picture under a covered window is.
 pub const K: usize = 4;
 
-/// Pixels a side of the cells that areas consist of.
+/// Pixels a side of the cells that areas consist of: at first, and where that leaves something whole, at the end.
 const CELL: usize = 32;
+const LEAST: usize = 16;
 const MOST: usize = 512 / CELL;
-/// Memory comes in pages of 16 KB; and a layer more costs the window server something.
-const PAGE: usize = 16384;
-const LAYER: u32 = 6;
+/// What a layer more counts as, in bytes. The window server visits all of them for each frame of whatever moves, which was counted
+/// (`tiles::tests::server`): a layer under or beside the moving shape takes it some 5,000 instructions a frame, any other one 1,300,
+/// and that sixty times a second. So as long as nothing moves, the picture is cut small; else less, and hardly where it moves.
+pub const LAYER: u32 = 3_000;
+pub const LAYER_MOVING: u32 = 10_000;
+pub const LAYER_BELOW: u32 = 40_000;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Kind {
@@ -67,9 +70,11 @@ fn all(s: &Sums, [x0, y0, x1, y1]: [usize; 4]) -> bool {
     x1 <= x0 || y1 <= y0 || (s[y1][x1] + s[y0][x0] - s[y0][x1] - s[y1][x0]) as usize == (x1 - x0) * (y1 - y0)
 }
 
-/// Pages for a picture of so many pixels; its rows begin at multiples of 64 bytes.
-fn pages(w: usize, h: usize) -> u32 {
-    ((4 * w).next_multiple_of(64) * h).div_ceil(PAGE) as u32
+impl Part {
+    fn cost(&self, layer: u32) -> u32 {
+        let (w, h) = self.kept();
+        layer + 4 * (w * h) as u32
+    }
 }
 
 /// Whether all pixels of a cell's line are the same, and whether they are those of the line before.
@@ -87,9 +92,9 @@ fn alike(line: &[u32], before: &[u32]) -> (bool, bool) {
     (!v128_any_true(a) && end.iter().all(|p| *p == line[0]), !v128_any_true(b) && end == end_before)
 }
 
-/// Lays a surface (or the part of one that is stretched over `area`) into a picture that is `K` times smaller, with `w` pixels a line;
-/// there every colour is the sum of the `K` x `K` pixels.
-pub fn shrink(from: &IOSurfaceRef, area: [usize; 4], to: &mut [[u16; 4]], w: usize) {
+/// Lays a part of a surface (`kept`: left, top, width, height), which is stretched over `area`, into a picture that is `K` times
+/// smaller, with `w` pixels a line; there every colour is the sum of the `K` x `K` pixels.
+pub fn shrink(from: &IOSurfaceRef, kept: [usize; 4], area: [usize; 4], to: &mut [[u16; 4]], w: usize) {
     const FULL: u32 = 255 * (K * K) as u32;
     let [x0, y0, x1, y1] = area;
     let (first, last) = (x0 / K, x1.div_ceil(K).min(w));
@@ -101,9 +106,9 @@ pub fn shrink(from: &IOSurfaceRef, area: [usize; 4], to: &mut [[u16; 4]], w: usi
     // SAFETY: the memory is only read between lock and unlock, within its size.
     unsafe {
         from.lock(IOSurfaceLockOptions::ReadOnly, std::ptr::null_mut());
-        let (kw, kh) = (from.width(), from.height());
+        let [kx, ky, kw, kh] = kept;
         for y in y0..y1.min(to.len() / w * K) {
-            let row = std::slice::from_raw_parts((from.base_address().as_ptr() as *const u8).add((y - y0).min(kh - 1) * from.bytes_per_row()).cast::<u32>(), kw);
+            let row = std::slice::from_raw_parts((from.base_address().as_ptr() as *const u8).add((ky + (y - y0).min(kh - 1)) * from.bytes_per_row()).cast::<u32>().add(kx), kw);
             if kw == 1 { line[into..end].fill(row[0]) } else { line[into..end].copy_from_slice(&row[..end - into]) }
             for (sum, p) in sums.iter_mut().zip(line.as_chunks::<K>().0) {
                 let p = v128_load(p.as_ptr().cast());
@@ -126,106 +131,207 @@ pub fn shrink(from: &IOSurfaceRef, area: [usize; 4], to: &mut [[u16; 4]], w: usi
     }
 }
 
-/// The areas of a picture `w` pixels wide, at most 512 a side; its rows are `row` pixels apart.
-pub fn parts(p: &[u32], w: usize, h: usize, row: usize) -> Vec<Part> {
-    let (nx, ny) = (w.div_ceil(CELL), h.div_ceil(CELL));
-    debug_assert!(nx <= MOST && ny <= MOST);
-    // Of each cell: whether its columns are alike, its rows, its first column and the one before, its first row and the one above.
-    let (mut columns, mut rows, mut left, mut above) = ([[true; MOST]; MOST], [[true; MOST]; MOST], [[true; MOST]; MOST], [[true; MOST]; MOST]);
-    for y in 0..h {
-        let line = &p[y * row..][..w];
-        let before = (y > 0).then(|| &p[(y - 1) * row..][..w]);
-        for x in 0..nx {
-            let (a, b) = (x * CELL, ((x + 1) * CELL).min(w));
-            let cell = &line[a..b];
-            let (column, same) = alike(cell, before.map_or(cell, |l| &l[a..b]));
-            columns[y / CELL][x] &= column;
-            left[y / CELL][x] &= a == 0 || line[a - 1] == cell[0];
-            if y % CELL == 0 { above[y / CELL][x] &= same } else { rows[y / CELL][x] &= same }
+const N: usize = MOST + 1;
+
+/// For each area of cells its cost and where it is cut, upright ones above 0, level ones below. Kept for the next one.
+pub struct Cuts(Vec<(u32, i8)>);
+
+impl Default for Cuts {
+    fn default() -> Cuts {
+        Cuts(vec![(0, 0); N * N * N * N])
+    }
+}
+
+impl Cuts {
+    /// The areas of a picture `w` pixels wide, at most 512 a side; its rows are `row` pixels apart.
+    pub fn parts(&mut self, p: &[u32], w: usize, h: usize, row: usize, layer: u32) -> Vec<Part> {
+        let mut out = Vec::new();
+        self.finer(p, row, [0, 0, w, h], CELL, layer, &mut out);
+        out
+    }
+
+    /// Cut in cells, and what stays whole again in smaller ones, if that is worth it.
+    fn finer(&mut self, p: &[u32], row: usize, at: [usize; 4], cell: usize, layer: u32, out: &mut Vec<Part>) {
+        for part in self.cut(p, row, at, cell, layer) {
+            let half = cell / 2;
+            if part.kind != Kind::Whole || half < LEAST {
+                out.push(part);
+                continue;
+            }
+            let ([x0, y0, x1, y1], mut all) = (part.at, Vec::new());
+            for y in (y0..y1).step_by(MOST * half) {
+                for x in (x0..x1).step_by(MOST * half) {
+                    self.finer(p, row, [x, y, (x + MOST * half).min(x1), (y + MOST * half).min(y1)], half, layer, &mut all);
+                }
+            }
+            if all.iter().map(|p| p.cost(layer)).sum::<u32>() < part.cost(layer) { out.extend(all) } else { out.push(part) }
         }
     }
-    let [columns, rows, left, above] = [columns, rows, left, above].map(|m| sums(|x, y| m[y][x], nx, ny));
-    let pixels = |[x0, y0, x1, y1]: [usize; 4]| [x0 * CELL, y0 * CELL, (x1 * CELL).min(w), (y1 * CELL).min(h)];
-    let kind = |r: [usize; 4]| {
-        let [x0, y0, x1, y1] = r;
-        match (all(&columns, r) && all(&left, [x0 + 1, y0, x1, y1]), all(&rows, r) && all(&above, [x0, y0 + 1, x1, y1])) {
-            (true, true) => Kind::One,
-            (true, _) => Kind::Column,
-            (_, true) => Kind::Row,
-            _ => Kind::Whole,
+
+    fn cut(&mut self, p: &[u32], row: usize, at: [usize; 4], cell: usize, layer: u32) -> Vec<Part> {
+        let (w, h) = (at[2] - at[0], at[3] - at[1]);
+        let (nx, ny) = (w.div_ceil(cell), h.div_ceil(cell));
+        debug_assert!(nx <= MOST && ny <= MOST);
+        // Of each cell: whether its columns are alike, its rows, its first column and the one before, its first row and the one above.
+        let (mut columns, mut rows, mut left, mut above) = ([[true; MOST]; MOST], [[true; MOST]; MOST], [[true; MOST]; MOST], [[true; MOST]; MOST]);
+        let line_at = |y: usize| &p[(at[1] + y) * row + at[0]..][..w];
+        for y in 0..h {
+            let line = line_at(y);
+            let before = (y > 0).then(|| line_at(y - 1));
+            for x in 0..nx {
+                let (a, b) = (x * cell, ((x + 1) * cell).min(w));
+                let now = &line[a..b];
+                let (column, same) = alike(now, before.map_or(now, |l| &l[a..b]));
+                columns[y / cell][x] &= column;
+                left[y / cell][x] &= a == 0 || line[a - 1] == now[0];
+                if y % cell == 0 { above[y / cell][x] &= same } else { rows[y / cell][x] &= same }
+            }
         }
-    };
-    // For each area, the small ones first: its cost and where it is cut, upright ones above 0, level ones below.
-    const N: usize = MOST + 1;
-    let index = |[x0, y0, x1, y1]: [usize; 4]| ((x0 * N + y0) * N + x1) * N + y1;
-    let mut best = vec![(0u32, 0i8); N * N * N * N];
-    for high in 1..=ny {
-        for wide in 1..=nx {
-            for y0 in 0..=ny - high {
-                for x0 in 0..=nx - wide {
-                    let r = [x0, y0, x0 + wide, y0 + high];
-                    let [.., x1, y1] = r;
-                    let part = Part { kind: kind(r), at: pixels(r) };
-                    let (kw, kh) = part.kept();
-                    let mut now = (LAYER + if part.kind == Kind::One { 0 } else { 10 * pages(kw, kh) }, 0);
-                    if part.kind == Kind::Whole {
-                        for x in x0 + 1..x1 {
-                            let c = best[index([x0, y0, x, y1])].0 + best[index([x, y0, x1, y1])].0;
-                            if c < now.0 { now = (c, x as i8) }
+        let [columns, rows, left, above] = [columns, rows, left, above].map(|m| sums(|x, y| m[y][x], nx, ny));
+        let pixels = |[x0, y0, x1, y1]: [usize; 4]| [at[0] + x0 * cell, at[1] + y0 * cell, (at[0] + x1 * cell).min(at[2]), (at[1] + y1 * cell).min(at[3])];
+        let kind = |r: [usize; 4]| {
+            let [x0, y0, x1, y1] = r;
+            match (all(&columns, r) && all(&left, [x0 + 1, y0, x1, y1]), all(&rows, r) && all(&above, [x0, y0 + 1, x1, y1])) {
+                (true, true) => Kind::One,
+                (true, _) => Kind::Column,
+                (_, true) => Kind::Row,
+                _ => Kind::Whole,
+            }
+        };
+        let index = |[x0, y0, x1, y1]: [usize; 4]| ((x0 * N + y0) * N + x1) * N + y1;
+        // The small ones first: what a larger one is cut into is known then.
+        let best = &mut self.0;
+        for high in 1..=ny {
+            for wide in 1..=nx {
+                for y0 in 0..=ny - high {
+                    for x0 in 0..=nx - wide {
+                        let r = [x0, y0, x0 + wide, y0 + high];
+                        let [.., x1, y1] = r;
+                        let part = Part { kind: kind(r), at: pixels(r) };
+                        let mut now = (part.cost(layer), 0);
+                        if part.kind == Kind::Whole {
+                            for x in x0 + 1..x1 {
+                                let c = best[index([x0, y0, x, y1])].0 + best[index([x, y0, x1, y1])].0;
+                                if c < now.0 { now = (c, x as i8) }
+                            }
+                            for y in y0 + 1..y1 {
+                                let c = best[index([x0, y0, x1, y])].0 + best[index([x0, y, x1, y1])].0;
+                                if c < now.0 { now = (c, -(y as i8)) }
+                            }
                         }
-                        for y in y0 + 1..y1 {
-                            let c = best[index([x0, y0, x1, y])].0 + best[index([x0, y, x1, y1])].0;
-                            if c < now.0 { now = (c, -(y as i8)) }
-                        }
+                        best[index(r)] = now;
                     }
-                    best[index(r)] = now;
                 }
             }
         }
-    }
-    let (mut open, mut out) = (vec![[0, 0, nx, ny]], Vec::new());
-    while let Some(r) = open.pop() {
-        let [x0, y0, x1, y1] = r;
-        match best[index(r)].1 {
-            0 => out.push(Part { kind: kind(r), at: pixels(r) }),
-            x if x > 0 => open.extend([[x0, y0, x as usize, y1], [x as usize, y0, x1, y1]]),
-            y => open.extend([[x0, y0, x1, -y as usize], [x0, -y as usize, x1, y1]]),
+        let (mut open, mut out) = (vec![[0, 0, nx, ny]], Vec::new());
+        while let Some(r) = open.pop() {
+            let [x0, y0, x1, y1] = r;
+            match best[index(r)].1 {
+                0 => out.push(Part { kind: kind(r), at: pixels(r) }),
+                x if x > 0 => open.extend([[x0, y0, x as usize, y1], [x as usize, y0, x1, y1]]),
+                y => open.extend([[x0, y0, x1, -y as usize], [x0, -y as usize, x1, y1]]),
+            }
         }
+        out
     }
-    out
+
+    /// The parts of a filled surface. `None`: it would save less than an eighth.
+    pub fn of(&mut self, from: &IOSurfaceRef, layer: u32) -> Option<Vec<Part>> {
+        let (w, h, row) = (from.width(), from.height(), from.bytes_per_row() / 4);
+        // SAFETY: the memory is only read between lock and unlock, within its size; rows begin at whole pixels.
+        let parts = unsafe {
+            from.lock(IOSurfaceLockOptions::ReadOnly, std::ptr::null_mut());
+            let parts = self.parts(std::slice::from_raw_parts(from.base_address().as_ptr() as *const u32, row * h), w, h, row, layer);
+            from.unlock(IOSurfaceLockOptions::ReadOnly, std::ptr::null_mut());
+            parts
+        };
+        (parts.iter().map(|p| p.cost(layer) as usize).sum::<usize>() * 8 <= 4 * w * h * 7).then_some(parts)
+    }
 }
 
-/// The parts of a filled surface with a picture for each. `None`: it would save less than an eighth.
-/// `colours`: pictures of one pixel, for all tiles.
-pub fn compact(from: &IOSurfaceRef, colours: &mut HashMap<u32, CFRetained<IOSurfaceRef>>) -> Option<Vec<(Part, CFRetained<IOSurfaceRef>)>> {
-    let (w, h, row) = (from.width(), from.height(), from.bytes_per_row() / 4);
-    // SAFETY: the memory is only read between lock and unlock, within its size; rows begin at whole pixels.
-    unsafe {
-        from.lock(IOSurfaceLockOptions::ReadOnly, std::ptr::null_mut());
-        let p = std::slice::from_raw_parts(from.base_address().as_ptr() as *const u32, row * h);
-        let parts = parts(p, w, h, row);
-        let less = parts.iter().map(|p| p.kept()).map(|(w, h)| pages(w, h)).sum::<u32>() * 8 <= pages(w, h) * 7;
-        let made = less.then(|| parts.into_iter().map(|part| {
-            let (kw, kh) = part.kept();
-            let first = p[part.at[1] * row + part.at[0]];
-            if let Some(known) = colours.get(&first).filter(|_| part.kind == Kind::One) {
-                return Some((part, known.clone()));
+/// Places for pictures of these sizes in a sheet of this width, the high ones first: each where it ends highest up, along the line that
+/// those before have drawn. Returns the sheet's height. `None`: one is too wide.
+fn places(sizes: &[(usize, usize)], order: &[usize], wide: usize, to: &mut [[usize; 2]]) -> Option<usize> {
+    // Left, width and how far down it is taken.
+    let (mut line, mut high) = (vec![(0, wide, 0)], 0);
+    for &i in order {
+        let (w, h) = sizes[i];
+        // Where it ends, what is lost above it, the first part of the line, its top.
+        let mut best = None::<(usize, usize, usize, usize)>;
+        for k in 0..line.len() {
+            if line[k].0 + w > wide {
+                break;
             }
-            let to = crate::tiles::surface(kw as u32, kh as u32)?;
-            to.lock(IOSurfaceLockOptions(0), std::ptr::null_mut());
-            for y in 0..kh {
-                let line = std::slice::from_raw_parts_mut((to.base_address().as_ptr() as *mut u8).add(y * to.bytes_per_row()).cast::<u32>(), kw);
-                line.copy_from_slice(&p[(part.at[1] + y) * row + part.at[0]..][..kw]);
+            let (mut top, mut left, mut end) = (0, w, k);
+            while left > 0 {
+                top = top.max(line[end].2);
+                left -= line[end].1.min(left);
+                end += 1;
             }
-            to.unlock(IOSurfaceLockOptions(0), std::ptr::null_mut());
-            if part.kind == Kind::One {
-                colours.insert(first, to.clone());
+            let (mut lost, mut left) = (0, w);
+            for &(_, width, down) in &line[k..end] {
+                let under = width.min(left);
+                lost += (top - down) * under;
+                left -= under;
             }
-            Some((part, to))
-        }).collect::<Option<Vec<_>>>()).flatten();
-        from.unlock(IOSurfaceLockOptions::ReadOnly, std::ptr::null_mut());
-        made
+            if best.is_none_or(|b| (top + h, lost) < (b.0, b.1)) {
+                best = Some((top + h, lost, k, top));
+            }
+        }
+        let (end, _, k, top) = best?;
+        to[i] = [line[k].0, top];
+        let (x, mut left) = (line[k].0, w);
+        while left > 0 {
+            if line[k].1 <= left {
+                left -= line[k].1;
+                line.remove(k);
+            } else {
+                line[k] = (line[k].0 + left, line[k].1 - left, line[k].2);
+                left = 0;
+            }
+        }
+        line.insert(k, (x, w, end));
+        // Neighbours as far down as each other are one.
+        line.dedup_by(|b, a| a.2 == b.2 && { a.1 += b.1; true });
+        high = high.max(end);
     }
+    Some(high)
+}
+
+/// The sheet that takes the least memory: its size, and the place of each picture.
+pub fn pack(sizes: &[(usize, usize)]) -> ((usize, usize), Vec<[usize; 2]>) {
+    let mut order: Vec<usize> = (0..sizes.len()).collect();
+    order.sort_by_key(|&i| std::cmp::Reverse((sizes[i].1, sizes[i].0)));
+    let widest = sizes.iter().map(|s| s.0).max().unwrap_or(1).next_multiple_of(16);
+    let all: usize = sizes.iter().map(|s| s.0 * s.1).sum();
+    // About square, but not narrower than the widest. Rows begin at multiples of 64 bytes.
+    let middle = (all as f64).sqrt() as usize;
+    (0..8).map(|i| (middle * (6 + i) / 8).next_multiple_of(16).max(widest)).filter_map(|wide| {
+        let mut to = vec![[0; 2]; sizes.len()];
+        places(sizes, &order, wide, &mut to).map(|high| ((wide, high), to))
+    }).min_by_key(|(s, _)| s.0 * s.1).expect("at least the widest fits")
+}
+
+/// Copies pictures into a new sheet: from a surface, its left and top there, and its size.
+pub fn sheet(list: &[(CFRetained<IOSurfaceRef>, [usize; 2], (usize, usize))]) -> Option<(CFRetained<IOSurfaceRef>, Vec<[usize; 2]>)> {
+    let ((w, h), places) = pack(&list.iter().map(|l| l.2).collect::<Vec<_>>());
+    let to = crate::tiles::surface(w as u32, h as u32)?;
+    // SAFETY: the memory is only used between lock and unlock, and `pack` keeps all within the sheet.
+    unsafe {
+        to.lock(IOSurfaceLockOptions(0), std::ptr::null_mut());
+        for ((from, [x, y], (w, h)), [tx, ty]) in list.iter().zip(&places) {
+            from.lock(IOSurfaceLockOptions::ReadOnly, std::ptr::null_mut());
+            for i in 0..*h {
+                let line = (from.base_address().as_ptr() as *const u8).add((y + i) * from.bytes_per_row()).cast::<u32>().add(*x);
+                let into = (to.base_address().as_ptr() as *mut u8).add((ty + i) * to.bytes_per_row()).cast::<u32>().add(*tx);
+                std::ptr::copy_nonoverlapping(line, into, *w);
+            }
+            from.unlock(IOSurfaceLockOptions::ReadOnly, std::ptr::null_mut());
+        }
+        to.unlock(IOSurfaceLockOptions(0), std::ptr::null_mut());
+    }
+    Some((to, places))
 }
 
 #[cfg(test)]
@@ -237,12 +343,13 @@ mod tests {
     fn scan() {
         let p: Vec<u32> = (0..512 * 512).map(|i| if i % 512 < 300 { 7 } else { (i / 512) as u32 }).collect();
         let begun = std::time::Instant::now();
-        for _ in 0..50 { std::hint::black_box(parts(std::hint::black_box(&p), 512, 512, 512)); }
+        let mut cuts = Cuts::default();
+        for _ in 0..50 { std::hint::black_box(cuts.parts(std::hint::black_box(&p), 512, 512, 512, LAYER)); }
         println!("a tile, cut: {:.0} us", begun.elapsed().as_secs_f64() * 1e6 / 50.0);
         let from = crate::tiles::surface(512, 512).unwrap();
         let mut to = vec![[0u16; 4]; 128 * 128];
         let begun = std::time::Instant::now();
-        for _ in 0..50 { shrink(&from, [0, 0, 512, 512], std::hint::black_box(&mut to), 128); }
+        for _ in 0..50 { shrink(&from, [0, 0, 512, 512], [0, 0, 512, 512], std::hint::black_box(&mut to), 128); }
         println!("a tile, made smaller: {:.0} us", begun.elapsed().as_secs_f64() * 1e6 / 50.0);
         let begun = std::time::Instant::now();
         for _ in 0..50 { std::hint::black_box(p.chunks(512).zip(p[512..].chunks(512)).map(|(a, b)| a.chunks(CELL).zip(b.chunks(CELL)).filter(|(a, b)| a.iter().fold(0, |d, c| d | (c ^ a[0])) == 0 && a == b).count()).sum::<usize>()); }
@@ -260,6 +367,7 @@ mod tests {
             seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
             (seed >> 8) % n
         };
+        let mut cuts = Cuts::default();
         for (w, h) in [(512, 512), (512, 264), (320, 512), (97, 33)] {
             for _ in 0..6 {
                 // Boxes, gradients both ways and noise on each other.
@@ -274,8 +382,19 @@ mod tests {
                         }
                     }
                 }
-                let list = parts(&p, w, h, w);
+                let list = cuts.parts(&p, w, h, w, [LAYER, LAYER_BELOW][chance(2) as usize]);
                 let mut back = vec![None; w * h];
+                // In the sheet none lies on another.
+                let ((sw, sh), places) = pack(&list.iter().map(Part::kept).collect::<Vec<_>>());
+                let mut taken = vec![false; sw * sh];
+                for (part, [sx, sy]) in list.iter().zip(places) {
+                    let (kw, kh) = part.kept();
+                    for y in sy..sy + kh {
+                        for x in sx..sx + kw {
+                            assert!(x < sw && !std::mem::replace(&mut taken[y * sw + x], true), "{w}x{h}: {part:?} at {sx}, {sy}");
+                        }
+                    }
+                }
                 for part in &list {
                     let [x0, y0, x1, y1] = part.at;
                     let (kw, kh) = part.kept();
@@ -290,6 +409,6 @@ mod tests {
             }
         }
         // A plain picture is one pixel.
-        assert_eq!(parts(&vec![3; 512 * 512], 512, 512, 512), [Part { kind: Kind::One, at: [0, 0, 512, 512] }]);
+        assert_eq!(cuts.parts(&vec![3; 512 * 512], 512, 512, 512, LAYER), [Part { kind: Kind::One, at: [0, 0, 512, 512] }]);
     }
 }
