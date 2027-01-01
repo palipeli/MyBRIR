@@ -130,7 +130,7 @@ fn current(what: &str) -> Option<Value> {
 fn row(idx: usize, b: usize, band: &Band) -> String {
     let off = flag(is_no_gain(&band.t), "disabled");
     let on = flag(band.enabled, "checked");
-    let look = if band.enabled { "bg-white/[0.03] hover:bg-white/[0.07] transition" } else { "bg-transparent opacity-50 hover:bg-white/[0.07] transition" };
+    let look = if band.enabled { "bg-white/[0.03] hover:bg-white/[0.07]" } else { "bg-transparent opacity-50 hover:bg-white/[0.07]" };
     let edit = |field: &str, give| act("input", "updatePeqBand", &format!(r#"[{idx},{b},"{field}"]"#), give);
     let step = |by: &str| act("click", "stepPeqGain", &format!("[{idx},{b},{by}]"), Give::Nothing);
     let types: String = FILTER_TYPES.iter().map(|(code, label)| option(code, label, &band.t)).collect();
@@ -342,7 +342,7 @@ const APO_TYPES: [(&str, &str); 6] = [
 
 fn apo_row(i: usize, f: &ApoFilter) -> String {
     let edit = |event: &str, field: &str, give| act(event, "updateApoFilter", &format!(r#"[{i},"{field}"]"#), give);
-    let look = if f.enabled { "bg-white/[0.02] hover:bg-white/[0.06] transition" } else { "opacity-50 hover:bg-white/[0.06] transition" };
+    let look = if f.enabled { "bg-white/[0.02] hover:bg-white/[0.06]" } else { "opacity-50 hover:bg-white/[0.06]" };
     let channels: String = [("BOTH", "L+R"), ("L", "L"), ("R", "R")].iter().map(|(v, t)| option(v, t, &f.channel)).collect();
     let types: String = APO_TYPES.iter().map(|(v, t)| option(v, t, &f.ftype)).collect();
     format!(

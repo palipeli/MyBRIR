@@ -1974,6 +1974,9 @@ pub fn leave() -> bool {
     if player.visible.get() || strips::seen() {
         return false;
     }
+    if player.phase.get() != Phase::Playing {
+        output::end();
+    }
     let full = ["spatialRoomSelect", "surroundRoomSelect"].into_iter().filter_map(|id| player.el(id)).filter(|s| s.first_child().is_some());
     let any = full.map(|select| select.set_text_content(None)).count() > 0;
     strips::leave() || any

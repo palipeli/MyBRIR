@@ -127,6 +127,13 @@ possible, below the targets. Simulated sound only, as before.
 
 ## Next, after 0.3.1b (written down at the owner's wish, 2027-01-01; not begun)
 
+**0.4.2-dev (2027-01-02, `release`, simulated sound, M1)**:
+- Long-use memory (`b828dab`): `Packed` small-block allocator, mapped/shared backing, detached DOM GC, hidden list teardown, `KEEP_GRID_MS` 20 -> 10 s, `Resources::rest` clears shadows/images. `longuse` (2 rounds): `quick` `43.7 -> 57.0 -> 56.5 MB` (was `45.2 -> 55.8 -> 63.3`, `-0.5 MB` growth, 8,260 -> 6,598 nodes), `release` `48.2 -> 60.2 -> 60.5 MB` (`+0.3 MB` growth); `ONLY=room` `quick` `50.4 -> 48.8 -> 47.7 MB`. Gate `45 MB` still missed with a room loaded.
+- Drawer titles (`eb1cd99`): "Player", "Renderer", and "Setup" left-aligned like `analyze`; `MYBRIR_PART=sweep` `SIZE=0, 3`: 0 kinds of faults.
+- Background capture CPU (`release`, 512-frame blocks, folded): `pace` `effects, limiter` `0.58%`, `effects, room, limiter` `0.93%` (`0.76%` user, `0.17%` system; `0.22%` waking only); `LIVE=hidden` `0.73%` / `31.8 MB`, `LIVE=hidden ROOM=1` `1.08%` / `31.3 MB`; `LIVE=open` `1.35%` / `47.0 MB`, `LIVE=open ROOM=1` `1.80%` / `43.3 MB`. Target `< 0.7%` with room missed at 512-frame blocks (would need 1,024-frame blocks, owner choice).
+- Spatial & scrolling (`release`): idle Spatial `Service` dropped in `spatial::leave()` -> `Spatial plays` `128.7 -> 93.4 MB` (`10.79%` CPU), `after Spatial` `113.4 -> 87.9 MB`. Removed `transition` on PEQ/APO rows -> 60 fps scroll `list of filters` `6.58% -> 5.64%` (`150.2 -> 134.2 M` instr/s, 59 -> 45 whole frames), `settings` `5.00%`, `headphones` `6.19%`; menus `19.5-25.4%` while opening (0.23-0.45 s). Note: `MYBRIR_PART=surround` reported 1 frame drawn during the idle window right after opening strips (all functional checks passed).
+- All gates pass: workspace tests, `briq` (44/44, `-127.95 dB`), `ash-core`, `app-core`, `r2-oracle`, `briq-compiler`, `briq-edits` (`-132.5 dB`), `joc-native` (`-345.8` to `-348.8 dB`), `ash-golden.sh` (0/12 failed), `ash-sofa.py` (`-115.1` to `-125.0 dB`). Disk: `24G`.
+
 0.4.1b is the latest release: Headphones tab in the animations (`page/src/motion.rs` reads the panels from the page, no list by hand), the Auto EQ bar (H3), the menu (H6). By turns with 0.4.0b, open: 27.3 and 27.4 M instructions a second for 26.5 and 27.3, so no change.
 `resize` ("width", "both") misses its limit as before: 90% below 18.8 and 18.9 ms. All four CPU and memory targets below are still missed: see "Targets". What to do next comes from the usability test
 (`MYBRIR_PART=usability`, 1.11): in this order, one at a time, by the rules of "Current work". Figures: `quick` build, simulated sound, M1. What counts as done is a proposal, not the owner's.
