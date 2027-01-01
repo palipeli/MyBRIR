@@ -6,10 +6,6 @@ fn main() {
     use objc2::MainThreadMarker;
     use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
 
-    // The guard of the output is this program again (`mac_audio::guard`): no window, no page.
-    if std::env::args().nth(1).as_deref() == Some(mac_audio::guard::ARGUMENT) {
-        return mac_audio::guard::run();
-    }
     let mtm = MainThreadMarker::new().expect("the main thread");
     let (ui, others) = mac_app::places::own().unwrap_or_else(|e| {
         mac_app::logic::tell(&e);

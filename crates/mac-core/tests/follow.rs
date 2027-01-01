@@ -16,6 +16,8 @@ struct World {
     opened: Vec<(String, usize)>,
     open: u32,
     guarded: Option<String>,
+    /// The guard's program is missing.
+    unguarded: bool,
     mixer: Option<Mixer>,
     calls: u64,
     level: f32,
@@ -67,8 +69,13 @@ impl System for Fake {
         let w = self.0.borrow();
         Pulse { calls: w.calls, peak: w.level, ..Default::default() }
     }
-    fn guard(&mut self, uid: Option<&str>) {
-        self.0.borrow_mut().guarded = uid.map(Into::into);
+    fn guard(&mut self, uid: Option<&str>) -> Result<(), String> {
+        let mut w = self.0.borrow_mut();
+        if w.unguarded && uid.is_some() {
+            return Err("no guard".into());
+        }
+        w.guarded = uid.map(Into::into);
+        Ok(())
     }
 }
 
@@ -86,7 +93,7 @@ struct Stage {
 impl Stage {
     fn new(permission: Permission) -> Stage {
         let world = World {
-            permission, asked: 0, output: Ok(device("Speakers", 48000.0)), playing: false, block: None, refuses: 0, stalls: false, opened: vec![], open: 0, guarded: None,
+            permission, asked: 0, output: Ok(device("Speakers", 48000.0)), playing: false, block: None, refuses: 0, stalls: false, opened: vec![], open: 0, guarded: None, unguarded: false,
             mixer: None, calls: 0, level: 0.1, broke_the_rule: false,
         };
         let world = Rc::new(RefCell::new(world));
@@ -274,5 +281,20 @@ fn hears_of_a_player_that_is_announced_too_early_or_never() {
     // No notice at all.
     s.world.borrow_mut().playing = true;
     s.pass(2.1);
+    assert!(s.plays_on().is_some());
+}
+
+/// Muted by us and with nobody to end that if we die: rather not at all, and said.
+#[test]
+fn opens_nothing_without_a_guard() {
+    let mut s = Stage::new(Permission::Granted);
+    s.world.borrow_mut().unguarded = true;
+    s.tell(Event::Enable(true));
+    s.play(true);
+    s.pass(3.0);
+    assert_eq!(s.status(), Status::Error("no guard".into()));
+    assert!(s.world.borrow().opened.is_empty());
+    s.world.borrow_mut().unguarded = false;
+    s.pass(6.0);
     assert!(s.plays_on().is_some());
 }

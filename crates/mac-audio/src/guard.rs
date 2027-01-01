@@ -1,13 +1,13 @@
 //! If this process is killed while it taps others, Core Audio keeps them muted. A second, tiny
-//! process then restarts the output device, which ends that (phase 0). It learns of our end
-//! because its standard input closes.
+//! process, `mybrir-guard`, then restarts the output device, which ends that (phase 0). It learns of our end
+//! because its standard input closes. It is a program of its own, beside ours, for its memory: 1.5 instead of 2.8 MB.
 
-use std::{io::{BufRead, Write}, os::unix::process::CommandExt, process::{Child, Command, Stdio}, time::{Duration, Instant}};
+use std::{io::{BufRead, Write}, os::unix::process::CommandExt, path::PathBuf, process::{Child, Command, Stdio}, time::{Duration, Instant}};
 
 use crate::hal;
 
-/// First argument of the program that makes it the guard: call `run` then, before anything else.
-pub const ARGUMENT: &str = "--guard-the-output";
+/// The guard's file, in the folder of the program that starts it.
+pub const PROGRAM: &str = "mybrir-guard";
 
 /// The guard's time for its work: with a wedged `coreaudiod` it would stay for ever and look like the app.
 const WORK: Duration = Duration::from_secs(10);
@@ -19,36 +19,54 @@ extern "C" {
     fn _exit(status: i32) -> !;
 }
 
-#[derive(Default)]
 pub struct Guard {
+    program: PathBuf,
     child: Option<Child>,
     uid: String,
 }
 
+impl Default for Guard {
+    fn default() -> Guard {
+        // Without a path of ours its start fails, and says so.
+        Guard::with(std::env::current_exe().ok().and_then(|e| Some(e.parent()?.join(PROGRAM))).unwrap_or_else(|| PROGRAM.into()))
+    }
+}
+
 impl Guard {
-    /// The device to restart if we die, or none.
-    pub fn set(&mut self, uid: Option<&str>) {
-        self.uid = uid.unwrap_or_default().into();
-        self.tell();
+    /// With the guard's program somewhere else.
+    pub fn with(program: PathBuf) -> Guard {
+        Guard { program, child: None, uid: String::new() }
     }
 
-    fn tell(&mut self) {
+    /// The device to restart if we die, or none. On an error nobody watches over it: do not mute the others then.
+    pub fn set(&mut self, uid: Option<&str>) -> Result<(), String> {
+        self.uid = uid.unwrap_or_default().into();
+        self.tell()
+    }
+
+    fn tell(&mut self) -> Result<(), String> {
         if self.uid.is_empty() && self.child.is_none() {
-            return;
+            return Ok(());
         }
+        let mut why = "it ended at once".to_string();
         // Started with the first route, and again if it is gone.
         for _ in 0..2 {
             if self.child.is_none() {
-                self.child = std::env::current_exe()
-                    .and_then(|exe| Command::new(exe).arg(ARGUMENT).process_group(0).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn())
-                    .ok();
+                match Command::new(&self.program).process_group(0).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
+                    Ok(c) => self.child = Some(c),
+                    Err(e) => {
+                        why = e.to_string();
+                        break;
+                    }
+                }
             }
             let sent = self.child.as_mut().and_then(|c| c.stdin.as_mut()).is_some_and(|i| writeln!(i, "{}", self.uid).and_then(|_| i.flush()).is_ok());
             if sent {
-                return;
+                return Ok(());
             }
             self.close();
         }
+        Err(format!("The guard of the sound output does not start ({why}): {}. Please install MyBRIR again.", self.program.display()))
     }
 
     pub fn pid(&self) -> Option<i32> {
@@ -69,7 +87,8 @@ impl Drop for Guard {
     fn drop(&mut self) {
         if self.child.is_some() {
             self.uid = String::new();
-            self.tell();
+            // If it is gone there is nobody to tell.
+            let _ = self.tell();
             self.close();
         }
     }

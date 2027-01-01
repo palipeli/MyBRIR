@@ -8,7 +8,9 @@ export RUSTFLAGS="--remap-path-prefix=$HOME/.cargo/registry/src=crates --remap-p
 export MACOSX_DEPLOYMENT_TARGET=14.4
 crates/mac-app/app.sh
 APP=target/MyBRIR.app
-[ "$(lipo -archs "$APP/Contents/MacOS/mybrir")" = arm64 ]
+for program in mybrir mybrir-guard; do
+    [ "$(lipo -archs "$APP/Contents/MacOS/$program")" = arm64 ]
+done
 if grep -raq "$HOME" "$APP"; then echo "a path of this Mac is in the app:"; grep -ral "$HOME" "$APP"; exit 1; fi
 DIST=target/dist
 DMG=$DIST/MyBRIR-$VERSION-arm64.dmg

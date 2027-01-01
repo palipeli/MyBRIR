@@ -6,12 +6,12 @@ set -eu
 cd "$(dirname "$0")/../.."
 PROFILE=${PROFILE:-release}
 VERSION=$(cat VERSION)
-cargo build --locked --profile "$PROFILE" -p mac-app --bin mybrir
+cargo build --locked --profile "$PROFILE" -p mac-app --bin mybrir -p mac-audio --bin mybrir-guard
 APP=${APP:-target/MyBRIR.app}
 # All anew. A running app keeps its old files open.
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/test_suite"
-cp "target/$PROFILE/mybrir" "$APP/Contents/MacOS/"
+cp "target/$PROFILE/mybrir" "target/$PROFILE/mybrir-guard" "$APP/Contents/MacOS/"
 cp -R crates/mac-app/ui "$APP/Contents/Resources/ui"
 cp "test_suite/Michelle's RED tuning.effetune_preset" "test_suite/20 - 看花.flac" "$APP/Contents/Resources/test_suite/"
 cp crates/mac-app/icon/MyBRIR.icns LICENSE "$APP/Contents/Resources/"
@@ -35,5 +35,7 @@ cat > "$APP/Contents/Info.plist" <<P
 <key>NSAudioCaptureUsageDescription</key><string>MyBRIR equalizes the sound of your apps. It saves sound only when you record.</string>
 </dict></plist>
 P
+# What lies in it first.
+codesign --force --sign - --identifier eu.kamikami.mybrir.guard "$APP/Contents/MacOS/mybrir-guard"
 codesign --force --sign - "$APP"
 codesign --verify --strict "$APP"

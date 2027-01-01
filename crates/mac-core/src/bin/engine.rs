@@ -9,14 +9,10 @@ fn main() {}
 fn main() -> Result<(), String> {
     use std::{sync::Arc, time::Duration};
 
-    use mac_audio::{guard, hal, permission};
+    use mac_audio::{hal, permission};
     use mac_core::{brir::Brir, follow::Event, service::Service, sound::{load_apo, load_preset, Settings}};
 
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.first().map(String::as_str) == Some(guard::ARGUMENT) {
-        guard::run();
-        return Ok(());
-    }
     // Only macOS's question; no audio device is touched.
     if args.iter().any(|a| a == "--ask") {
         println!("before: {:?}", permission::state());

@@ -98,8 +98,8 @@ impl System for Real {
         pulse(route, *after)
     }
 
-    fn guard(&mut self, uid: Option<&str>) {
-        self.guard.set(uid);
+    fn guard(&mut self, uid: Option<&str>) -> Result<(), String> {
+        self.guard.set(uid)
     }
 
     fn refresh(&mut self) {
@@ -162,7 +162,9 @@ impl System for Tracks {
         // The deck's silence is no fault, so it always counts as heard.
         Pulse { calls: route.stats.calls.load(std::sync::atomic::Ordering::Relaxed), peak: 1.0, delay: [0.0, *after] }
     }
-    fn guard(&mut self, _: Option<&str>) {}
+    fn guard(&mut self, _: Option<&str>) -> Result<(), String> {
+        Ok(())
+    }
     fn refresh(&mut self) {
         self.watch.refresh();
     }
