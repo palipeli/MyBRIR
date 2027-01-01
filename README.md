@@ -2,7 +2,7 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-blue.svg" alt="License: AGPL-3.0"></a>
-  <img src="https://img.shields.io/badge/version-0.2.1a-pink.svg" alt="Version 0.2.1a (alpha)">
+  <img src="https://img.shields.io/badge/version-0.3.1b-pink.svg" alt="Version 0.3.1b (beta)">
   <img src="https://img.shields.io/badge/build-cargo%20%2B%20release.sh-dea584.svg" alt="Build: cargo, app.sh, release.sh">
   <img src="https://img.shields.io/badge/platform-macOS%20%C2%B7%20Apple%20silicon-lightgrey.svg" alt="Platform: macOS on Apple silicon">
   <img src="https://img.shields.io/badge/core-Rust%20%28NEON%29-orange.svg" alt="Rust engine with NEON SIMD">
@@ -22,13 +22,13 @@ A native macOS app that calibrates your headphones against speaker targets, synt
 ## Why it is fast and light
 
 - **Real-time DSP on Apple silicon:** the engine uses NEON in Rust, the convolution and EQ run on the audio thread with no allocation, locks or waiting, and one hour-long session without dropouts is the bar it is tested against.
-- **Light while it plays:** with live sound, the graph and meters open, the app measured **2.4–3.2% CPU and about 47 MB** on an M1 with meters and spectrum moving at the display's full rate (factory preset, simulated sound as restless as music); with the window hidden, **0.8–0.9% CPU** and about 33 MB. Opening every panel once adds next to nothing: closed panels give their memory back.
+- **Light while it plays:** with live sound, the graph and meters open, the app measured **2.6–2.8% CPU and about 45 MB** on an M1 with meters and spectrum moving at the display's full rate (factory preset, simulated sound as restless as music); with the window hidden, **0.8–0.9% CPU** and about 30 MB. Opening every panel once adds about 12 MB; while you drag, scroll or switch pages it needs more for a moment.
 - **Quiet when idle:** nothing plays, no audio device is held, and the GPU is released a few seconds after the last frame.
 - **Metal drawing:** the page is painted by the GPU in tiles that change only where something moved: dragging an EQ node takes 12 ms a frame instead of 46 with Core Graphics.
 - **Room synthesis in a blink:** a new BRIR from 199 measured spaces takes about **16 ms** at high resolution on an M1, using threads, NEON and the GPU together.
 - **Sound that is checked, not promised:** every number above is reproduced by the gates in the repository; generated rooms match the upstream ASH-Toolset golden files within −80 dB and the DSP within −100 dB.
 
-Honest status: the targets for the closed window (1% CPU) and for the first hour of playback are still open; see [Status](#status).
+Honest status: the CPU targets and the first hour of playback are still open; see [Status](#status).
 
 <h2 id="spatial">Spatial audio in your room</h2>
 
@@ -94,7 +94,7 @@ Look and feel (colourways that reach buttons, sliders and the graph, a backgroun
 
 ## Install
 
-1. Download `MyBRIR-0.2.1a-arm64.dmg` from the [v0.2.1a release](https://github.com/palipeli/MyBRIR/releases/tag/v0.2.1a) and check its SHA-256 checksum.
+1. Download `MyBRIR-0.3.1b-arm64.dmg` from the [v0.3.1b release](https://github.com/palipeli/MyBRIR/releases/tag/v0.3.1b) and check its SHA-256 checksum.
 2. Drag MyBRIR into Applications. The app is ad-hoc signed and not notarised: macOS asks for **Open Anyway** in System Settings the first time.
 3. The first time sound is routed, macOS asks for permission to capture the sound of other apps. Nothing is recorded unless you press record.
 
@@ -109,11 +109,12 @@ Requirements: an Apple silicon Mac. macOS 14.4 or later is assumed, not yet conf
 
 ## Status
 
-Version **0.2.1a** is an alpha. Verified so far: the graph, EQ, presets, undo, live sound, room synthesis and downloads, the Spatial player with JOC files (simulated output), and the window's full interface in both themes.
+Version **0.3.1b** is a beta, tested with simulated sound. Verified so far: the graph, EQ, presets, undo, live sound, room synthesis and downloads, the Spatial player with JOC files (simulated output), and the window's full interface in both themes.
 
 Still open, measured or to be measured on real hardware:
 
-- CPU with only the EQ running and the window closed: 1.6–1.9% against a target of 1%.
+- CPU below 0.4% in the background and below 1% with the graph open: 0.8–0.9% and 2.6–2.8% so far.
+- This version with real sound: live input, and the sound coming back after a crash.
 - One hour of playback without dropouts, unplugging, Bluetooth and sleep.
 - The blind test end to end, and the first-run guide.
 

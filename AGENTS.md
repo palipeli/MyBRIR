@@ -45,14 +45,16 @@ The look may now leave the web app's: `tests/mac-page-logic.py` still guards cur
 
 **Targets** (Activity Monitor's figures: `phys_footprint` and CPU, all of our processes together; M1, 1440 x 900 at 2x)
 
-| | Target | 0.2.1a | Now (2027-01-01, `release`, simulated sound) | |
-|---|---|---|---|---|
-| Memory, live, everything opened once | as low as possible, 30 MB as a guide | 82 simulated, 98-116 real (owner's run after 1 h: 116 + 2.7 guard) | 47-51, covered 36-38, closed 35-37; guard 1.4 | not yet measured with real sound |
-| Memory while a BRIR is generated, at most | 40 MB | 139 with the window open | 95, of it 50 was there before | **missed** |
-| Memory, Spatial track with visualizer | below 40 MB | 139-150 | 75-85 | **missed** |
-| CPU hidden / in the background | below 0.4% | 0.9% | 0.8-0.9% | **missed** |
-| CPU open, graph with playback spectrum at 60 fps | below 1% | 7% (2.4% at 10 fps) | 2.4-3.2% | **missed** |
-| A new room, high / low resolution | as fast as possible | 32 / 14.5 ms | 16 / 12 ms | |
+| | Target | 0.2.1a | 0.3 | 0.3.1b (2027-01-01, `release`, simulated sound) | |
+|---|---|---|---|---|---|
+| Memory, live, everything opened once | as low as possible, 30 MB as a guide | 82 simulated, 98-116 real (owner's run after 1 h: 116 + 2.7 guard) | live 55, all opened 65, at the end covered 58, closed 60; guard 1.4 | 49, 61, 52, 51; `LIVE=open` 44-46, hidden 27-34 | not yet measured with real sound |
+| Memory while a BRIR is generated, at most | 40 MB | 139 with the window open | 133 | 126, of it 49 was there before | **missed** |
+| Memory, Spatial track with visualizer | below 40 MB | 139-150 | 118 | 96 after all else, 66 alone | **missed** |
+| CPU hidden / in the background | below 0.4% | 0.9% | 0.8% | 0.8-0.9%, 10 M instructions a second | **missed** |
+| CPU open, graph with playback spectrum at 60 fps | below 1% | 7% (2.4% at 10 fps) | 2.9% | 2.6-2.8%, with the room 2.7-3.6 | **missed** |
+| A new room, high / low resolution | as fast as possible | 32 / 14.5 ms | 16 / 12 ms | the same | |
+
+0.3 and 0.3.1b by the same test on the same day, side by side. In percent the CPU has hardly changed, for the clock is lower where there is less to do; in instructions it is a third less.
 
 ### How to work here at the same time as others
 
@@ -116,7 +118,7 @@ The look may now leave the web app's: `tests/mac-page-logic.py` still guards cur
   - 0.3.1b: 41 -> 26 M instructions a second. The timers are one of the run loop's own (dispatch's woke threads, 0.3%); a timer set within the loop no longer rings for a second pass;
     the spectrum by Accelerate's transform and as power all the way (395,000 -> 170,000 a reading); undo writes the state down only after something was done
     (`promise::doings`), not every 5 s (8 M each); one animation object for each shape
-- [ ] **1.10 Spatial** with visualizer below 40 MB: **missed**, 139-150 -> 75-85 MB, in 0.3.1b 66 by the same test that has 112-118 for 0.3 without it
+- [ ] **1.10 Spatial** with visualizer below 40 MB: **missed**, 139-150 -> 75-85 MB, in 0.3.1b 66 (`ONLY=spatial`, where 0.3 had 112-118) or 96 after everything else
   - 0.3.1b: the objects on the stage are a live canvas in cells of 128 pixels, drawn without the GPU; before, all of the page was laid out and compared ten times a second (main thread
     18 -> 6%). The speakers' responses as spectra, 7 MB, lie in a mapped file: the decoder's thread reads them a second ahead (`Fold::set_aside`)
   - What is left: picture of the stage 13-20, GPU 9, twelve speakers' responses as spectra 12, the decoder's stock 4. The next big step would be fewer bytes for the responses
@@ -125,6 +127,9 @@ The look may now leave the web app's: `tests/mac-page-logic.py` still guards cur
   `usage.csv`, each step in `steps.csv`; `JOURNEY=eq`, `room`, `effects`, `spatial`, `settings` or `window` alone. It says what is in the way: not there, out of sight, covered, too small, no answer
   - **Where the next work is**: recording the page for a frame is 15-21 of 25 M instructions with the Effects menu open, also if a button of 50 x 40 pixels fades. Paint only what has changed
   - Answers above 50 ms: undo and the theme (57), the graph's page (50). While it is used memory is at 80-190 MB for moments, mostly two whole pictures of the window
+  - A filter's check box is only 11 points wide: a larger area to click would help. After all journeys 90-100 MB stay for a while, from 57 at the start: who holds them is not looked at yet
+  - It uses only rooms of `target/ash-data`; with others neither the room nor Spatial's speakers can be made
+  - Checks side by side: three at a time at most, and those with memory, time or pictures alone (`closed`, `window`, `motion`, `settings`, `resize`, `usability`). 23 at once made ten of them fail
 
 ### 2. BRIR generation
 
@@ -892,7 +897,8 @@ so **about 43 MB open and 21 covered or closed after step 6**; below 35 open onl
 ### Releases, 2026-12-31
 
 - `crates/mac-app/release.sh` makes `target/dist/MyBRIR-VERSION-arm64.dmg` and its checksum; the version is in `VERSION`, tags are
-  `v0.1.0a`. It fails if a path of this Mac is in the app. Publishing: `gh release create`, account `palipeli`.
+  `v0.1.0a`. It fails if a path of this Mac is in the app. Publishing: `gh release create`, account `palipeli`. The first three were pre-releases, which
+  GitHub does not show beside the code; since 0.3.1b they are full releases, marked as the latest (owner, 2027-01-01).
 - The app is complete in itself (`places.rs`: `Resources/ui`, the factory preset, licences from `tools/licences.py`). Test it like
   that: copied out of the image, under `sandbox-exec` with this folder denied, `MYBRIR_PART=window` and `live`.
 - The blind test's track of `test_suite/` is in the app from the release after 0.1.0a on (owner, 2026-12-31, who has the rights to
