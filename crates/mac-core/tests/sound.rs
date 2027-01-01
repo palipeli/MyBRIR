@@ -151,6 +151,41 @@ fn folded_effects_sound_the_same() {
     }
 }
 
+/// A room of a second and a half with filters that ring, as the owner has it: folded as well, not heard to be, and half as dear.
+#[test]
+fn a_long_room_is_folded_too() {
+    let rate = 48000.0;
+    let mut seed = 3u32;
+    let frames = 70_000;
+    let channel = |_| -> Vec<f32> {
+        (0..frames).map(|i| {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            seed as i32 as f32 / 2147483648.0 * 0.2 * (10f32.powf(-3.0 * i as f32 / 40_000.0) + 2e-4)
+        }).collect()
+    };
+    let room = Arc::new(Brir { name: "long".into(), rate, channels: [0, 1, 2, 3].map(channel), count: 4 });
+    let apo = Arc::new(load_apo("Filter: ON PK Fc 21 Hz Gain -11 dB Q 4\nFilter: ON PK Fc 40 Hz Gain 6 dB Q 6"));
+    let s = Settings { brir: Some(room), apo, limiter: false, ..factory() };
+    let (mut plain, _) = mixer(&s, rate, 512, None).unwrap();
+    let (mut m, mut desk) = mixer(&s, rate, 512, None).unwrap();
+    assert!(desk.rest().unwrap() && desk.folded().is_some_and(|n| n > 60_000), "{:?}", desk.folded());
+    let (mut a, mut b) = (noise(512 * 400), noise(512 * 400));
+    for (mixer, x) in [(&mut plain, &mut a), (&mut m, &mut b)] {
+        let [l, r] = x;
+        l.chunks_mut(512).zip(r.chunks_mut(512)).for_each(|(l, r)| mixer.process(l, r));
+    }
+    // Also while it takes over.
+    for part in 0..400 / 20 {
+        let at = part * 20 * 512..(part + 1) * 20 * 512;
+        let (mut error, mut power) = (0.0f64, 0.0f64);
+        for (x, y) in [0, 1].iter().flat_map(|c| a[*c][at.clone()].iter().zip(&b[*c][at.clone()])) {
+            (error, power) = (error + ((x - y) as f64).powi(2), power + (*x as f64).powi(2));
+        }
+        let db = 10.0 * (error / power).max(1e-30).log10();
+        assert!(db < -100.0, "part {part}: {db:.1} dB");
+    }
+}
+
 /// A change while they are folded is heard from the next block on, and it costs nothing of the sound: each effect of before goes on
 /// with what it has got, those of after begin with what comes, both as they would without any folding.
 #[test]

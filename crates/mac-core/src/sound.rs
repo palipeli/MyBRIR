@@ -148,6 +148,8 @@ pub struct Program {
     compiled: Compiled,
     size: (f64, usize),
     impulse: Option<Impulse>,
+    /// It is a fold: with the next change it goes, and is never changed itself.
+    fixed: bool,
 }
 
 /// New parameters of one op.
@@ -171,7 +173,7 @@ impl Program {
         let doc = json!({ "version": 1, "chain": stages }).to_string();
         let (channels, frames) = impulse.as_ref().map_or((0, 0), |i| ((i.samples.len() / i.frames.max(1)) as i32, i.frames as i32));
         let compiled = compile_program(doc.as_bytes(), rate, channels, frames, -1).ok_or("The chain has an effect that cannot be played.")?;
-        Ok(Program { stages, compiled, size: (rate, block), impulse })
+        Ok(Program { stages, compiled, size: (rate, block), impulse, fixed: false })
     }
 
     /// The effects and the room. `None` while the sound passes unchanged.
@@ -198,7 +200,8 @@ impl Program {
 
     pub fn engine(&self) -> Result<Box<Engine>, String> {
         let samples = self.impulse.as_ref().map_or(&[][..], |i| &i.samples);
-        Engine::new(&self.compiled.bytes, samples, self.size.1).map(Box::new).ok_or_else(|| "The core refused the chain.".into())
+        let make = if self.fixed { Engine::fixed } else { Engine::new };
+        make(&self.compiled.bytes, samples, self.size.1).map(Box::new).ok_or_else(|| "The core refused the chain.".into())
     }
 
     /// From what plays now (`None`: nothing) to `self`.
@@ -234,14 +237,14 @@ impl Program {
 
     /// The same sound from one convolution: all of the effects are linear, and what they do together fits into the
     /// room's own work. `None`: they ring too long for that, or calls are not in step. Below -100 dB from `self`.
-    /// Takes 3 to 20 ms.
+    /// Takes 30 to 70 ms on an efficiency core, for the service's thread.
     pub fn folded(&self) -> Result<Option<Program>, String> {
         let (rate, step) = self.size;
         if !step.is_power_of_two() || step > MAX_FRAMES || self.stages.iter().any(|s| s["type"] == "Limiter") {
             return Ok(None);
         }
-        // What each side gives on both, as long as anything can still be heard of it.
-        let most = (rate as usize).next_multiple_of(step);
+        // What each side gives on both, as long as anything can still be heard of it: the room, and two seconds for filters that ring.
+        let most = (self.room() + 2 * rate as usize).next_multiple_of(step);
         let mut paths: Vec<Vec<f32>> = Vec::with_capacity(4);
         let mut work = Box::new([0.0; MAX_CHANNELS * MAX_FRAMES]);
         for side in 0..2 {
@@ -274,7 +277,7 @@ impl Program {
         let both_ways = paths[1].iter().chain(&paths[2]).any(|&x| x != 0.0);
         paths.iter_mut().for_each(|p| p.truncate(frames));
         let samples: Vec<f32> = if both_ways { paths.concat() } else { [&paths[0][..], &paths[3]].concat() };
-        Program::new(chain::folded(both_ways), Some(Impulse { samples: samples.into(), frames }), rate, step).map(Some)
+        Ok(Some(Program { fixed: true, ..Program::new(chain::folded(both_ways), Some(Impulse { samples: samples.into(), frames }), rate, step)? }))
     }
 
     /// Processor time for a tenth of a second of sound, the best of some tries.

@@ -30,6 +30,7 @@ mod cascade;
 pub mod compiler;
 mod convolver;
 mod fft;
+mod half;
 mod limiter;
 use convolver::Timing;
 
@@ -927,6 +928,8 @@ struct IrOp {
     in_step: bool,
     wet_in: [Vec<f32>; 2],
     wet_out: [Vec<f32>; 2],
+    /// Nothing but the convolution, and never anything else: see `Engine::fixed`.
+    alone: bool,
 }
 
 enum Op {
@@ -1048,7 +1051,22 @@ impl Engine {
     /// `program`: from `compiler::compile_program`. `ir`: its impulse responses, one
     /// channel after the other. `host_block`: see `set_host_block`.
     pub fn new(program: &[u8], ir: &[f32], host_block: usize) -> Option<Engine> {
-        parse_program(program, ir, host_block)
+        parse_program(program, ir, host_block, false)
+    }
+
+    /// For one that nobody will patch, and that may be 100 dB off: a room's late part is kept in half precision, and a convolution in step
+    /// with its calls, without any gain, dry sound or delay, has none of the memory that is only there for changes.
+    pub fn fixed(program: &[u8], ir: &[f32], host_block: usize) -> Option<Engine> {
+        let mut e = parse_program(program, ir, host_block, true)?;
+        for op in &mut e.ops {
+            let Op::Ir { op, .. } = op else { continue };
+            op.alone = op.in_step && op.wet.current == 1.0 && op.dry.current == 0.0 && op.pre_ramp.current == 0.0;
+            if op.alone {
+                (op.pre_delay, op.dry_delay) = Default::default();
+                (op.wet_in, op.wet_out) = Default::default();
+            }
+        }
+        Some(e)
     }
 
     /// Filters the first `frames` of both channels in place.
@@ -1124,7 +1142,7 @@ pub extern "C" fn load_program(byte_len: u32) -> u32 {
     }
     let bytes = unsafe { core::slice::from_raw_parts(core::ptr::addr_of!(PROGRAM) as *const u8, len) };
     let ir = unsafe { core::mem::take(&mut *core::ptr::addr_of_mut!(IR_STAGING)) };
-    match parse_program(bytes, &ir, HOST_BLOCK.load(core::sync::atomic::Ordering::Relaxed)) {
+    match parse_program(bytes, &ir, HOST_BLOCK.load(core::sync::atomic::Ordering::Relaxed), false) {
         Some(engine) => {
             unsafe { ENGINE = Some(engine) };
             0
@@ -1413,7 +1431,8 @@ impl<'a> Reader<'a> {
     }
 }
 
-fn parse_program(bytes: &[u8], ir: &[f32], host_block: usize) -> Option<Engine> {
+/// `half`: see `Engine::fixed`.
+fn parse_program(bytes: &[u8], ir: &[f32], host_block: usize, half: bool) -> Option<Engine> {
     if bytes.len() % 4 != 0 {
         return None;
     }
@@ -1459,6 +1478,8 @@ fn parse_program(bytes: &[u8], ir: &[f32], host_block: usize) -> Option<Engine> 
     for (kind, ch, pofs, pcount) in records {
         let p = params.get(pofs..pofs + pcount)?.to_vec();
         let mut op = build_op(kind, ch, p, sample_rate, &mut ConvolverCtx {
+            half,
+            ir: if flags & 1 != 0 { ir.get(..ir_channels * ir_frames)? } else { &[] },
             ir_channels,
             ir_frames,
             timing,
@@ -1469,14 +1490,6 @@ fn parse_program(bytes: &[u8], ir: &[f32], host_block: usize) -> Option<Engine> 
         ops.push(op);
     }
     let _ = max_frames;
-    if flags & 1 != 0 && ir_channels > 0 && ir_frames > 0 {
-        let ir = ir.get(..ir_channels * ir_frames)?;
-        for op in &mut ops {
-            if let Op::Ir { op, .. } = op {
-                op.convolver.load_ir(ir);
-            }
-        }
-    }
     let tail_frames = ops.iter().map(Op::tail_frames).max().unwrap_or(0);
     let runs = Run::all(&ops);
     let work = Box::new(Work {
@@ -1494,7 +1507,9 @@ impl<'a> Reader<'a> {
     }
 }
 
-struct ConvolverCtx {
+struct ConvolverCtx<'a> {
+    ir: &'a [f32],
+    half: bool,
     ir_channels: usize,
     ir_frames: usize,
     timing: Timing,
@@ -1606,7 +1621,7 @@ fn build_op(kind: u32, ch: i32, p: Vec<f64>, fs: f64, ctx: &mut ConvolverCtx) ->
             }
             let paths = topology_paths(ctx.topology, ctx.ir_channels, 2, 2)?;
             let convolver =
-                Convolver::new(ctx.ir_channels, ctx.ir_frames, ctx.timing, paths);
+                Convolver::new(ctx.ir, ctx.ir_channels, ctx.ir_frames, ctx.timing, paths, ctx.half);
             let latency = ctx.timing.latency();
             let pre_len = (fs * 0.5).ceil() as usize + 1;
             let wet = 10.0f64.powf(p[0] / 20.0);
@@ -1629,6 +1644,7 @@ fn build_op(kind: u32, ch: i32, p: Vec<f64>, fs: f64, ctx: &mut ConvolverCtx) ->
                     in_step: matches!(ctx.timing, Timing::InStep(_)),
                     wet_in: [vec![0.0; MAX_FRAMES], vec![0.0; MAX_FRAMES]],
                     wet_out: [vec![0.0; MAX_FRAMES], vec![0.0; MAX_FRAMES]],
+                    alone: false,
                 },
             })
         }
@@ -2519,6 +2535,9 @@ impl IrOp {
                 }
             }
             return;
+        }
+        if self.alone {
+            return self.convolver.process_in_step(&mut left[..frames], &mut right[..frames]);
         }
         let delay = self.pre_ramp.current;
         let zero_pre_delay = self.pre_ramp.remaining == 0 && delay == 0.0 && frames <= self.pre_len;

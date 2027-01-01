@@ -307,9 +307,27 @@ pub(crate) unsafe fn buffers<'a>(list: NonNull<AudioBufferList>) -> &'a [AudioBu
     std::slice::from_raw_parts(std::ptr::addr_of!((*list).mBuffers) as *const AudioBuffer, (*list).mNumberBuffers as usize)
 }
 
+/// The highest sample, taken sixteen at a time.
+fn highest(x: &[f32]) -> f32 {
+    let (blocks, rest) = x.as_chunks::<16>();
+    let mut most = [0f32; 16];
+    let larger = |m: &mut f32, x: &f32| *m = if x.abs() > *m { x.abs() } else { *m };
+    blocks.iter().for_each(|b| most.iter_mut().zip(b).for_each(|(m, x)| larger(m, x)));
+    rest.iter().zip(&mut most).for_each(|(x, m)| larger(m, x));
+    most.iter().fold(0.0, |a, b| a.max(*b))
+}
+
 /// # Safety
 /// `outs` are a callback's output buffers.
 pub(crate) unsafe fn write_out(outs: &[AudioBuffer], left: &[f32], right: &[f32]) {
+    // Nearly every device: two channels, one after the other, as many as there are.
+    if let [b] = outs {
+        if b.mNumberChannels == 2 && !b.mData.is_null() && b.mDataByteSize as usize == 8 * left.len() && left.len() == right.len() {
+            let data = std::slice::from_raw_parts_mut(b.mData as *mut [f32; 2], left.len());
+            data.iter_mut().zip(left.iter().zip(right)).for_each(|(to, (l, r))| *to = [*l, *r]);
+            return;
+        }
+    }
     // The first two channels of the device, whether they share a buffer or not; the rest is silent.
     let mut channel = 0;
     for b in outs {
@@ -375,7 +393,6 @@ unsafe extern "C-unwind" fn callback(
         None
     } else if let Some(queue) = queue {
         let want = frames * *channels;
-        let held = &mut held[..want];
         let ready = queue.slots();
         stats.waiting.fetch_add((ready / *channels) as u64, Relaxed);
         stats.waiting_most.fetch_max((ready / *channels) as u64, Relaxed);
@@ -397,17 +414,17 @@ unsafe extern "C-unwind" fn callback(
                 (*least, *reads) = (usize::MAX, 0);
             }
         }
-        held.fill(0.0);
-        if *flowing {
-            match queue.read_chunk(want) {
-                Ok(chunk) => {
-                    let (a, b) = chunk.as_slices();
-                    held[..a.len()].copy_from_slice(a);
-                    held[a.len()..].copy_from_slice(b);
-                    chunk.commit_all();
-                }
-                Err(_) => {
-                    *flowing = false;
+        let held = &mut held[..want];
+        match queue.read_chunk(want) {
+            Ok(chunk) if *flowing => {
+                let (a, b) = chunk.as_slices();
+                held[..a.len()].copy_from_slice(a);
+                held[a.len()..].copy_from_slice(b);
+                chunk.commit_all();
+            }
+            _ => {
+                held.fill(0.0);
+                if std::mem::take(flowing) {
                     stats.gaps.fetch_add(1, Relaxed);
                 }
             }
@@ -418,7 +435,7 @@ unsafe extern "C-unwind" fn callback(
             .map(|b| (std::slice::from_raw_parts(b.mData as *const f32, b.mDataByteSize as usize / 4), b.mNumberChannels as usize))
     };
     if let Some((data, channels)) = data {
-        let peak = data.iter().fold(0f32, |m, x| m.max(x.abs()));
+        let peak = highest(data);
         if peak == 0.0 {
             stats.silent.fetch_add(1, Relaxed);
         }
@@ -448,4 +465,42 @@ unsafe extern "C-unwind" fn callback(
     stats.ticks.fetch_add(took, Relaxed);
     stats.slowest.fetch_max(took, Relaxed);
     0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_highest_sample_is_found_anywhere() {
+        for n in [0usize, 1, 15, 16, 17, 1024, 1027] {
+            for at in [0, n / 2, n.saturating_sub(1)] {
+                let mut x: Vec<f32> = (0..n).map(|i| ((i * 37) % 100) as f32 / -200.0).collect();
+                if n > 0 {
+                    x[at] = -0.75;
+                }
+                assert_eq!(highest(&x), x.iter().fold(0f32, |m, x| m.max(x.abs())), "{n}, {at}");
+            }
+        }
+    }
+
+    /// Two channels in one buffer, as most devices have them, in two buffers, and more than two.
+    #[test]
+    fn both_sides_go_to_the_first_two_channels() {
+        let (l, r): (Vec<f32>, Vec<f32>) = ((0..8).map(|i| i as f32).collect(), (0..8).map(|i| -(i as f32)).collect());
+        for (channels, buffers) in [(2u32, 1usize), (1, 2), (4, 1), (1, 1)] {
+            let mut data = vec![vec![9f32; 8 * channels as usize]; buffers];
+            let outs: Vec<AudioBuffer> = data.iter_mut().map(|d| AudioBuffer { mNumberChannels: channels, mDataByteSize: 4 * d.len() as u32, mData: d.as_mut_ptr().cast() }).collect();
+            // SAFETY: the buffers are as large as they say.
+            unsafe { write_out(&outs, &l, &r) };
+            let of = |c: usize, f: usize| data[c / channels as usize][f * channels as usize + c % channels as usize];
+            for f in 0..8 {
+                assert_eq!(of(0, f), l[f]);
+                if channels as usize * buffers > 1 {
+                    assert_eq!(of(1, f), r[f]);
+                }
+                (2..channels as usize * buffers).for_each(|c| assert_eq!(of(c, f), 0.0));
+            }
+        }
+    }
 }

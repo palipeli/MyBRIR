@@ -8,6 +8,7 @@
 //! Layout: element pairs (re, im) of `V`, four bins each. Four of them are a cell of 16
 //! bins, where vector j, lane i holds place 4 i + j of the scrambled order.
 
+use crate::half::{self, H};
 pub use v::V;
 
 #[cfg(any(all(target_arch = "wasm32", target_feature = "simd128"), target_arch = "aarch64"))]
@@ -67,6 +68,11 @@ mod v {
     pub fn nmadd_relaxed(a: V, b: V, c: V) -> V {
         f32x4_relaxed_nmadd(a, b, c)
     }
+    /// No further from 0 than `most`.
+    #[inline(always)]
+    pub fn within(a: V, most: f32) -> V {
+        f32x4_pmax(f32x4_pmin(a, f32x4_splat(most)), f32x4_splat(-most))
+    }
     #[inline(always)]
     pub fn reverse(a: V) -> V {
         i32x4_shuffle::<3, 2, 1, 0>(a, a)
@@ -119,6 +125,9 @@ mod v {
     }
     pub fn nmadd(a: V, b: V, c: V) -> V {
         each(|i| c[i] - a[i] * b[i])
+    }
+    pub fn within(a: V, most: f32) -> V {
+        each(|i| a[i].clamp(-most, most))
     }
     pub fn reverse(a: V) -> V {
         [a[3], a[2], a[1], a[0]]
@@ -333,62 +342,84 @@ macro_rules! kernels {
             }
         }
 
-        /// `a` = sum of x h.0 and `c` = sum of x h.1 over all `terms`: offsets of the
-        /// spectra in `x` and of the interleaved pairs of spectra in `h`.
-        /// Tiled over L1-resident `TILE` chunks, 2 terms per pass (matches E-core & P-core
-        /// stream prefetchers), with first-pair zero-init hoisted to avoid `fill` + first load.
+        /// Takes the newest spectrum of the input in `z` into `s`, in the place of the oldest, and leaves the sums of all products: with
+        /// A in `z`, with C in `c`.
         $(#[$feature])?
         #[allow(unused_unsafe)]
-        fn $products(a: &mut [V], c: &mut [V], x: &[V], h: &[[V; 4]], terms: &[(usize, usize)]) {
-            const TILE: usize = 64;
+        fn $products(z: &mut [V], c: &mut [V], s: &mut Spectra) {
             /// Pairs side by side: a sum waits some cycles for each of its products, others go on meanwhile.
             const SIDE: usize = 4;
-            /// Terms added in one go.
-            const TERMS: usize = 4;
-            let pairs = a.len() / 2;
-            assert!(c.len() == a.len() && pairs % SIDE == 0);
-            for &(xo, ho) in terms {
-                assert!(xo + 2 * pairs <= x.len() && ho + pairs <= h.len());
-            }
-            if terms.is_empty() {
-                a.fill(zero());
-                c.fill(zero());
-                return;
-            }
-            let (ap, cp) = (a.as_mut_ptr(), c.as_mut_ptr());
-            for start in (0..pairs).step_by(TILE) {
-                let end = (start + TILE).min(pairs);
-                for (pass, terms) in terms.chunks(TERMS).enumerate() {
-                    for i in (start..end).step_by(SIDE) {
-                        // SAFETY: i + SIDE <= pairs, checked for every term above.
-                        unsafe {
-                            let mut s = [[zero(); 4]; SIDE];
-                            if pass > 0 {
+            /// Tiles ahead that are fetched.
+            const AHEAD: usize = 2;
+            let (pairs, full, late) = (z.len() / 2, s.full, s.late);
+            assert!(c.len() == z.len() && pairs % TILE == 0 && full + late > 0);
+            assert!(s.ir.len() == pairs * full && s.input.len() == pairs * full && s.late_ir.len() == pairs * late / 2 && s.late_input.len() == pairs * late / 2);
+            let (slot, late_slot) = (s.turn % full.max(1), s.turn % late.max(1));
+            s.turn += 1;
+            let (into, back) = (v::splat(INTO), v::splat(s.back));
+            let (zp, cp) = (z.as_mut_ptr() as *mut [V; 2], c.as_mut_ptr() as *mut [V; 2]);
+            for tile in 0..pairs / TILE {
+                // SAFETY (all of it): within the lengths that were just looked at.
+                unsafe {
+                    let (x, h) = (s.input.as_mut_ptr().add(tile * full * TILE), s.ir.as_ptr().add(tile * full * TILE));
+                    let (lx, lh) = (s.late_input.as_mut_ptr().add(tile * late * TILE / 2), s.late_ir.as_ptr().add(tile * late * TILE / 2));
+                    half::fetch(x.wrapping_add(AHEAD * full * TILE), full * TILE);
+                    half::fetch(h.wrapping_add(AHEAD * full * TILE), full * TILE);
+                    half::fetch(lx.wrapping_add(AHEAD * late * TILE / 2), late * TILE / 2);
+                    half::fetch(lh.wrapping_add(AHEAD * late * TILE / 2), late * TILE / 2);
+                    let new = zp.add(tile * TILE);
+                    if late > 0 {
+                        // The oldest of the first ones goes on in half precision.
+                        let old = if full > 0 { x.add(slot * TILE) } else { new };
+                        for k in 0..TILE / 2 {
+                            let ([a, b], [c, d]) = (*old.add(2 * k), *old.add(2 * k + 1));
+                            let low = |x: V| v::within(v::mul(x, into), 65504.0);
+                            *lx.add(late_slot * TILE / 2 + k) = [half::narrow(low(a), low(c)), half::narrow(low(b), low(d))];
+                        }
+                    }
+                    let mut sums = [[zero(); 4]; TILE];
+                    if full > 0 {
+                        for k in 0..TILE {
+                            *x.add(slot * TILE + k) = *new.add(k);
+                        }
+                        for (at, sums) in sums.chunks_exact_mut(SIDE).enumerate() {
+                            let mut q = [[zero(); 4]; SIDE];
+                            for part in 0..full {
+                                let from = if slot >= part { slot - part } else { slot + full - part };
+                                let (x, h) = (x.add(from * TILE + at * SIDE), h.add(part * TILE + at * SIDE));
                                 for k in 0..SIDE {
-                                    let (re, im) = (2 * (i + k), 2 * (i + k) + 1);
-                                    s[k] = [*ap.add(re), *ap.add(im), *cp.add(re), *cp.add(im)];
+                                    let ([re, im], [ar, ai, cr, ci], [s0, s1, s2, s3]) = (*x.add(k), *h.add(k), q[k]);
+                                    let (s0, s1, s2, s3) = ($madd(re, ar, s0), $madd(re, ai, s1), $madd(re, cr, s2), $madd(re, ci, s3));
+                                    q[k] = [$nmadd(im, ai, s0), $madd(im, ar, s1), $nmadd(im, ci, s2), $madd(im, cr, s3)];
                                 }
                             }
-                            for &(xo, ho) in terms {
-                                let (xp, hp) = (x.as_ptr().add(xo), h.as_ptr().add(ho + i));
-                                for k in (0..SIDE).step_by(2) {
-                                    // The first products of two pairs, then the second ones, which wait for them.
-                                    let ((rr, ri), (qr, qi)) = ((2 * (i + k), 2 * (i + k) + 1), (2 * (i + k) + 2, 2 * (i + k) + 3));
-                                    let (r, q) = ((*xp.add(rr), *xp.add(ri)), (*xp.add(qr), *xp.add(qi)));
-                                    let ([ar, ai, cr, ci], [br, bi, dr, di]) = (*hp.add(k), *hp.add(k + 1));
-                                    let [s0, s1, s2, s3] = s[k];
-                                    let [t0, t1, t2, t3] = s[k + 1];
-                                    let (s0, s1, s2, s3) = ($madd(r.0, ar, s0), $madd(r.0, ai, s1), $madd(r.0, cr, s2), $madd(r.0, ci, s3));
-                                    let (t0, t1, t2, t3) = ($madd(q.0, br, t0), $madd(q.0, bi, t1), $madd(q.0, dr, t2), $madd(q.0, di, t3));
-                                    s[k] = [$nmadd(r.1, ai, s0), $madd(r.1, ar, s1), $nmadd(r.1, ci, s2), $madd(r.1, cr, s3)];
-                                    s[k + 1] = [$nmadd(q.1, bi, t0), $madd(q.1, br, t1), $nmadd(q.1, di, t2), $madd(q.1, dr, t3)];
+                            sums.copy_from_slice(&q);
+                        }
+                    }
+                    if late > 0 {
+                        for (at, sums) in sums.chunks_exact_mut(SIDE).enumerate() {
+                            let mut q = [[zero(); 4]; SIDE];
+                            for part in 0..late {
+                                let from = if late_slot >= part { late_slot - part } else { late_slot + late - part };
+                                let (x, h) = (lx.add((from * TILE + at * SIDE) / 2), lh.add((part * TILE + at * SIDE) / 2));
+                                for k in 0..SIDE / 2 {
+                                    let ([re, im], [ar, ai, cr, ci]) = (*x.add(k), *h.add(k));
+                                    let [s0, s1, s2, s3] = q[2 * k];
+                                    let (s0, s1, s2, s3) = (half::madd_low(re, ar, s0), half::madd_low(re, ai, s1), half::madd_low(re, cr, s2), half::madd_low(re, ci, s3));
+                                    q[2 * k] = [half::nmadd_low(im, ai, s0), half::madd_low(im, ar, s1), half::nmadd_low(im, ci, s2), half::madd_low(im, cr, s3)];
+                                    let [s0, s1, s2, s3] = q[2 * k + 1];
+                                    let (s0, s1, s2, s3) = (half::madd_high(re, ar, s0), half::madd_high(re, ai, s1), half::madd_high(re, cr, s2), half::madd_high(re, ci, s3));
+                                    q[2 * k + 1] = [half::nmadd_high(im, ai, s0), half::madd_high(im, ar, s1), half::nmadd_high(im, ci, s2), half::madd_high(im, cr, s3)];
                                 }
                             }
-                            for k in 0..SIDE {
-                                let (re, im) = (2 * (i + k), 2 * (i + k) + 1);
-                                [*ap.add(re), *ap.add(im), *cp.add(re), *cp.add(im)] = s[k];
+                            for (s, q) in sums.iter_mut().zip(q) {
+                                *s = core::array::from_fn(|i| $madd(q[i], back, s[i]));
                             }
                         }
+                    }
+                    for (k, [ar, ai, cr, ci]) in sums.into_iter().enumerate() {
+                        *new.add(k) = [ar, ai];
+                        *cp.add(tile * TILE + k) = [cr, ci];
                     }
                 }
             }
@@ -420,8 +451,56 @@ pub fn inverse(z: &mut [V], tw: &Twiddles) {
     choose!(inverse_plain, inverse_relaxed, z, tw)
 }
 
-pub fn products(a: &mut [V], c: &mut [V], x: &[V], h: &[[V; 4]], terms: &[(usize, usize)]) {
-    choose!(products_plain, products_relaxed, a, c, x, h, terms)
+pub fn products(z: &mut [V], c: &mut [V], s: &mut Spectra) {
+    choose!(products_plain, products_relaxed, z, c, s)
+}
+
+/// Pairs of vectors, four bins each, that are worked on in one go.
+const TILE: usize = 8;
+
+/// What spectra of the input are multiplied with in half precision: that of any sound below 39 dB over full scale fits in.
+const INTO: f32 = 1.0 / 64.0;
+
+/// The spectra of a stage. For each tile of bins those of all partitions lie one after the other, so a run reads straight stretches of
+/// memory, which are on their way before they are needed.
+pub struct Spectra {
+    /// Partitions in single precision, and those after them in half.
+    full: usize,
+    late: usize,
+    /// Of the room, as pairs of A and C, and of the input.
+    ir: Vec<[V; 4]>,
+    late_ir: Vec<[H; 4]>,
+    input: Vec<[V; 2]>,
+    late_input: Vec<[H; 2]>,
+    /// Takes the scales of the late ones back.
+    back: f32,
+    /// Runs so far.
+    turn: usize,
+}
+
+impl Spectra {
+    /// `all`: pairs of A and C of each partition.
+    pub fn new(all: &[Vec<[V; 4]>], full: usize) -> Spectra {
+        let (pairs, late) = (all[0].len(), all.len() - full);
+        let most = all[full..].iter().flatten().flatten().flat_map(|x| v::array(*x)).fold(1e-20f32, |m, x| m.max(x.abs()));
+        // As large as fits, for the sake of the small ones.
+        let up = 2f32.powi((4096.0 / most).log2().floor().min(100.0) as i32);
+        let (mut ir, mut late_ir) = (Vec::with_capacity(pairs * full), Vec::with_capacity(pairs * late / 2));
+        for tile in (0..pairs).step_by(TILE) {
+            all[..full].iter().for_each(|p| ir.extend_from_slice(&p[tile..tile + TILE]));
+            for p in &all[full..] {
+                late_ir.extend(p[tile..tile + TILE].chunks_exact(2).map(|two| -> [H; 4] { core::array::from_fn(|i| half::narrow(v::mul(two[0][i], v::splat(up)), v::mul(two[1][i], v::splat(up)))) }));
+            }
+        }
+        Spectra { full, late, ir, late_ir, input: vec![[zero(); 2]; pairs * full], late_input: vec![[half::zero(); 2]; pairs * late / 2], back: 1.0 / (up * INTO), turn: 0 }
+    }
+
+    /// Forgets the input.
+    pub fn clear(&mut self) {
+        self.input.fill([zero(); 2]);
+        self.late_input.fill([half::zero(); 2]);
+        self.turn = 0;
+    }
 }
 
 /// `a[k] += conj(c[-k])`. In scrambled order -k is the place of k counted from the other

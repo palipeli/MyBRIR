@@ -8,6 +8,12 @@ use crate::{apps::Owners, deck::{Deck, Feed}, follow::{App, Apps, Capture, Event
 
 impl Process for Mixer {
     fn process(&mut self, input: &[f32], channels: usize, left: &mut [f32], right: &mut [f32]) {
+        if channels == 2 {
+            // With vectors, which the other way is not.
+            let pairs = input.as_chunks::<2>().0.iter();
+            pairs.zip(&mut *left).zip(&mut *right).for_each(|((frame, l), r)| [*l, *r] = *frame);
+            return Mixer::process(self, left, right);
+        }
         let second = (channels > 1) as usize;
         for ((frame, l), r) in input.chunks_exact(channels).zip(&mut *left).zip(&mut *right) {
             (*l, *r) = (frame[0], frame[second]);
@@ -23,6 +29,8 @@ pub struct Real {
     tell: Tell,
     watch: Watch,
     owners: Owners,
+    /// At the last look at the route sound came in: so somebody plays, and is allowed to be heard.
+    sounds: bool,
 }
 
 impl Real {
@@ -38,7 +46,7 @@ impl Real {
             Notice::Playing => Event::Playing,
             Notice::Restarted => Event::Restarted,
         }));
-        Real { guard: Guard::default(), known: None, tell, watch, owners: Owners::default() }
+        Real { guard: Guard::default(), known: None, tell, watch, owners: Owners::default(), sounds: false }
     }
 }
 
@@ -55,7 +63,7 @@ impl System for Real {
         if let Some((p, at)) = self.known {
             // Taken away while it plays, only silence comes, which is told anyway.
             let good = if p == Permission::Granted { 10_000 } else { 900 };
-            if at.elapsed() < Duration::from_millis(good) {
+            if at.elapsed() < Duration::from_millis(good) || self.sounds && p == Permission::Granted {
                 return p;
             }
         }
@@ -85,8 +93,9 @@ impl System for Real {
         Ok(Output { id: d.id, uid: d.uid, name: d.name, rate: d.rate })
     }
 
+    /// All processes are asked only while nothing is heard: some dozen questions to another process, and this is looked at every second or two.
     fn others_play(&mut self, apps: &Apps) -> bool {
-        self.owners.plays(&self.own(), apps)
+        std::mem::take(&mut self.sounds) || self.owners.plays(&self.own(), apps)
     }
 
     fn outdated(&mut self, Opened(_, _, named): &Opened, apps: &Apps) -> bool {
@@ -126,10 +135,14 @@ impl System for Real {
     }
 
     fn pulse(&mut self, Opened(route, after, _): &mut Opened) -> Pulse {
-        pulse(route, *after)
+        let p = pulse(route, *after);
+        self.sounds = p.peak > 0.0;
+        p
     }
 
     fn guard(&mut self, uid: Option<&str>) -> Result<(), String> {
+        // Closed: what was heard says nothing about now.
+        self.sounds &= uid.is_some();
         self.guard.set(uid)
     }
 

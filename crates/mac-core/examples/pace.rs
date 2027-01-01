@@ -1,6 +1,6 @@
 //! What the sound costs at the pace of a device, with the wakeups and cold caches that `fold` leaves out: percent of a core
 //! and cycles a frame, of the audio thread alone, user and system. No sound, no device.
-//! `cargo run --release -p mac-core --example pace [BLOCK] [SECONDS]`
+//! `cargo run --release -p mac-core --example pace [BLOCK] [SECONDS]`. `PRESET=FILE ROOM=FILE.wav`: with these, not the project's own.
 
 use std::{sync::Arc, time::{Duration, Instant}};
 
@@ -39,9 +39,9 @@ fn main() {
     if std::env::var_os("REALTIME").is_some() {
         realtime(step);
     }
-    let read = |start: &str| std::fs::read_dir("test_suite").unwrap().map(|f| f.unwrap().path()).find(|p| p.file_name().unwrap().to_str().unwrap().starts_with(start)).unwrap();
-    let preset = Arc::new(load_preset(&std::fs::read_to_string(read("Michelle")).unwrap()).unwrap());
-    let room = Arc::new(Brir::from_wav("reference", &std::fs::read(read("BRIR")).unwrap()).unwrap());
+    let read = |own: &str, start: &str| std::env::var_os(own).map(Into::into).unwrap_or_else(|| std::fs::read_dir("test_suite").unwrap().map(|f| f.unwrap().path()).find(|p| p.file_name().unwrap().to_str().unwrap().starts_with(start)).unwrap());
+    let preset = Arc::new(load_preset(&std::fs::read_to_string(read("PRESET", "Michelle")).unwrap()).unwrap());
+    let room = Arc::new(Brir::from_wav("reference", &std::fs::read(read("ROOM", "BRIR")).unwrap()).unwrap());
     let (mut seed, mut low) = (7u32, 0.0f32);
     let noise: Vec<f32> = (0..48000 + 512).map(|i| {
         seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
@@ -51,7 +51,8 @@ fn main() {
     }).collect();
     let all = Settings { preset, brir: Some(room), gain_db: -12.0, ..Default::default() };
     let off = Settings { on: false, limiter: false, ..Default::default() };
-    let cases: [(&str, Option<Settings>, bool); 6] = [
+    let cases: [(&str, Option<Settings>, bool); 7] = [
+        ("as it is, room, limiter", Some(all.clone()), false),
         ("waking only", None, false),
         ("nothing on", Some(off.clone()), false),
         ("limiter only", Some(Settings { limiter: true, ..off }), false),
@@ -65,7 +66,9 @@ fn main() {
             let (m, mut d) = mixer(&s, 48000.0, step, None).unwrap();
             if fold {
                 d.rest().unwrap();
-                assert!(d.folded().is_some(), "not worth folding");
+                if d.folded().is_none() {
+                    println!("{name}: not folded");
+                }
             }
             desk = Some(d);
             m

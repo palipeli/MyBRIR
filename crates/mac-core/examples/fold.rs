@@ -1,5 +1,5 @@
 //! What a chain costs, and folded into one convolution: cycles a frame, on a fast and on an efficiency core, and how far
-//! the two are apart. `cargo run --release -p mac-core --example fold [BLOCK]`
+//! the two are apart. `cargo run --release -p mac-core --example fold [BLOCK]`. `PRESET=FILE ROOM=FILE.wav`: with these.
 
 use std::sync::Arc;
 
@@ -21,9 +21,9 @@ fn main() {
         fn pthread_set_qos_class_self_np(class: u32, priority: i32) -> i32;
     }
     let step: usize = std::env::args().nth(1).map_or(512, |s| s.parse().expect("frames"));
-    let read = |start: &str| std::fs::read_dir("test_suite").unwrap().map(|f| f.unwrap().path()).find(|p| p.file_name().unwrap().to_str().unwrap().starts_with(start)).unwrap();
-    let preset = Arc::new(load_preset(&std::fs::read_to_string(read("Michelle")).unwrap()).unwrap());
-    let room = Arc::new(Brir::from_wav("reference", &std::fs::read(read("BRIR")).unwrap()).unwrap());
+    let read = |own: &str, start: &str| std::env::var_os(own).map(Into::into).unwrap_or_else(|| std::fs::read_dir("test_suite").unwrap().map(|f| f.unwrap().path()).find(|p| p.file_name().unwrap().to_str().unwrap().starts_with(start)).unwrap());
+    let preset = Arc::new(load_preset(&std::fs::read_to_string(read("PRESET", "Michelle")).unwrap()).unwrap());
+    let room = Arc::new(Brir::from_wav("reference", &std::fs::read(read("ROOM", "BRIR")).unwrap()).unwrap());
     let seconds = 20;
     let mut seed = 7u32;
     let noise: Vec<f32> = (0..2 * 48000).map(|_| {
