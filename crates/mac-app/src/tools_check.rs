@@ -1,5 +1,5 @@
 //! Checks of what came with 0.4: the headphones beside the graph, typing in fields, and the strength and range of Auto EQ. Mouse and keys
-//! are real events of AppKit, as far as the window is concerned. `MYBRIR_PART=headphones`, `typing`, `autoeq`, `capture`.
+//! are real events of AppKit, as far as the window is concerned. `MYBRIR_PART=headphones`, `typing`, `autoeq`, `capture`, `smooth`, `icons`.
 
 use std::{sync::atomic::Ordering::Relaxed, time::{Duration, Instant}};
 
@@ -494,4 +494,215 @@ pub fn capture(app: &NSApplication, view: &PageView, dir: &str, other: &Simulate
     click(app, view, "#liveInputToggleBtn");
     check(until(2.0, &|| status() == "Not capturing"), status());
     println!("     {:.1} MB", usage().1);
+}
+
+/// Lists that are scrolled as by a trackpad and by a mouse wheel, and the menus that open under the pointer: how even, how soon, how dear.
+pub fn smooth(app: &NSApplication, view: &PageView, _: &str, check: Check) {
+    use crate::{threads::Threads, window::FRAMES};
+    page(view, || id("libFactoryBtn").call("click", &[])).ok();
+    view.run();
+    crate::system::seen(view, true, true);
+    wait(app, 2.5);
+    let middle = |v: &mut Vec<f64>, share: f64| {
+        v.sort_by(f64::total_cmp);
+        v.get(((v.len() as f64 * share) as usize).min(v.len().saturating_sub(1))).copied().unwrap_or(0.0)
+    };
+    // ---- A trackpad: 120 events a second, always the same way.
+    // `SECONDS`: longer, for a profile.
+    let long = std::env::var("SECONDS").ok().and_then(|s| s.parse::<f64>().ok()).unwrap_or(2.0);
+    let scroll = |name: &str, over: &str| {
+        let (x, y) = page(view, || centre(&first(over)));
+        real(view, E::MouseMoved, (x, y));
+        wait(app, 0.5);
+        // Whatever it is that can be scrolled there.
+        let list = page(view, || {
+            let mut at = document().call("elementFromPoint", &[x.into(), y.into()]).unwrap_or_default();
+            while at.is_truthy() && at.get("scrollHeight").number() < at.get("clientHeight").number() + 40.0 {
+                at = at.get("parentElement");
+            }
+            at
+        });
+        let at = || page(view, || list.get("scrollTop").number());
+        let (from, threads, begun) = (at(), Threads::now(), Instant::now());
+        FRAMES.set(Some(Vec::new()));
+        let (mut sent, mut places) = (0u32, vec![(0.0, from)]);
+        let mut seen = 0;
+        println!("({name})");
+        while begun.elapsed().as_secs_f64() < long {
+            while (sent as f64) < begun.elapsed().as_secs_f64() * 120.0 {
+                // A second down, a second up again.
+                wheel(view, x, y, if begun.elapsed().as_secs_f64() % 2.0 < 1.0 { -6.0 } else { 6.0 });
+                sent += 1;
+            }
+            wait(app, 0.001);
+            let n = FRAMES.with_borrow(|f| f.as_ref().map_or(0, Vec::len));
+            if n > seen {
+                seen = n;
+                places.push((begun.elapsed().as_secs_f64(), at()));
+            }
+        }
+        let cost = Threads::now().since(&threads);
+        let frames = FRAMES.take().unwrap_or_default();
+        let mut took: Vec<f64> = frames.iter().map(|f| f.1 * 1e3).collect();
+        let late = frames.windows(2).filter(|w| (w[1].0 - w[0].0).as_secs_f64() > 0.025).count();
+        // How uneven the steps are, against the mean of them.
+        let steps: Vec<f64> = places.windows(2).filter(|w| w[1].0 > 0.2 && w[1].0 < 0.9).map(|w| (w[1].1 - w[0].1).abs()).collect();
+        let mean = steps.iter().sum::<f64>() / steps.len().max(1) as f64;
+        let uneven = (steps.iter().map(|s| (s - mean).powi(2)).sum::<f64>() / steps.len().max(1) as f64).sqrt() / mean.max(1e-9);
+        let far = places.iter().fold(0f64, |m, p| m.max((p.1 - from).abs()));
+        println!("     {name}: {:.0} frames a second, {late} gaps; {:.1} ms in the middle, {:.1} for nine of ten, {:.1} at most; steps of {mean:.1} px, uneven by {:.0}%; {cost}",
+            frames.len() as f64 / long, middle(&mut took, 0.5), middle(&mut took, 0.9), middle(&mut took, 1.0), 100.0 * uneven);
+        check(far > 200.0, format!("{name} went {far:.0} px"));
+    };
+    scroll("the list of filters", "#effeTuneWorkbenchContainer");
+    click(app, view, "[data-drawer=headphones]");
+    wait(app, 0.6);
+    scroll("the headphones", "#hpList");
+    click(app, view, "#settingsBtn");
+    wait(app, 0.8);
+    scroll("the settings", ".set-body");
+    click(app, view, "#settingsClose");
+    wait(app, 0.6);
+    // ---- A mouse: a few lines at once, then nothing. It is to go there, not to jump.
+    // ---- The menus: from the pointer's arrival to all of it on the screen, and from one to the next.
+    let shown = |name: &str| page(view, || !id(name).get("classList").call("contains", &["hidden".into()]).unwrap_or_default().is_truthy());
+    let hover = |button: &str, pop: &str, what: &str| {
+        let to = page(view, || centre(&id(button)));
+        let (threads, begun) = (Threads::now(), Instant::now());
+        FRAMES.set(Some(Vec::new()));
+        real(view, E::MouseMoved, to);
+        while !shown(pop) && begun.elapsed().as_secs_f64() < 2.0 {
+            wait(app, 0.001);
+        }
+        let opens = begun.elapsed().as_secs_f64() * 1e3;
+        // Until nothing is drawn any more.
+        let mut last = Instant::now();
+        let mut n = 0;
+        while last.elapsed().as_secs_f64() < 0.15 && begun.elapsed().as_secs_f64() < 3.0 {
+            wait(app, 0.005);
+            let now = FRAMES.with_borrow(|f| f.as_ref().map_or(0, Vec::len));
+            if now > n {
+                (n, last) = (now, Instant::now());
+            }
+        }
+        let frames = FRAMES.take().unwrap_or_default();
+        let done = frames.last().map_or(0.0, |f| (f.0 - begun).as_secs_f64() * 1e3 + f.1 * 1e3);
+        let first = frames.iter().find(|f| (f.0 - begun).as_secs_f64() * 1e3 >= opens - 1.0).map_or(0.0, |f| (f.0 - begun).as_secs_f64() * 1e3 + f.1 * 1e3);
+        println!("     {what}: open after {opens:.0} ms, seen after {first:.0}, done after {done:.0}; {} frames, {:.1} ms at most; {}", frames.len(), frames.iter().fold(0f64, |m, f| m.max(f.1 * 1e3)), Threads::now().since(&threads));
+        (opens, first)
+    };
+    // The left end of the graph: none of them reaches so far.
+    let away = || real(view, E::MouseMoved, page(view, || {
+        let r = id("frCanvas").call("getBoundingClientRect", &[]).unwrap_or_default();
+        (r.get("left").number() + 30.0, r.get("bottom").number() - 30.0)
+    }));
+    away();
+    wait(app, 1.0);
+    hover("displayPopoverBtn", "displayPopover", "the first menu");
+    hover("sumPopoverBtn", "sumPopover", "the next one");
+    hover("effetunePopoverBtn", "effetunePopover", "the effects");
+    away();
+    let begun = Instant::now();
+    while shown("effetunePopover") && begun.elapsed().as_secs_f64() < 3.0 {
+        wait(app, 0.001);
+    }
+    println!("     it closes {:.0} ms after the pointer has gone", begun.elapsed().as_secs_f64() * 1e3);
+    wait(app, 1.0);
+}
+
+/// Every icon on every page can be seen: some of its pixels differ clearly from what is around it. On the accent's buttons outlined ones were
+/// not there at all (the owner's picture of 2027-01-01).
+pub fn icons(app: &NSApplication, view: &PageView, dir: &str, check: Check) {
+    let light = |p: [f64; 3]| {
+        let c = p.map(|x| if x <= 0.04045 { x / 12.92 } else { ((x + 0.055) / 1.055).powf(2.4) });
+        0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+    };
+    let set = |name: &str, to: &str| {
+        page(view, || {
+            id(name).set("value", to);
+            for kind in ["input", "change"] {
+                id(name).call("dispatchEvent", &[webish::dom::event(kind, true)]).ok();
+            }
+        });
+        view.run();
+    };
+    let press = |what: &str| {
+        page(view, || first(what).call("click", &[])).ok();
+        view.run();
+        wait(app, 0.1);
+    };
+    // A track, so that the player's buttons are on.
+    let song = format!("{dir}/icons.ec3");
+    if std::fs::copy(format!("{}/tests/joc/joc.lifecycle.ec3", crate::check::project()), &song).is_err() {
+        return check(false, "no track for the player".into());
+    }
+    press("#uiTabBtn-spatial");
+    wait(app, 0.5);
+    let to = page(view, || centre(&id("spatialSpeakerStage")));
+    view.files_at(Some(CGPoint { x: to.0, y: to.1 }), Some(vec![song.into()]));
+    wait(app, 1.0);
+    for _ in 0..2 {
+        press("#spatialRepeatBtn");
+    }
+    press("#spatialShuffleBtn");
+    press("#libFactoryBtn");
+    // Its page, the number of it there, its button, the share of pixels that differ and by how much at most.
+    let look = |place: &str| {
+        // The pointer on none of them, and hints and movements at rest.
+        real(view, E::MouseMoved, (4.0, 300.0));
+        wait(app, 1.0);
+        let Some((wide, high, all)) = crate::check::pixels(view) else { return println!("     no picture of {place}") };
+        let k = view.state().size.get().scale;
+        let list = page(view, || {
+            let all = document().call("querySelectorAll", &["svg".into()]).unwrap_or_default();
+            (0..webish::object::length(&all)).filter_map(|i| {
+                let icon = all.get(&i.to_string());
+                let r = icon.call("getBoundingClientRect", &[]).unwrap_or_default();
+                let r = ["left", "top", "width", "height"].map(|k| r.get(k).number());
+                // What is scrolled out of sight or lies under something else is not looked at.
+                let (x, y) = (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+                let hit = document().call("elementFromPoint", &[x.into(), y.into()]).unwrap_or_default();
+                let holder = icon.call("closest", &["button, label, .rail-icon, .stat, div".into()]).unwrap_or_default();
+                let seen = hit.is_truthy() && (holder.call("contains", &[hit.clone()]).unwrap_or_default().is_truthy() || hit.call("contains", &[icon.clone()]).unwrap_or_default().is_truthy());
+                let button = icon.call("closest", &["button, label".into()]).unwrap_or_default();
+                let off = button.get("disabled").is_truthy();
+                let name = [button.get("id").text(), button.get("title").text(), icon.get("id").text()].into_iter().find(|t| !t.is_empty() && t != "undefined").unwrap_or_default();
+                (r[2] > 6.0 && r[3] > 6.0 && r[2] < 60.0 && seen).then_some((name, r, off))
+            }).collect::<Vec<_>>()
+        });
+        let at = |x: usize, y: usize| {
+            let i = 4 * (y.min(high - 1) * wide + x.min(wide - 1));
+            [0, 1, 2].map(|c| all[i + c] as f64 / 255.0)
+        };
+        let mut bad = Vec::new();
+        for (name, r, off) in &list {
+            let [x0, y0, w, h] = r.map(|v| (v * k).round().max(0.0) as usize);
+            // Around it is what it has to stand out from.
+            let mut edge: Vec<f64> = (0..w).flat_map(|i| [at(x0 + i, y0.saturating_sub(1)), at(x0 + i, y0 + h)]).map(light).collect();
+            edge.sort_by(f64::total_cmp);
+            let ground = edge[edge.len() / 2];
+            let apart = |p: [f64; 3]| { let l = light(p); (l.max(ground) + 0.05) / (l.min(ground) + 0.05) };
+            let clear = if *off { 1.15 } else { 2.0 };
+            let ink = (0..w * h).filter(|i| apart(at(x0 + i % w, y0 + i / w)) > clear).count() as f64 / (w * h).max(1) as f64;
+            if ink < 0.02 {
+                bad.push(format!("{name} ({:.1}% ink)", 100.0 * ink));
+            }
+        }
+        println!("     {}", list.iter().map(|l| &*l.0).collect::<Vec<_>>().join(", "));
+        check(bad.is_empty() && !list.is_empty(), format!("{place}: {} icons, hardly to be seen: {bad:?}", list.len()));
+    };
+    for accent in ["#ff45fc", "#d4a017"] {
+        set("settingsAccent", accent);
+        for theme in ["dark", "light"] {
+            press(&format!("#settingsTheme [data-value=\"{theme}\"]"));
+            wait(app, 0.6);
+            for (tab, name) in [("spatial", "Spatial"), ("analyze", "Graph"), ("live", "Capture"), ("mushra", "blind test")] {
+                press(&format!("#uiTabBtn-{tab}"));
+                look(&format!("{name}, {theme}, {accent}"));
+                if tab == "spatial" || tab == "analyze" {
+                    shot(view, &format!("{dir}/icons-{tab}-{theme}-{}.png", &accent[1..]));
+                }
+            }
+        }
+    }
 }

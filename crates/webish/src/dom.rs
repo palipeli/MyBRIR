@@ -1364,6 +1364,7 @@ impl Host for Document {
     fn get(&self, _: &JsValue, key: &str) -> Option<JsValue> {
         Some(match key {
             "getElementById" => method(|_, a| Ok(maybe(with(|d| d.get_element_by_id(&arg(a, 0).text())).flatten()))),
+            "elementFromPoint" => method(|_, a| Ok(maybe(with(|d| d.element_from_point(arg(a, 0).number() as f32, arg(a, 1).number() as f32)).flatten()))),
             "createElement" => method(|_, a| Ok(element(make(&arg(a, 0).text())))),
             "createElementNS" => method(|_, a| Ok(element(make(&arg(a, 1).text())))),
             "createTextNode" => method(|_, a| Ok(element(make_text(&arg(a, 0).text())))),

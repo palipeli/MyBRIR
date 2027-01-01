@@ -71,6 +71,8 @@ possible, below the targets. Simulated sound only, as before.
   - 20 bars for 44, 15 looks a second for 20. The picture is written by the processor into `CAMetalLayer`'s memory, 20 rectangles; by turns against the GPU drawing the same, with the menu open: +1.2 M instructions a
     second for +4.8, +0.6% CPU for +1.3, +0.3 MB for +7.4, and the first opening takes 15-23 ms for up to 286, for there is no shader to compile. With two pictures `nextDrawable` held the main thread 1.8 ms each time; there are three
   - **Needs the owner**: opened by a real click
+- [x] **H7. Icons** (owner, 2027-01-01): on buttons in the accent's colour outlined icons were missing (repeat, shuffle, the upload of the blind test) and filled ones black (play). Their text colour is a `color-mix()`,
+  which went into the SVG as `color(srgb ...)`, and `usvg` knows `rgb()` only: `blitz-dom/src/node/serialize.rs`. Check `MYBRIR_PART=icons`: every icon in sight on every page, both themes, two accents
 
 ## Next, after 0.3.1b (written down at the owner's wish, 2027-01-01; not begun)
 

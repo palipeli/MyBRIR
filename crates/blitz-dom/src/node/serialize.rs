@@ -181,7 +181,9 @@ impl Node {
             .then(|| self.primary_styles())
             .flatten()
             .map(|style| style.clone_color())
-            .map(|color| color.to_css_string());
+            // MyBRIR: as `rgb()`. A mixed colour is a `color(srgb ...)`, which usvg does not know: what was filled with it became black,
+            // and what was only an outline was not there at all.
+            .map(|color| color.into_srgb_legacy().to_css_string());
 
         match &self.data {
             NodeData::Document(_) => {}

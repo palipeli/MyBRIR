@@ -1079,7 +1079,7 @@ fn settings(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated, 
 }
 
 /// The window's pixels as the window server shows them: width, height, four bytes each.
-fn pixels(view: &PageView) -> Option<(usize, usize, Vec<u8>)> {
+pub fn pixels(view: &PageView) -> Option<(usize, usize, Vec<u8>)> {
     // 20 MB each: gone when this returns.
     objc2::rc::autoreleasepool(|_| pixels_of(view))
 }
@@ -1491,6 +1491,12 @@ pub fn run(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated) {
     }
     if std::env::var("MYBRIR_PART").as_deref() == Ok("capture") {
         return crate::tools_check::capture(app, view, dir, other, &check);
+    }
+    if std::env::var("MYBRIR_PART").as_deref() == Ok("icons") {
+        return crate::tools_check::icons(app, view, dir, &check);
+    }
+    if std::env::var("MYBRIR_PART").as_deref() == Ok("smooth") {
+        return crate::tools_check::smooth(app, view, dir, &check);
     }
     if std::env::var("MYBRIR_PART").as_deref() == Ok("typing") {
         return crate::tools_check::typing(app, view, dir, &check);

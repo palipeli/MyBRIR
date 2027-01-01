@@ -971,12 +971,15 @@ impl PageView {
         let (n, t) = s.spent.get();
         s.spent.set((n + 1, t + begun.elapsed().as_secs_f64()));
         LONGEST.set(LONGEST.get().max(begun.elapsed().as_secs_f64()));
+        FRAMES.with_borrow_mut(|f| f.iter_mut().for_each(|f| f.push((begun, begun.elapsed().as_secs_f64()))));
     }
 }
 
 thread_local! {
     /// Seconds of the longest frame, for checks.
     pub static LONGEST: Cell<f64> = const { Cell::new(0.0) };
+    /// For checks: when each frame began, and how long it took.
+    pub static FRAMES: RefCell<Option<Vec<(Instant, f64)>>> = const { RefCell::new(None) };
 }
 
 impl State {
