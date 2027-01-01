@@ -14,11 +14,11 @@ use super::{ash_synth, brir, calc, cores, files, graph, persist, state::target, 
 use crate::{args, js::*, obj};
 
 const IEM_KEYS: [&str; 2] = ["iemPointsL", "iemPointsR"];
-const SETTINGS: [&str; 17] = [
+const SETTINGS: [&str; 18] = [
     "iemLoaded", "iemLabel", "speakerTargetId", "anchorMode", "offsetTrimDb",
     "preset", "presetFileName", "apoOverlay", "smoothOctaves", "smoothDomain",
     "brirTimeWindow", "brirNorm1k", "brirNormLinear", "brirSumMode", "channelOrder",
-    "spatial", "visibleCurves",
+    "spatial", "visibleCurves", "autoEq",
 ];
 const BRIR: [&str; 11] = [
     "brirLoaded", "brirFileName", "brirNumChannels", "brirLengthSamples", "brirFftSize", "brirPreparedFromPreset",
@@ -225,6 +225,30 @@ pub fn as_step(label: &str, change: impl FnOnce()) {
     record();
     let before = Snapshot::take();
     change();
+    step_from(before, label);
+}
+
+/// A change under the hand, from its beginning on: one step under its own name when it is done, however long that takes.
+pub struct Open(Snapshot, Paused);
+
+/// None while nothing is recorded anyway.
+pub fn open() -> Option<Open> {
+    if paused() {
+        return None;
+    }
+    record();
+    Some(Open(Snapshot::take(), Paused::new()))
+}
+
+impl Open {
+    pub fn done(self, label: &str) {
+        let Open(before, paused) = self;
+        drop(paused);
+        step_from(before, label);
+    }
+}
+
+fn step_from(before: Snapshot, label: &str) {
     let now = Snapshot::take();
     let changed = !before.same(&now);
     set_last(now);
@@ -334,11 +358,14 @@ async fn apply(snap: Snapshot) {
     brir::analyze();
     files::refresh_all();
     calc::recalculate(false);
+    super::auto_eq::follow();
     set_last(Snapshot::take());
     sync_buttons();
 }
 
 fn step(back: bool) {
+    // What is still on its way there is a step of its own.
+    super::auto_eq::rest();
     // Not in the web app: a change of the last second would not be known yet, and the step before it
     // undone instead.
     poll();

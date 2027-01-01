@@ -129,6 +129,24 @@ pub fn running(parent: &CALayer) -> usize {
     unsafe { parent.sublayers() }.map_or(0, |l| l.iter().filter(|l| l.name().is_some_and(|n| &*n == ns_string!("motion"))).count())
 }
 
+/// For checks: what slides to its place, as Core Animation has it: where, and how far off its place it begins, in points.
+pub fn on_the_way(parent: &CALayer) -> Vec<(Rect, f64, f64)> {
+    // SAFETY: the lists are only read.
+    let Some(all) = (unsafe { parent.sublayers() }) else { return Vec::new() };
+    all.iter().filter(|l| l.name().is_some_and(|n| &*n == ns_string!("motion"))).filter_map(|l| {
+        // SAFETY: as above.
+        let inner = unsafe { l.sublayers() }?.lastObject()?;
+        let from = |path: &NSString| {
+            // SAFETY: it is only asked for a number.
+            let a = unsafe { inner.animationForKey(path) }?.downcast::<CABasicAnimation>().ok()?;
+            a.fromValue()?.downcast::<NSNumber>().ok().map(|n| n.doubleValue())
+        };
+        let (x, y) = (from(ns_string!("transform.translation.x")), from(ns_string!("transform.translation.y")));
+        let f = l.frame();
+        (x.is_some() || y.is_some()).then(|| (Rect::new(f.origin.x, f.origin.y, f.origin.x + f.size.width, f.origin.y + f.size.height), x.unwrap_or(0.0), y.unwrap_or(0.0)))
+    }).collect()
+}
+
 /// Made and used on the main thread only.
 struct MainOnly(Vec<Retained<CALayer>>);
 // SAFETY: the main queue runs on the main thread, where they were made.

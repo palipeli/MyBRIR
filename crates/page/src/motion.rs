@@ -28,8 +28,6 @@ struct Seen {
 }
 
 const TABS: [&str; 4] = ["analyze", "live", "spatial", "mushra"];
-const PANELS: [&str; 5] = ["files", "room", "playlist", "renderer", "setup"];
-const BELOW: [&str; 4] = ["peq", "surround", "spatial-details", "results"];
 const MENUS: [&str; 3] = ["displayPopover", "sumPopover", "effetunePopover"];
 const DIALOGS: [(&str, &str); 3] = [("settingsSection", "settingsPanel"), ("dataAsk", "dataAskPanel"), ("pasteModal", "pasteModal")];
 const SETTINGS: [&str; 5] = ["settingsLook", "settingsSound", "settingsData", "settingsBackup", "settingsAbout"];
@@ -55,9 +53,13 @@ fn off(el: &J) -> bool {
 /// The elements are there from the start and stay.
 struct Parts {
     tabs: Vec<J>,
+    /// The panels of each drawer as the page has them, which is the order of their buttons. They were named here up to 0.4.0b, and the headphones were not:
+    /// that drawer counted as closed.
     panels: Vec<J>,
-    back: J,
     below: Vec<J>,
+    /// The one that one can go deeper in.
+    room: Option<usize>,
+    back: J,
     menus: Vec<J>,
     dialogs: Vec<J>,
     settings: Vec<J>,
@@ -66,18 +68,20 @@ struct Parts {
 
 thread_local!(static PARTS: std::cell::OnceCell<Parts> = const { std::cell::OnceCell::new() });
 
-fn panel(n: &str) -> J {
-    doc().find(&format!(".drawer-body > [data-drawer-panel=\"{n}\"]"))
+fn panels(drawer: &str) -> Vec<J> {
+    doc().all(&format!("#{drawer} > .drawer-body > [data-drawer-panel]"))
 }
 
 impl Parts {
     fn new() -> Parts {
         let ids = |l: &[&str]| l.iter().map(|n| id(n)).collect::<Vec<_>>();
+        let side = panels("sideDrawer");
         Parts {
             tabs: TABS.iter().map(|n| doc().find(&format!("[data-ui-tab-panel=\"{n}\"]"))).collect(),
-            panels: PANELS.iter().map(|n| panel(n)).collect(),
+            room: side.iter().position(|p| p.at("dataset.drawerPanel").text() == "room"),
+            panels: side,
+            below: panels("bottomDrawer"),
             back: id("roomBack"),
-            below: BELOW.iter().map(|n| panel(n)).collect(),
             menus: ids(&MENUS),
             dialogs: ids(&DIALOGS.map(|d| d.0)),
             settings: ids(&SETTINGS),
@@ -95,7 +99,7 @@ impl Parts {
                 open(&self.tabs),
                 side,
                 // A place has to tell here: it goes with what is around it.
-                if side == Some(1) && visible(&self.back) { Some(0) } else { None },
+                if side.is_some() && side == self.room && visible(&self.back) { Some(0) } else { None },
                 within(&self.drawers[1], &self.below),
                 open(&self.menus),
                 dialog,
@@ -106,9 +110,13 @@ impl Parts {
     }
 }
 
+fn parts<T>(f: impl FnOnce(&Parts) -> T) -> T {
+    PARTS.with(|p| f(p.get_or_init(Parts::new)))
+}
+
 /// Call it after a layout, inside of `webish::dom::enter`.
 pub fn moves() -> Moves {
-    let now = PARTS.with(|p| p.get_or_init(Parts::new).seen());
+    let now = parts(Parts::seen);
     let Some(was) = LAST.replace(Some(now.clone())).filter(|w| *w != now) else { return Moves::default() };
     let (mut list, [tab, side, deep, below, menu, dialog, part]) = (Vec::new(), now.shown);
     let changed = |i: usize| now.shown[i] != was.shown[i];
@@ -132,7 +140,7 @@ pub fn moves() -> Moves {
             let r = place(&id("sideDrawer"));
             add(id("sideDrawer"), (r[0] - r[2], 0.0));
         } else if !changed(0) {
-            add(panel(PANELS[i]), (along(side, was.shown[1], 30.0), 0.0));
+            add(parts(|p| p.panels[i].clone()), (along(side, was.shown[1], 30.0), 0.0));
         }
     } else if changed(2) {
         add(drawer("sideDrawer"), (if deep.is_some() { 30.0 } else { -30.0 }, 0.0));
@@ -142,7 +150,7 @@ pub fn moves() -> Moves {
             let r = place(&id("bottomDrawer"));
             add(id("bottomDrawer"), (0.0, r[3] - r[1]));
         } else if !changed(0) {
-            add(panel(BELOW[i]), (along(below, was.shown[3], 30.0), 0.0));
+            add(parts(|p| p.below[i].clone()), (along(below, was.shown[3], 30.0), 0.0));
         }
     }
     if let (true, Some(i)) = (changed(4), menu) {

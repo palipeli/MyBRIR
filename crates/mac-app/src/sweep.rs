@@ -339,6 +339,10 @@ pub fn motion(app: &NSApplication, view: &PageView, dir: &str, check: &dyn Fn(bo
     let layers = || view.layer().map_or(0, |l| crate::motion::running(&l));
     click(view, "#uiTabBtn-analyze");
     wait(app, 4.0);
+    drawers(app, view, dir, check);
+    if std::env::var("ONLY").as_deref() == Ok("drawers") {
+        return;
+    }
     for (name, what) in [("room", "[data-drawer=room]"), ("deeper", "[data-room-open=space]"), ("back", "#roomBack"), ("opened", "[data-drawer=files]"), ("below", "[data-drawer=surround][data-tabs=analyze]"), ("menu", "#effetunePopoverBtn"), ("no menu", "#effetunePopoverBtn"), ("settings", "#settingsBtn"), ("part", "#settingsPanel [data-value=backup]"), ("no settings", "#settingsClose"), ("spatial", "#uiTabBtn-spatial"), ("graph", "#uiTabBtn-analyze")] {
         let begun = Instant::now();
         click(view, what);
@@ -362,6 +366,89 @@ pub fn motion(app: &NSApplication, view: &PageView, dir: &str, check: &dyn Fn(bo
     check(layers() == 0, format!("with less motion asked for, nothing moves: {} layers", layers()));
     click(view, "#settingsClose");
     page(view, || webish::globals::set_still(false));
+}
+
+/// Every drawer, from each other one and from a closed one, in a wide and a narrow window: one thing slides, the right one, from the side where
+/// its button lies. The drawers are taken from the page's own buttons, so that one that comes later is looked at without being named here.
+fn drawers(app: &NSApplication, view: &PageView, dir: &str, check: &dyn Fn(bool, String)) {
+    let Some(window) = view.window() else { return };
+    let old = view.bounds().size;
+    let on_the_way = || view.layer().map_or(Vec::new(), |l| crate::motion::on_the_way(&l));
+    let place = |what: &str| page(view, || rect(&document().call("querySelector", &[what.into()]).unwrap_or_default()));
+    for (w, h) in [(1440.0, 900.0), (900.0, 700.0)] {
+        window.setContentSize(CGSize { width: w, height: h });
+        wait(app, 0.6);
+        for tab in ["analyze", "spatial", "mushra"] {
+            click(view, &format!("#uiTabBtn-{tab}"));
+            wait(app, 0.5);
+            for dock in ["side", "bottom"] {
+                let button = |name: &str| format!("[data-drawer=\"{name}\"][data-tabs=\"{tab}\"]");
+                let open = |name: &str| page(view, || document().call("querySelector", &[button(name).into()]).unwrap_or_default().call("getAttribute", &["aria-expanded".into()]).is_ok_and(|v| v.text() == "true"));
+                let names = page(view, || list(&document(), &format!("[data-drawer][data-dock-target=\"{dock}\"][data-tabs=\"{tab}\"]")).iter().filter(|b| rect(b).width() > 0.0).map(|b| b.call("getAttribute", &["data-drawer".into()]).unwrap_or_default().text()).collect::<Vec<_>>());
+                let (mut faults, mut seen) = (Vec::new(), 0);
+                // What came on its way after a click: once, from there, within its place.
+                let mut look = |name: &str, what: &str, from: (f64, f64), all: kurbo::Rect| {
+                    seen += 1;
+                    let (z, begun) = (crate::window::ZOOM, Instant::now());
+                    // It begins when the GPU has the new picture.
+                    while view.layer().map_or(0, |l| crate::motion::running(&l)) == 0 && begun.elapsed().as_secs_f64() < 0.2 {
+                        wait(app, 0.003);
+                    }
+                    let moves: Vec<_> = on_the_way().into_iter().map(|(r, x, y)| (kurbo::Rect::new(r.x0 / z, r.y0 / z, r.x1 / z, r.y1 / z), x / z, y / z)).collect();
+                    let near = |a: kurbo::Rect, b: kurbo::Rect| [a.x0 - b.x0, a.y0 - b.y0, a.x1 - b.x1, a.y1 - b.y1].iter().all(|d| d.abs() < 2.0);
+                    let right = matches!(moves[..], [(r, x, y)] if near(r, all) && (x - from.0).abs() < 2.0 && (y - from.1).abs() < 2.0);
+                    if !right {
+                        let told: Vec<_> = moves.iter().map(|(r, x, y)| format!("{:.0} x {:.0} from {x:.0}, {y:.0}", r.width(), r.height())).collect();
+                        faults.push(format!("{what}: {} instead of {:.0} x {:.0} from {:.0}, {:.0}", if told.is_empty() { "nothing slides".into() } else { told.join(" and ") }, all.width(), all.height(), from.0, from.1));
+                    }
+                    let area = kurbo::Rect::new(0.0, 0.0, w / z, h / z).intersect(all.union(place(&format!("[data-dock=\"{dock}\"]"))).inflate(60.0, 0.0));
+                    crate::check::film(app, view, area, 0.4, &format!("{dir}/film-{w:.0}-{tab}-{name}"));
+                };
+                let seen_of = |r: kurbo::Rect| r.intersect(kurbo::Rect::new(0.0, 0.0, w / crate::window::ZOOM, h / crate::window::ZOOM));
+                let go = |name: &str| {
+                    click(view, &button(name));
+                    view.refresh();
+                };
+                let dockside = format!("[data-dock=\"{dock}\"]");
+                for (i, a) in names.iter().enumerate() {
+                    // From a closed one, where it can be closed.
+                    if !open(a) {
+                        go(a);
+                        wait(app, 0.35);
+                    }
+                    go(a);
+                    wait(app, 0.35);
+                    if !open(a) {
+                        go(a);
+                        let all = place(&dockside);
+                        // The blind test's results are there only after a test.
+                        if all.width() < 1.0 {
+                            continue;
+                        }
+                        look(&format!("opened-{a}"), &format!("{a} opened"), if dock == "side" { (-all.width(), 0.0) } else { (0.0, all.height()) }, seen_of(all));
+                    }
+                    for (j, b) in names.iter().enumerate().filter(|(j, _)| *j != i) {
+                        if !open(a) {
+                            go(a);
+                            wait(app, 0.35);
+                        }
+                        go(b);
+                        let all = place(&format!("{dockside} > .drawer-body > [data-drawer-panel=\"{b}\"]"));
+                        look(&format!("{a}-{b}"), &format!("{a} to {b}"), (if j > i { 30.0 } else { -30.0 }, 0.0), seen_of(all));
+                    }
+                }
+                if seen > 0 {
+                    check(faults.is_empty(), format!("{w:.0} wide, {tab}, {dock}: {}: {seen} ways, {} wrong{}{}", names.join(", "), faults.len(), if faults.is_empty() { "" } else { ":\n       " }, faults.join("\n       ")));
+                }
+            }
+        }
+        click(view, "#uiTabBtn-analyze");
+        wait(app, 0.3);
+    }
+    // As it was: the last one was the room, and what comes next opens that.
+    click(view, "[data-drawer=files]");
+    window.setContentSize(old);
+    wait(app, 0.6);
 }
 
 pub fn sweep(app: &NSApplication, view: &PageView, dir: &str, check: &dyn Fn(bool, String)) {

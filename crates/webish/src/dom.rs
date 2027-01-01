@@ -799,11 +799,22 @@ pub fn move_to(id: NodeId, v: &str) {
     }
 }
 
+/// The least and the most of a slider.
+fn ends(id: NodeId) -> (f64, f64) {
+    let limit = |k: &str, d: f64| attr(id, k).and_then(|v| v.parse().ok()).unwrap_or(d);
+    (limit("min", 0.0), limit("max", 100.0))
+}
+
+/// Where the middle of a slider's knob is, of `knob` pixels.
+pub fn knob_of(id: NodeId, knob: f64) -> f64 {
+    let (r, (min, max)) = (rect(id), ends(id));
+    let part = ((crate::value::text_number(&value(id)) - min) / (max - min).max(1e-9)).clamp(0.0, 1.0);
+    r.get("left").number() + knob / 2.0 + part * (r.get("width").number() - knob).max(1.0)
+}
+
 /// The value of a slider at a place across it, for a knob of `knob` pixels.
 pub fn slide(id: NodeId, x: f64, knob: f64) {
-    let r = rect(id);
-    let limit = |k: &str, d: f64| attr(id, k).and_then(|v| v.parse().ok()).unwrap_or(d);
-    let (min, max) = (limit("min", 0.0), limit("max", 100.0));
+    let (r, (min, max)) = (rect(id), ends(id));
     let part = ((x - r.get("left").number() - knob / 2.0) / (r.get("width").number() - knob).max(1.0)).clamp(0.0, 1.0);
     move_to(id, &crate::value::number_text(min + part * (max - min)));
 }

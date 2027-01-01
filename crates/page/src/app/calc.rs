@@ -220,6 +220,15 @@ pub fn recalculate(skip_audio: bool) {
     }
 }
 
+/// Both sides' response and the target, as the state is now: nothing of it is shown or heard.
+pub fn measure() -> Option<[Vec<f64>; 3]> {
+    if super::brir::pending() {
+        super::brir::analyze();
+    }
+    let a = analyze()?;
+    Some(["finalL", "finalR", "targetCurve"].map(|k| a.computed.get(k).f64s()))
+}
+
 pub fn init() {
     expose("recalculateAll", |[opts, ..]| {
         recalculate(opts.bool("skipAudio"));

@@ -26,8 +26,8 @@ thread_local! {
 const KNOB: f64 = 24.0;
 
 pub struct Page {
-    /// The slider that is held.
-    held: Option<NodeId>,
+    /// The slider that is held, and how far beside the middle of its knob.
+    held: Option<(NodeId, f64)>,
     /// Where files are held now.
     over: Option<NodeId>,
 }
@@ -348,9 +348,14 @@ impl Page {
         match &event.data {
             DomEventData::PointerDown(p) if p.button == MouseEventButton::Main => match kind.as_str() {
                 "range" => {
-                    self.held = Some(target);
                     dom::with(|d| d.set_pointer_capture(target, p.id));
-                    dom::slide(target, p.coords.client_x as f64, KNOB);
+                    // Taken by its knob it stays where it is, as a Mac's sliders do. The seek bar goes to where it is clicked.
+                    let off = p.coords.client_x as f64 - dom::knob_of(target, KNOB);
+                    let on = off.abs() <= KNOB / 2.0 && !dom::attr(target, "class").unwrap_or_default().split(' ').any(|c| c == "scrub");
+                    self.held = Some((target, if on { off } else { 0.0 }));
+                    if !on {
+                        dom::slide(target, p.coords.client_x as f64, KNOB);
+                    }
                 }
                 "number" => {
                     let r = webish::web::Element::from(dom::element(target)).get_bounding_client_rect();
@@ -365,12 +370,12 @@ impl Page {
                 _ => {}
             },
             DomEventData::PointerMove(p) => {
-                if let Some(s) = self.held {
-                    dom::slide(s, p.coords.client_x as f64, KNOB);
+                if let Some((s, off)) = self.held {
+                    dom::slide(s, p.coords.client_x as f64 - off, KNOB);
                 }
             }
             DomEventData::PointerUp(_) | DomEventData::PointerCancel(_) => {
-                if let Some(s) = self.held.take() {
+                if let Some((s, _)) = self.held.take() {
                     dom::fire(s, "change");
                 }
             }

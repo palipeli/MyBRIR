@@ -361,7 +361,8 @@ input, textarea, #settingsLicenceText, .data-credits, [contenteditable] { user-s
 #app[data-tab="analyze"]>#sideDrawer>.drawer-head>h2 { text-align: left; }
 #headphonePanel:not([hidden]) { display: flex; flex-direction: column; height: 100%; }
 .hp-find { position: relative; flex-shrink: 0; }
-#hpSearch { padding-right: 30px; }
+/* It gets the keyboard when the tab opens: its border is there with the first picture of that, as the mark of the switch below it. */
+#hpSearch { padding-right: 30px; transition: none; }
 #hpClear { position: absolute; top: 3px; right: 4px; width: 22px; height: 22px; border-radius: 6px; font-size: 15px; line-height: 20px; text-align: center; color: var(--text-secondary); }
 #hpClear:hover { color: var(--text-primary); background: var(--subcard-bg); }
 #hpClear[hidden], #hpNone[hidden], #hpMeasurement[hidden], #hpUnload[hidden], #headphonePreviewBox[hidden], #hpRows>button[hidden] { display: none; }
@@ -390,7 +391,8 @@ input, textarea, #settingsLicenceText, .data-credits, [contenteditable] { user-s
 .aeq { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; padding: 8px 12px; }
 #autoEqNote { flex: 0 1 236px; }
 .aeq.hidden { display: none; }
-#autoEqReset[hidden] { visibility: hidden; }
+/* It keeps its place: gone, it gave 75 points to the range, and took them again with the first movement of a knob. */
+#autoEqReset[hidden] { display: block; visibility: hidden; }
 .aeq-part { display: flex; align-items: center; gap: 10px; font-size: 12px; color: var(--text-secondary); }
 .aeq-part>b { font-weight: 600; color: var(--text-primary); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .aeq-strength>input { width: 150px; }
@@ -404,6 +406,7 @@ input, textarea, #settingsLicenceText, .data-credits, [contenteditable] { user-s
 #autoEqRange>i { position: absolute; top: 10px; height: 4px; border-radius: 2px; background: #34d399; }
 #autoEqRange>button { position: absolute; top: 3px; width: 18px; height: 18px; margin-left: -9px; border-radius: 50%; background: linear-gradient(180deg, #ffffff, #dbe4ee); border: 1px solid rgba(15, 23, 42, 0.35); box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45); }
 #autoEqRange>button:focus-visible { outline: 2px solid var(--accent-pink); outline-offset: 2px; }
+#autoEqCard[data-hand] #autoEqRange>button:focus-visible { outline: none; }
 #autoEqNote { font-size: 11px; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
 /* ---- Capture: which apps, to which output, and the recorder (owner, 2027-01-01) ---- */
 #liveWorkspacePanel>.bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; }

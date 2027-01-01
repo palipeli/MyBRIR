@@ -45,8 +45,13 @@ possible, below the targets. Simulated sound only, as before.
 
 - [x] **H3. Auto EQ: strength and range** (`page/src/app/auto_eq.rs`, `corrections.rs`; check `MYBRIR_PART=autoeq`). The middle with all frequencies is the web app's fit to the last digit. Below it less of
   what is missing is made up for, by the same filters; above it the usual fit comes first, then more and narrower filters go where most is missing
-  - Left from the target up to 10 kHz, mean of 19 headphones, by strength 0, 25, 50, 62, 75, 88, 100: 3.5, 2.3, 1.5, 0.66, 0.43, 0.31, 0.23 dB; 1 to 14 ms, so the filters follow the slider while it is dragged.
-    `FitEval` keeps each filter's curve: only the one that is tried out is computed anew, with the same bits as before
+  - **Since 0.4.1b the strength goes along one way** (`corrections::Path`), found once when the knob is pressed (17.5 ms at most for 19 headphones, quiet M1): from the usual fit to the exact one, each state with the
+    filters of the one before and at most one more. With a search for each strength, as in 0.4.0b, the response jumped by up to 5 dB from one to the next, and some had no filters.
+    One step of the slider now changes it by 0.5 to 2.2 dB at most (the test `the_strength_is_even`)
+  - Left from the target up to 10 kHz, mean of 19 headphones, by strength 0, 25, 50, 62, 75, 88, 100: 3.5, 2.1, 1.35, 0.91, 0.63, 0.34, 0.24 dB (measured at more points than for 0.4.0b)
+  - **The range applies when it is let go** (owner, 2027-01-01): while it is dragged only its handles and the graph's dark parts move. Check `MYBRIR_PART=autoeqbar`: a hand on the bar, looked at 100 times a second
+  - A range wholly above 10.5 kHz ended the app up to 0.4.0b. An undo during a drag, another mouse button and a press alone had faults of their own; all are in that check
+  - `FitEval` keeps each filter's curve: only the one that is tried out is computed anew, with the same bits as before
   - Outside of the range the response stays (0.1-0.4 dB at the edges). Auto EQ knows its own filters again (`own`) and begins each time with what was there before them (`base`):
     the same wish gives the same filters, whatever was tried in between. One touched by hand is the user's from then on
   - Found on the way: a click on a slider within its label went round and round in `blitz-dom` until the app ended; fixed there
@@ -64,13 +69,15 @@ possible, below the targets. Simulated sound only, as before.
     that one animation moves for 30 s (`webish::canvas::Row`, `Strip` in `live.rs`). Each bar is written once into the picture's memory before it comes into view: no transaction, no drawing. Core Graphics took 1 ms, 15 times a second
   - The sound's clock and ours differ: every 8 s the row gets the speed that puts it right again, never a jump (test `the_row_keeps_up_without_a_jump`)
   - Open page 44-50 M instructions a second, 3.4% CPU, 40-45 MB; while it records 115-120 M, of it about half FLAC (`flacenc`). What is left of the page is the whole of it being recorded once a second for its figures: N1
-- [x] **H6. Menu bar item** (owner, 2027-01-01): no sliders, no Room, Limiter, DSP, Capture, Settings or Mute, for they need the window anyway. In their place the whole stack of effects, always in sight; spectrum,
+- [x] **H6. Menu bar item** (owner, 2027-01-01): no sliders, no Room, Limiter, DSP, Capture, Settings or Mute, for they need the window anyway. In their place the whole stack of effects; spectrum,
   levels and presets stay, and Open, Quit and the line that says what is captured (`menu.rs`, `menu_views.rs`, `app/menubar.rs`; check `MYBRIR_PART=menubar`)
   - A line of the stack is a view of ours that looks like macOS's entries, for those close the menu with every click. Mouse, drag from the menu bar, Return, space bar and VoiceOver switch it
   - **First what is heard, then the mark, then the page** (`bar::switch`, `switched`): heard 9-23 ms after the click, the page has it after 6-15. Each click is one step to undo
   - 20 bars for 44, 15 looks a second for 20. The picture is written by the processor into `CAMetalLayer`'s memory, 20 rectangles; by turns against the GPU drawing the same, with the menu open: +1.2 M instructions a
     second for +4.8, +0.6% CPU for +1.3, +0.3 MB for +7.4, and the first opening takes 15-23 ms for up to 286, for there is no shader to compile. With two pictures `nextDrawable` held the main thread 1.8 ms each time; there are three
-  - **Needs the owner**: opened by a real click
+  - **The stack is a menu of its own, "Effects", below "Presets"**, and the menu is a third narrower (owner, 2027-01-01): 236 points for 354. The meter's view gives the width, macOS adds 10 to it. Beside its
+    own texts macOS keeps 84 points free, so the first line has 150: what does not fit is in its tooltip. The effects' menu is as wide as its longest name
+  - **Needs the owner**: opened by a real click, its submenu, the tooltip, VoiceOver
 - [x] **H7. Icons** (owner, 2027-01-01): on buttons in the accent's colour outlined icons were missing (repeat, shuffle, the upload of the blind test) and filled ones black (play). Their text colour is a `color-mix()`,
   which went into the SVG as `color(srgb ...)`, and `usvg` knows `rgb()` only: `blitz-dom/src/node/serialize.rs`. Check `MYBRIR_PART=icons`: every icon in sight on every page, both themes, two accents
 - [x] **H8. Scrolling and menus** (check `MYBRIR_PART=smooth`; `MYBRIR_PROOF=1` with any part compares every frame with the same recorded from nothing). **The owner wants no more work on scrolling**
@@ -120,7 +127,7 @@ possible, below the targets. Simulated sound only, as before.
 
 ## Next, after 0.3.1b (written down at the owner's wish, 2027-01-01; not begun)
 
-0.4.0b is the latest release. All four CPU and memory targets below are still missed: see "Targets". What to do next comes from the usability test
+0.4.1b is the latest release: Headphones tab in the animations (`page/src/motion.rs` reads the panels from the page, no list by hand), the Auto EQ bar (H3), the menu (H6). All four CPU and memory targets below are still missed: see "Targets". What to do next comes from the usability test
 (`MYBRIR_PART=usability`, 1.11): in this order, one at a time, by the rules of "Current work". Figures: `quick` build, simulated sound, M1. What counts as done is a proposal, not the owner's.
 
 - [ ] **N1. Record only what has changed.** (Since H8 elements that are the same are taken over; the figures here are from before that.) The whole page is recorded again for each frame, also if a button of 50 x 40 pixels fades. Instructions of a frame in millions, in the Effects menu:

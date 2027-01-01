@@ -75,6 +75,8 @@ fn slot_param(pipeline: &J, (stage, band): Slot, key: &str, value: impl Into<was
 struct Slots {
     locked: usize,
     mutable: Vec<Slot>,
+    /// What those have now.
+    there: Vec<Band>,
     broad: Vec<Band>,
     mine: Vec<Band>,
     free: Vec<Slot>,
@@ -99,6 +101,7 @@ fn slots(pipeline: &[Value], blocks: &[usize], own: &[[f64; 4]], wish: &Wish) ->
             let gains = !parsers::is_non_gain_type(&kind);
             if gains && own.contains(&b.signature()) {
                 s.mutable.push((stage, band));
+                s.there.push(b);
                 s.mine.push(b);
                 continue;
             }
@@ -107,6 +110,7 @@ fn slots(pipeline: &[Value], blocks: &[usize], own: &[[f64; 4]], wish: &Wish) ->
                 continue;
             }
             s.mutable.push((stage, band));
+            s.there.push(b);
             s.broad.push(Band { f: b.f.clamp(20.0, 6000.0), g: b.g.clamp(-18.0, 18.0), q: b.q.clamp(0.5, 2.5), ..b });
         }
     }
@@ -134,10 +138,9 @@ pub fn run() {
     auto_eq(None, false);
 }
 
-/// With another strength or range, without a message.
+/// With another range, without a message.
 pub fn fit_again() {
     fit(None, Some(auto_eq::wish()), true);
-    refresh();
 }
 
 /// Whether the section has filters that Auto EQ made and nobody has touched since.
@@ -155,133 +158,192 @@ pub fn made_by_auto_eq() -> bool {
     slots(&all, &blocks, &own, &Wish::default()).mine.len() == own.len()
 }
 
+/// Where the fit writes, and what it has to do.
+struct Ground {
+    pipe: J,
+    blocks: Vec<usize>,
+    /// Places that are the fit's: those it has, then free ones; and what is there now.
+    slots: Vec<Slot>,
+    written: Vec<Option<Band>>,
+    /// Filters that stay as they are.
+    locked: usize,
+    /// Its section and blocks that were switched off: they go on with the first filters that are written.
+    off: Vec<J>,
+    begin: Vec<Band>,
+    task: Task,
+}
+
+/// The most filters that it sets.
+const MOST: usize = 20;
+
+impl Ground {
+    /// `theirs`: for the user, whose last run is remembered.
+    fn new(bias: Option<&dyn Fn(f64) -> f64>, wish: Wish, theirs: bool) -> Option<Ground> {
+        let (own, base) = if theirs { auto_eq::own() } else { Default::default() };
+        let pipe = pipeline::ensure();
+        let mut off = Vec::new();
+        let mut wake = |stage: J| if stage.get("enabled").0 != true {
+            stage.set("enabled", true);
+            off.push(stage);
+        };
+        let range = find_main_corrections_range(&values(&pipe));
+        let (start, end) = if range.is_null() {
+            pipe.push(from_value(&json!({ "name": "Section", "enabled": true, "parameters": { "cm": "Main Corrections" } })));
+            (pipe.len(), pipe.len())
+        } else {
+            wake(pipe.idx(index(&range["sectionIdx"])));
+            (index(&range["startIdx"]), index(&range["endIdx"]))
+        };
+        let mut blocks = stereo_peq_indices(&values(&pipe), start, end);
+        for &i in &blocks {
+            let stage = pipe.idx(i);
+            pipeline::normalize_peq(&stage);
+            wake(stage);
+        }
+        if blocks.is_empty() {
+            pipe.call("splice", args![end as u32, 0, pipeline::new_peq()]);
+            blocks.push(end);
+        }
+        let mut now = slots(&values(&pipe), &blocks, &own, &wish);
+        // What the fit begins with: the user's broad filters, as they were before the first run if nobody has touched its own since.
+        let mut begin = std::mem::take(&mut now.broad);
+        if !own.is_empty() && now.mine.len() == own.len() { begin.extend(base.iter().map(Band::of)) } else { begin.append(&mut now.mine) }
+        // Off while the rest is measured, which nobody sees or hears.
+        let switch = |on: bool| now.mutable.iter().for_each(|&slot| slot_param(&pipe, slot, "e", on));
+        switch(false);
+        let measured = calc::measure();
+        switch(true);
+        off.iter().for_each(|s| s.set("enabled", false));
+        let [left, right, wanted] = measured?;
+        let (inside, outside) = begin.iter().partition(|b| wish.within(b.f));
+        let task = Task {
+            now: left.iter().zip(&right).map(|(l, r)| 0.5 * (l + r)).collect(),
+            wanted: wanted.iter().zip(grid()).map(|(w, f)| w + bias.map_or(0.0, |b| b(*f))).collect(),
+            inside,
+            outside,
+            wish,
+            rate: sample_rate(),
+            anchored: state().str("anchorMode") != "raw",
+        };
+        let mut written: Vec<_> = now.there.into_iter().map(Some).collect();
+        let slots: Vec<Slot> = now.mutable.into_iter().chain(now.free).collect();
+        written.resize(slots.len(), None);
+        Some(Ground { pipe, blocks, written, slots, locked: now.locked, off, begin, task })
+    }
+
+    /// `exact`: also what lies above the middle. That is the same whether the block that it may need is there already or not.
+    fn path(&self, exact: bool) -> Path {
+        let places = self.slots.len().saturating_sub(self.task.outside.len());
+        Path::find(&self.task, places, exact.then_some(places.max(MOST)))
+    }
+
+    /// Writes the filters of a strength, those outside of the range first: they stay where they are. What has changed, and whether the blocks have, too.
+    fn write(&mut self, bands: &[Band]) -> (Vec<Slot>, bool) {
+        let all: Vec<Band> = self.task.outside.iter().chain(bands).map(|b| {
+            Band { f: round_freq(b.f), g: round_to(b.g, 10.0), q: round_to(b.q, 100.0), ..*b }
+        }).collect();
+        let mut more = !self.off.is_empty();
+        self.off.drain(..).for_each(|s| s.set("enabled", true));
+        // More than there are places: another block, as the user would add it.
+        while all.len() > self.slots.len() {
+            more = true;
+            let at = self.blocks[self.blocks.len() - 1] + 1;
+            self.pipe.call("splice", args![at as u32, 0, pipeline::new_peq()]);
+            self.blocks.push(at);
+            self.slots.extend((0..15).map(|b| (at, b)));
+            self.written.resize(self.slots.len(), None);
+        }
+        let mut changed = Vec::new();
+        for (i, &slot) in self.slots.iter().enumerate() {
+            let band = all.get(i).copied();
+            if self.written[i] == band {
+                continue;
+            }
+            slot_param(&self.pipe, slot, "e", band.is_some());
+            if let Some(b) = band {
+                slot_param(&self.pipe, slot, "t", b.kind_name());
+                slot_param(&self.pipe, slot, "f", b.f);
+                slot_param(&self.pipe, slot, "g", b.g);
+                slot_param(&self.pipe, slot, "q", b.q);
+            }
+            self.written[i] = band;
+            changed.push(slot);
+        }
+        (changed, more)
+    }
+
+    /// What Auto EQ has to remember of it: its filters as they are written, and those before them.
+    fn made(&self, count: usize) {
+        let own = self.written.iter().flatten().map(Band::signature).collect();
+        auto_eq::made(own, self.begin.iter().map(Band::signature).collect(), count, state().at("computed.targetRmseDb").num());
+    }
+}
+
 /// `wish`: the user's; without one it is the usual fit, and nothing is remembered of it.
 fn fit(bias: Option<&dyn Fn(f64) -> f64>, wish: Option<Wish>, silent: bool) {
-    let (theirs, (own, base)) = (wish.is_some(), if wish.is_some() { auto_eq::own() } else { Default::default() });
+    let theirs = wish.is_some();
     let wish = wish.unwrap_or_default();
-    let plan = wish.plan();
-    let pipe = pipeline::ensure();
-    let range = find_main_corrections_range(&values(&pipe));
-    let (start, end) = if range.is_null() {
-        pipe.push(from_value(&json!({ "name": "Section", "enabled": true, "parameters": { "cm": "Main Corrections" } })));
-        (pipe.len(), pipe.len())
-    } else {
-        pipe.idx(index(&range["sectionIdx"])).set("enabled", true);
-        (index(&range["startIdx"]), index(&range["endIdx"]))
-    };
-    let mut blocks = stereo_peq_indices(&values(&pipe), start, end);
-    for &i in &blocks {
-        let stage = pipe.idx(i);
-        pipeline::normalize_peq(&stage);
-        stage.set("enabled", true);
-    }
-    let add = |at: usize| drop(pipe.call("splice", args![at as u32, 0, pipeline::new_peq()]));
-    if blocks.is_empty() {
-        add(end);
-        blocks.push(end);
-    }
-    let mut now = slots(&values(&pipe), &blocks, &own, &wish);
-    // A strong one needs more filters than are free: another block, as the user would add it.
-    if plan.most > 8 && now.mutable.len() + now.free.len() < plan.most {
-        let at = blocks[blocks.len() - 1] + 1;
-        add(at);
-        blocks.push(at);
-        now = slots(&values(&pipe), &blocks, &own, &wish);
-    }
-
-    let mut sub: Vec<usize> = (0..GRID_SIZE).step_by(plan.step).collect();
-    if sub.last() != Some(&(GRID_SIZE - 1)) {
-        sub.push(GRID_SIZE - 1);
-    }
-    let read = |key: &str| sub_of(&state().get("computed").get(key).f64s(), &sub);
-    // What the fit begins with: the user's broad filters, as they were before the first run if nobody has touched its own since.
-    let mut begin = std::mem::take(&mut now.broad);
-    if !own.is_empty() && now.mine.len() == own.len() { begin.extend(base.iter().map(Band::of)) } else { begin.append(&mut now.mine) }
-    // Off while the rest is measured.
-    for &slot in &now.mutable {
-        slot_param(&pipe, slot, "e", false);
-    }
-    calc::recalculate(false);
-    if !state().get("computed").truthy() {
-        return;
-    }
-    let (left, right, wanted) = (read("finalL"), read("finalR"), read("targetCurve"));
-    let freqs: Vec<f64> = sub.iter().map(|&i| grid()[i]).collect();
-    let mut locked: Vec<f64> = left.iter().zip(&right).map(|(l, r)| 0.5 * (l + r)).collect();
-    // Broad treble is only steered; above 16 kHz it hardly counts.
-    let weight: Vec<f64> = freqs.iter().map(|&f| match f {
-        f if !wish.within(f) => 1.0,
-        f if f <= 4000.0 => plan.weights[0],
-        f if f <= 12000.0 => plan.weights[1],
-        f if f <= 16000.0 => plan.weights[2],
-        _ => plan.weights[3],
-    }).collect();
-    let at_1k: Vec<i32> = freqs.iter().map(|f| (891.0..=1122.0).contains(f) as i32).collect();
-    let n_1k = at_1k.iter().sum::<i32>() as f64;
-    let anchored = state().str("anchorMode") != "raw" && n_1k > 0.0;
-    // The response with some filters on.
-    let with = |locked: &[f64], bands: &[Band]| -> Vec<f64> {
-        let goal = vec![0.0; locked.len()];
-        let mut fit = FitEval::new(locked, &goal, &weight, &freqs, sample_rate(), &at_1k, anchored, n_1k);
-        fit.eval(&flat(bands));
-        fit.missing().iter().map(|m| -m).collect()
-    };
-    // What lies outside of the range is to stay as it was, and so do the filters there.
-    let (inside, outside): (Vec<Band>, Vec<Band>) = begin.iter().partition(|b| wish.within(b.f));
-    let before = (!wish.whole()).then(|| with(&locked, &begin));
-    if !outside.is_empty() {
-        locked = with(&locked, &outside);
-    }
-    let goal: Vec<f64> = (0..sub.len()).map(|i| match &before {
-        Some(b) if !wish.within(freqs[i]) => b[i],
-        _ => {
-            let whole = wanted[i] + bias.map_or(0.0, |b| b(freqs[i]));
-            if plan.share < 1.0 { locked[i] + plan.share * (whole - locked[i]) } else { whole }
-        }
-    }).collect();
-    let mut fit = FitEval::new(&locked, &goal, &weight, &freqs, sample_rate(), &at_1k, anchored, n_1k);
-    (fit.near, fit.cost) = (plan.near, plan.cost);
-
-    let places = (now.mutable.len() + now.free.len()).saturating_sub(outside.len());
-    let mut bands = filters(&mut fit, inside, places, &freqs, &wish);
+    let Some(mut ground) = Ground::new(bias, wish, theirs) else { return };
+    let bands = ground.path(wish.further() > 0.0).at(&wish);
     let count = bands.len();
-    bands.extend(outside);
-    // For whoever reads them. The usual ones stand as the web app has them.
-    if wish != Wish::default() {
-        bands.sort_by(|a, b| a.f.total_cmp(&b.f));
-    }
-    let mut written = Vec::new();
-    for (i, &slot) in now.mutable.iter().chain(&now.free).enumerate() {
-        match bands.get(i) {
-            Some(b) => {
-                let b = Band { f: round_freq(b.f), g: round_to(b.g, 10.0), q: round_to(b.q, 100.0).min(plan.reach.q.max(3.0)), ..*b };
-                slot_param(&pipe, slot, "e", true);
-                slot_param(&pipe, slot, "t", b.kind_name());
-                slot_param(&pipe, slot, "f", b.f);
-                slot_param(&pipe, slot, "g", b.g);
-                slot_param(&pipe, slot, "q", b.q);
-                written.push(b.signature());
-            }
-            None => slot_param(&pipe, slot, "e", false),
-        }
-    }
+    ground.write(&bands);
     if silent && !theirs {
         return;
     }
     refresh();
-    let left = state().at("computed.targetRmseDb").num();
-    auto_eq::made(written, begin.iter().map(Band::signature).collect(), count, left);
+    ground.made(count);
     if silent {
         return;
     }
-    let kept = match now.locked {
+    let kept = match ground.locked {
         n if n > 0 => format!(" ({n} narrow/HF HpTF filters preserved)"),
         _ => String::new(),
     };
     toast(&format!(
         "Auto EQ applied {count} broad filter{} → {} dB RMSE vs {}{kept}.",
-        if count == 1 { "" } else { "s" }, fix(left, 2), target().label
+        if count == 1 { "" } else { "s" }, fix(state().at("computed.targetRmseDb").num(), 2), target().label
     ), "success");
+}
+
+thread_local!(static HELD: std::cell::RefCell<Option<(Ground, Path)>> = const { std::cell::RefCell::new(None) });
+
+/// Before the strength moves: finds the way that its filters will go. They stay as they are.
+pub fn prepare() {
+    HELD.with_borrow_mut(|held| if held.is_none() {
+        *held = Ground::new(None, auto_eq::wish(), true).map(|g| { let path = g.path(true); (g, path) });
+    });
+}
+
+/// The strength is on its way: its filters move along, without another search and without another list of them.
+pub fn slide() {
+    prepare();
+    let wish = auto_eq::wish();
+    HELD.with_borrow_mut(|held| {
+        let Some((ground, path)) = held else { return };
+        let bands = path.at(&wish);
+        let (changed, more) = ground.write(&bands);
+        if more {
+            refresh();
+        } else {
+            let window = web_sys::window();
+            changed.iter().for_each(|s| window.iter().for_each(|w| crate::peq_handlers::sync_row(w, s.0, s.1)));
+            calc::recalculate(false);
+        }
+        ground.made(bands.len());
+    });
+}
+
+/// The preset is another one now, as after an undo.
+pub fn forget() {
+    HELD.take();
+}
+
+/// It has come to rest. What only says something about the filters follows now.
+pub fn let_go() {
+    if HELD.take().is_some() {
+        files::sync_slots();
+        pipeline::render();
+    }
 }
 
 /// A curve at some of its points.
@@ -289,20 +351,144 @@ fn sub_of(curve: &[f64], at: &[usize]) -> Vec<f64> {
     at.iter().map(|&i| curve.get(i).copied().unwrap_or(f64::NAN)).collect()
 }
 
-/// The filters for what `fit` is missing, beginning with `bands`; `places`: for so many of them.
-fn filters(fit: &mut FitEval, bands: Vec<Band>, places: usize, freqs: &[f64], wish: &Wish) -> Vec<Band> {
-    let (plan, usual) = (wish.plan(), wish.usual().plan());
-    let (near, cost) = (fit.near, fit.cost);
-    if plan.detail {
-        (fit.near, fit.cost) = (usual.near, usual.cost);
+/// What the fit has to do: the graph's curves without the filters that it may change, and what it begins with.
+struct Task {
+    now: Vec<f64>,
+    wanted: Vec<f64>,
+    /// Within the range, and outside of it, where they stay as they are.
+    inside: Vec<Band>,
+    outside: Vec<Band>,
+    wish: Wish,
+    rate: f64,
+    anchored: bool,
+}
+
+/// The same at some of the graph's points.
+struct Points {
+    freqs: Vec<f64>,
+    locked: Vec<f64>,
+    goal: Vec<f64>,
+    weight: Vec<f64>,
+    at_1k: Vec<i32>,
+    rate: f64,
+    anchored: bool,
+}
+
+impl Points {
+    fn fit<'a>(&'a self, locked: &'a [f64], goal: &'a [f64]) -> FitEval<'a> {
+        let n = self.at_1k.iter().sum::<i32>() as f64;
+        FitEval::new(locked, goal, &self.weight, &self.freqs, self.rate, &self.at_1k, self.anchored && n > 0.0, n)
     }
-    let mut bands = broad(fit, bands, places, freqs, wish, if plan.detail { &usual } else { &plan });
-    if plan.detail {
-        (fit.near, fit.cost) = (near, cost);
-        detail(fit, &mut bands, places, freqs, &plan);
+
+    /// The response with some filters on.
+    fn with(&self, bands: &[Band]) -> Vec<f64> {
+        let zero = vec![0.0; self.freqs.len()];
+        let mut fit = self.fit(&self.locked, &zero);
+        fit.eval(&flat(bands));
+        fit.missing().iter().map(|m| -m).collect()
     }
-    bands.retain(|b| b.g.abs() >= plan.least);
-    bands
+}
+
+impl Task {
+    fn points(&self, plan: &Plan) -> Points {
+        let mut at: Vec<usize> = (0..GRID_SIZE).step_by(plan.step).collect();
+        if at.last() != Some(&(GRID_SIZE - 1)) {
+            at.push(GRID_SIZE - 1);
+        }
+        let freqs: Vec<f64> = at.iter().map(|&i| grid()[i]).collect();
+        // Broad treble is only steered; above 16 kHz it hardly counts.
+        let weight = freqs.iter().map(|&f| match f {
+            f if !self.wish.within(f) => 1.0,
+            f if f <= 4000.0 => plan.weights[0],
+            f if f <= 12000.0 => plan.weights[1],
+            f if f <= 16000.0 => plan.weights[2],
+            _ => plan.weights[3],
+        }).collect();
+        let at_1k = freqs.iter().map(|f| (891.0..=1122.0).contains(f) as i32).collect();
+        let mut p = Points { locked: sub_of(&self.now, &at), goal: sub_of(&self.wanted, &at), freqs, weight, at_1k, rate: self.rate, anchored: self.anchored };
+        // What lies outside of the range is to stay as it was, and so do the filters there.
+        if !self.wish.whole() {
+            let before = p.with(&[&self.inside[..], &self.outside[..]].concat());
+            for i in (0..p.freqs.len()).filter(|&i| !self.wish.within(p.freqs[i])) {
+                p.goal[i] = before[i];
+            }
+        }
+        if !self.outside.is_empty() {
+            p.locked = p.with(&self.outside);
+        }
+        p
+    }
+}
+
+/// From the usual fit to the exact one: the way that the strength goes along. Each state has the filters of the one before it, which have moved a little, and
+/// at most one more at its end; between two states lies their mixture. So nothing jumps while the strength is dragged, and one search is enough for it. (Each
+/// strength had a search of its own up to 0.4.0b: from one to the next the response changed by up to 5 dB, back and forth, and some had no filters at all.)
+struct Path {
+    states: Vec<Vec<Band>>,
+    /// Where on the way each of them lies, from 0 to 1: as far from the last one as the response changes, in dB where that is most.
+    places: Vec<f64>,
+}
+
+/// How much of the slider a change gets: with 1 each step of it changes the response by as much as any other, with 0 each new filter has the same share.
+const EVEN: f64 = 0.6;
+
+/// Between two states. At their ends it is exactly them.
+fn mixed(a: &[Band], b: &[Band], k: f64) -> Vec<Band> {
+    if k <= 0.0 {
+        return a.to_vec();
+    }
+    let mix = |x: f64, y: f64| x * (y / x).powf(k);
+    b.iter().enumerate().map(|(n, b)| match a.get(n) {
+        Some(a) => Band { f: mix(a.f, b.f), g: a.g + k * (b.g - a.g), q: mix(a.q, b.q), ..*a },
+        None => Band { g: k * b.g, ..*b },
+    }).collect()
+}
+
+impl Path {
+    /// `places`: for so many filters. `exact`: also what lies above the middle, with places for so many.
+    fn find(task: &Task, places: usize, exact: Option<usize>) -> Path {
+        let usual = task.wish.usual();
+        let p = task.points(&usual);
+        let mut fit = p.fit(&p.locked, &p.goal);
+        let mut bands = broad(&mut fit, task.inside.clone(), places, &p.freqs, &task.wish, &usual);
+        bands.retain(|b| b.g.abs() >= usual.least);
+        let mut states = vec![bands.clone()];
+        let Some(most) = exact else { return Path { states, places: vec![0.0] } };
+        let plan = task.wish.exact();
+        let p = task.points(&plan);
+        let mut fit = p.fit(&p.locked, &p.goal);
+        (fit.near, fit.cost) = (plan.near, plan.cost);
+        detail(&mut fit, &mut bands, most, &p.freqs, &plan, &mut states);
+        let mut response = |bands: &[Band]| {
+            fit.eval(&flat(bands));
+            fit.missing().to_vec()
+        };
+        let most = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0.0, f64::max);
+        let (mut places, mut last) = (vec![0.0], response(&states[0]));
+        for w in states.windows(2) {
+            // In quarters: on the way from one to the next a filter may pass by others.
+            let far: f64 = (1..=4).map(|n| {
+                let next = response(&mixed(&w[0], &w[1], n as f64 / 4.0));
+                most(&std::mem::replace(&mut last, next.clone()), &next)
+            }).sum();
+            places.push(places[places.len() - 1] + far.powf(EVEN) + 1e-3);
+        }
+        let whole = places[places.len() - 1];
+        places.iter_mut().for_each(|p| *p /= whole);
+        Path { states, places }
+    }
+
+    fn at(&self, wish: &Wish) -> Vec<Band> {
+        let (share, further) = (wish.share(), wish.further());
+        let i = self.places.iter().rposition(|p| *p <= further).unwrap_or(0);
+        let mut bands = match self.places.get(i + 1) {
+            Some(next) => mixed(&self.states[i], &self.states[i + 1], (further - self.places[i]) / (next - self.places[i])),
+            None => self.states[i].clone(),
+        };
+        bands.iter_mut().for_each(|b| b.g *= share);
+        bands.retain(|b| b.g.abs() >= 0.05);
+        bands
+    }
 }
 
 fn optimize(fit: &mut FitEval, bands: &mut [Band], passes: usize, reach: &Reach, only: Option<&[usize]>) -> [f64; 4] {
@@ -334,7 +520,9 @@ fn broad(fit: &mut FitEval, mut bands: Vec<Band>, places: usize, freqs: &[f64], 
     let most = bands.len().max(plan.most).min(places);
     let mut now = fit.eval(&flat(&bands)); // [loss, points out of bounds, worst, its error]
     while now[1] > 0.0 && bands.len() < most {
-        let f = freqs[now[2] as usize].clamp(25f64.max(reach.low), 10500f64.min(reach.high));
+        // A range may begin above 10.5 kHz.
+        let lowest = 25f64.max(reach.low);
+        let f = freqs[now[2] as usize].clamp(lowest, 10500f64.min(reach.high).max(lowest));
         let kind = if f <= 95.0 && reach.low < 60.0 { 1 } else if f >= 8500.0 && wish.high > 14000.0 { 2 } else { 0 };
         let q = if kind == 2 { 0.71 } else if f >= 3800.0 { 1.0 } else { 1.1 };
         bands.push(Band { kind, f, g: (now[3] * 0.8).clamp(-12.0, 12.0), q });
@@ -351,10 +539,12 @@ fn broad(fit: &mut FitEval, mut bands: Vec<Band>, places: usize, freqs: &[f64], 
     bands
 }
 
-/// More and narrower filters, each where most is missing and as wide as that is, until all is near enough or the places are used up.
-fn detail(fit: &mut FitEval, bands: &mut Vec<Band>, places: usize, freqs: &[f64], plan: &Plan) {
+/// More and narrower filters, each where most is missing and as wide as that is, until all is near enough or the places are used up. Each state on the way
+/// goes to `all`.
+fn detail(fit: &mut FitEval, bands: &mut Vec<Band>, places: usize, freqs: &[f64], plan: &Plan, all: &mut Vec<Vec<Band>>) {
     let reach = plan.reach;
     let mut now = if bands.is_empty() { fit.eval(&[]) } else { optimize(fit, bands, 2, &reach, None) };
+    all.push(bands.clone());
     // Where a filter brought nothing: an eighth of an octave around it.
     let mut left: Vec<f64> = Vec::new();
     while bands.len() < plan.most.min(places) {
@@ -380,9 +570,11 @@ fn detail(fit: &mut FitEval, bands: &mut Vec<Band>, places: usize, freqs: &[f64]
             left.push(f);
         } else {
             now = next;
+            all.push(bands.clone());
         }
     }
     optimize(fit, bands, 3, &reach, None);
+    all.push(bands.clone());
 }
 
 /// The Q of a filter as wide as the bump at `worst`: from where it has half of its height on one side to there on the other.
@@ -616,43 +808,42 @@ mod tests {
         assert_eq!(slots(&all, &[0], &[narrow.signature()], &Wish::default()).mutable, [(0, 0), (0, 1)]);
         // Also outside of a range, where it only takes them away; the user's stay there.
         let s = slots(&all, &[0], &[narrow.signature()], &Wish { high: 1000.0, ..Wish::default() });
-        assert_eq!((s.mutable, s.mine, s.broad.len()), (vec![(0, 0), (0, 1)], vec![narrow], 1));
+        assert_eq!((s.mutable, s.mine, s.there.len(), s.broad.len()), (vec![(0, 0), (0, 1)], vec![narrow], 2, 1));
         assert_eq!(slots(&all, &[0], &[], &Wish { low: 1000.0, ..Wish::default() }).mutable, []);
     }
 
-    /// A headphone's response towards a flat one: rms of what is left of it within the range, and of what has changed outside; the filters, and
-    /// milliseconds. All up to 10 kHz.
-    fn fitted(name: &str, wish: Wish) -> (f64, f64, Vec<Band>, f64) {
-        let step = wish.plan().step;
-        let freqs: Vec<f64> = (0..GRID_SIZE).step_by(step).map(|i| 20.0 * 1000f64.powf(i as f64 / (GRID_SIZE - 1) as f64)).collect();
+    /// The fit of a headphone towards a flat response, and its milliseconds.
+    fn path(name: &str, wish: Wish) -> (Task, Path, f64) {
         let index = (0..headphones::models()).map(headphones::model).find(|m| m.name == name).unwrap().first;
         let curve = headphones::compensated(index);
-        let locked: Vec<f64> = freqs.iter().map(|f| curve[((f / 20.0).ln() / 1.01f64.ln()).round().min(694.0) as usize] as f64).collect();
-        let plan = wish.plan();
-        let goal: Vec<f64> = freqs.iter().zip(&locked).map(|(f, l)| if wish.within(*f) { l * (1.0 - plan.share) } else { *l }).collect();
-        let weight: Vec<f64> = freqs.iter().map(|&f| if !wish.within(f) { 1.0 } else if f <= 4000.0 { 1.0 } else if f <= 12000.0 { plan.weights[1] } else { plan.weights[2] }).collect();
-        let at_1k: Vec<i32> = freqs.iter().map(|f| (891.0..=1122.0).contains(f) as i32).collect();
+        let now = grid().iter().map(|f| curve[((f / 20.0).ln() / 1.01f64.ln()).round().min(694.0) as usize] as f64).collect();
+        let task = Task { now, wanted: vec![0.0; GRID_SIZE], inside: Vec::new(), outside: Vec::new(), wish, rate: 48000.0, anchored: false };
         let begun = std::time::Instant::now();
-        let mut fit = FitEval::new(&locked, &goal, &weight, &freqs, 48000.0, &at_1k, false, 0.0);
-        (fit.near, fit.cost) = (plan.near, plan.cost);
-        let bands = filters(&mut fit, Vec::new(), 30, &freqs, &wish);
-        let took = begun.elapsed().as_secs_f64() * 1e3;
-        fit.eval(&flat(&bands));
-        let now: Vec<f64> = goal.iter().zip(fit.missing()).map(|(g, m)| g - m).collect();
+        let path = Path::find(&task, 30, Some(30));
+        (task, path, begun.elapsed().as_secs_f64() * 1e3)
+    }
+
+    /// Of one of its strengths: rms of what is left of it within the range, and of what has changed outside; the filters. All up to 10 kHz.
+    fn fitted((task, path, _): &(Task, Path, f64), strength: f64) -> (f64, f64, Vec<Band>) {
+        let wish = Wish { strength, ..task.wish };
+        let p = Task { now: task.now.clone(), wanted: task.wanted.clone(), inside: Vec::new(), outside: Vec::new(), ..*task }.points(&wish.exact());
+        let bands = path.at(&wish);
+        let now = p.with(&bands);
         let rms = |inside: bool| {
-            let v: Vec<f64> = (0..freqs.len()).filter(|&i| freqs[i] <= 10000.0 && wish.within(freqs[i]) == inside).map(|i| if inside { now[i] } else { now[i] - locked[i] }).map(|m| m * m).collect();
+            let v: Vec<f64> = (0..p.freqs.len()).filter(|&i| p.freqs[i] <= 10000.0 && wish.within(p.freqs[i]) == inside).map(|i| if inside { now[i] } else { now[i] - p.locked[i] }).map(|m| m * m).collect();
             (v.iter().sum::<f64>() / v.len().max(1) as f64).sqrt()
         };
-        (rms(true), rms(false), bands, took)
+        (rms(true), rms(false), bands)
     }
 
     #[test]
     fn stronger_comes_nearer() {
+        let all = path("Audeze LCD-2", Wish::default());
         let (mut last, mut good) = (f64::INFINITY, true);
         for strength in [0.0, 10.0, 25.0, 40.0, 50.0, 60.0, 75.0, 90.0, 100.0] {
-            let (left, _, bands, took) = fitted("Audeze LCD-2", Wish { strength, ..Wish::default() });
-            let plan = Wish { strength, ..Wish::default() }.plan();
-            println!("strength {strength:3}: {} filters, Q up to {:.1}, {left:.2} dB left up to 10 kHz, {took:.1} ms", bands.len(), bands.iter().map(|b| b.q).fold(0.0, f64::max));
+            let (left, _, bands) = fitted(&all, strength);
+            let plan = if strength > 50.0 { Wish::default().exact() } else { Wish::default().usual() };
+            println!("strength {strength:3}: {} filters, Q up to {:.1}, {left:.2} dB left up to 10 kHz", bands.len(), bands.iter().map(|b| b.q).fold(0.0, f64::max));
             good &= bands.len() <= plan.most && left < last;
             assert!(bands.iter().all(|b| b.q <= plan.reach.q.max(plan.reach.q_shelf) + 1e-9 && b.g.abs() <= plan.reach.gain));
             last = left;
@@ -660,18 +851,57 @@ mod tests {
         assert!(good, "a stronger one is not nearer to the target");
     }
 
-    /// Many headphones, as they come: each strength is nearer than the one before, in the middle of them. `--ignored` shows the milliseconds.
+    /// Many headphones, as they come: each strength is nearer than the one before, in the middle of them.
     #[test]
     fn stronger_comes_nearer_for_many() {
-        let some: Vec<&str> = (0..headphones::models()).map(headphones::model).filter(|m| m.count > 2).step_by(23).map(|m| m.name).collect();
+        let some: Vec<_> = (0..headphones::models()).map(headphones::model).filter(|m| m.count > 2).step_by(23).map(|m| path(m.name, Wish::default())).collect();
         let mut last = f64::INFINITY;
+        println!("{} headphones, {:.1} ms at most for the whole way", some.len(), some.iter().map(|p| p.2).fold(0.0, f64::max));
         for strength in [0.0, 25.0, 50.0, 62.0, 75.0, 88.0, 100.0] {
-            let all: Vec<_> = some.iter().map(|n| fitted(n, Wish { strength, ..Wish::default() })).collect();
-            let mean = |f: &dyn Fn(&(f64, f64, Vec<Band>, f64)) -> f64| all.iter().map(f).sum::<f64>() / all.len() as f64;
-            let (left, count, took, most) = (mean(&|a| a.0), mean(&|a| a.2.len() as f64), mean(&|a| a.3), all.iter().map(|a| a.3).fold(0.0, f64::max));
-            println!("strength {strength:3} for {} headphones: {left:.2} dB left, {count:.1} filters, {took:.1} ms, {most:.1} at most", all.len());
+            let all: Vec<_> = some.iter().map(|p| fitted(p, strength)).collect();
+            let mean = |f: &dyn Fn(&(f64, f64, Vec<Band>)) -> f64| all.iter().map(f).sum::<f64>() / all.len() as f64;
+            let (left, count, q) = (mean(&|a| a.0), mean(&|a| a.2.len() as f64), mean(&|a| a.2.iter().map(|b| b.q).fold(0.0, f64::max)));
+            println!("strength {strength:3}: {left:.2} dB left, {count:.1} filters, Q up to {q:.1}");
             assert!(left < last);
             last = left;
+        }
+    }
+
+    /// What is seen and heard while the strength is dragged: from one value to the next the response changes a little everywhere, and does not go back again.
+    #[test]
+    fn the_strength_is_even() {
+        let f: Vec<f64> = (0..240).map(|i| 20.0 * 1000f64.powf(i as f64 / 239.0)).collect();
+        let (zero, one, none) = (vec![0.0; f.len()], vec![1.0; f.len()], vec![0; f.len()]);
+        for m in (0..headphones::models()).map(headphones::model).filter(|m| m.count > 2).step_by(11) {
+            let whole = path(m.name, Wish::default());
+            let of = |strength: f64| {
+                let (left, _, bands) = fitted(&whole, strength);
+                let mut e = FitEval::new(&zero, &zero, &one, &f, 48000.0, &none, false, 0.0);
+                e.eval(&flat(&bands));
+                (e.missing().iter().map(|m| -m).collect::<Vec<f64>>(), bands.len(), left)
+            };
+            let all: Vec<_> = (0..=100).map(|s| of(s as f64)).collect();
+            let most = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0.0, f64::max);
+            let steps: Vec<f64> = all.windows(2).map(|w| most(&w[0].0, &w[1].0)).collect();
+            let back = all.windows(3).map(|w| w[0].0.iter().zip(&w[1].0).zip(&w[2].0).map(|((a, b), c)| if (b - a) * (c - b) < 0.0 { (b - a).abs().min((c - b).abs()) } else { 0.0 }).fold(0.0, f64::max)).fold(0.0, f64::max);
+            let (step, at) = steps.iter().zip(0..).map(|(s, i)| (*s, i)).fold((0.0, 0), |a, b| if b.0 > a.0 { b } else { a });
+            let worse = all.windows(2).map(|w| w[1].2 - w[0].2).fold(0.0, f64::max);
+            println!("{}: {step:.2} dB at most, at {at}; back and forth {back:.2}; {} to {} filters; worse by {worse:.3} dB at most", m.name, all[0].1, all[100].1);
+            // With a search for each strength it was up to 5 dB and 3.7.
+            assert!(step < 2.5 && back < 1.8 && worse < 0.05, "{}: uneven", m.name);
+            assert!(all.iter().all(|a| a.1 > 0) || all[50].1 == 0, "{}: a strength without filters", m.name);
+        }
+    }
+
+    /// Above 10.5 kHz, where the usual fit sets no new filters, the app ended (up to 0.4.0b).
+    #[test]
+    fn a_range_may_lie_anywhere() {
+        for (low, high) in [(12000.0, 20000.0), (13300.0, 20000.0), (20.0, 30.0), (10400.0, 15600.0)] {
+            let all = path("Audeze LCD-2", Wish { low, high, ..Wish::default() });
+            for strength in [0.0, 50.0, 75.0, 100.0] {
+                let (.., bands) = fitted(&all, strength);
+                assert!(bands.iter().all(|b| b.f >= 0.98 * low && b.f <= 1.02 * high), "{low} to {high}: {bands:?}");
+            }
         }
     }
 
@@ -679,8 +909,10 @@ mod tests {
     fn a_range_leaves_the_rest_alone() {
         for (low, high) in [(20.0, 300.0), (200.0, 3000.0), (1000.0, 8000.0), (2000.0, 20000.0)] {
             let wish = Wish { strength: 70.0, low, high };
-            let (inside, outside, bands, _) = fitted("Audeze LCD-2", wish);
-            let (without, ..) = { let f: Vec<f64> = (0..headphones::POINTS).filter(|&i| wish.within(headphones::frequency(i)) && headphones::frequency(i) <= 10000.0).map(|i| { let c = headphones::compensated((0..headphones::models()).map(headphones::model).find(|m| m.name == "Audeze LCD-2").unwrap().first)[i] as f64; c * c }).collect(); ((f.iter().sum::<f64>() / f.len() as f64).sqrt(), ()) };
+            let all = path("Audeze LCD-2", wish);
+            let (inside, outside, bands) = fitted(&all, 70.0);
+            let v: Vec<f64> = grid().iter().zip(&all.0.now).filter(|(f, _)| wish.within(**f) && **f <= 10000.0).map(|(_, c)| c * c).collect();
+            let without = (v.iter().sum::<f64>() / v.len() as f64).sqrt();
             println!("{low} to {high} Hz: {without:.2} dB before, {inside:.2} after; outside changed by {outside:.2} dB; {} filters", bands.len());
             assert!(bands.iter().all(|b| wish.within(b.f)), "{bands:?}");
             assert!(inside < 0.6 * without && outside < 0.5, "{low} to {high}: {inside} of {without} dB, outside {outside}");

@@ -21,8 +21,12 @@ const MARK: f64 = 8.0;
 const RIGHT: f64 = 14.0;
 const LINE: f64 = 22.0;
 const INDENT: f64 = 13.0;
-/// It gets wider with the longest name.
-pub const WIDTH: f64 = 230.0;
+/// What macOS leaves beside the longest text of its own entries, with a column for marks and one for "⌘Q" (measured, macOS 15).
+const BESIDE: f64 = 86.0;
+/// Of the menu itself (owner, 2027-01-01: a third less than it was). The stack's own menu is as wide as its names.
+pub const WIDTH: f64 = 236.0;
+/// What macOS adds to a view's width in a menu that has entries with an arrow or a key, and then stretches the view by.
+const ADDED: f64 = 10.0;
 
 fn rect(x: f64, y: f64, w: f64, h: f64) -> CGRect {
     CGRect { origin: CGPoint { x, y }, size: CGSize { width: w, height: h } }
@@ -80,6 +84,32 @@ fn label(mtm: MainThreadMarker, text: &str, font: &NSFont, frame: CGRect) -> Ret
     l.setFont(Some(font));
     l.setFrame(frame);
     l
+}
+
+/// A text that is too long for the menu ends in an ellipsis there.
+pub fn cut(mtm: MainThreadMarker, text: &str) -> String {
+    let l = label(mtm, "", &NSFont::menuFontOfSize(0.0), CGRect::default());
+    let fits = |t: &str| {
+        l.setStringValue(&NSString::from_str(t));
+        // 2 points at each side are the label's own.
+        l.intrinsicContentSize().width - 4.0 <= WIDTH - BESIDE
+    };
+    if fits(text) {
+        return text.into();
+    }
+    let all: Vec<char> = text.chars().collect();
+    let first = |n: usize| {
+        let t: String = all[..n].iter().collect();
+        // Not "Capturing all apps · to…".
+        let t = t.trim_end_matches([' ', '·']);
+        t.strip_suffix(" · to").unwrap_or(t).to_string() + "…"
+    };
+    let (mut low, mut high) = (0, all.len());
+    while high - low > 1 {
+        let n = (low + high) / 2;
+        if fits(&first(n)) { low = n } else { high = n }
+    }
+    first(low)
 }
 
 /// A filled shape in a colour of the system, which follows light and dark by itself.
@@ -156,9 +186,11 @@ impl StackRow {
         StackRow { what, view, name, mark, now: Cell::new((false, true)), lit: Cell::new(false) }
     }
 
-    /// How wide the menu has to be for it.
+    /// How wide the menu has to be for it. Asked for its intrinsic size, a label says up to 4 points too few and cuts its text off; its cell
+    /// says 1 too few (measured, macOS 15).
     pub fn wide(&self) -> f64 {
-        self.name.frame().origin.x + self.name.intrinsicContentSize().width + RIGHT
+        let text = self.name.cell().map_or(0.0, |c| c.cellSize().width);
+        self.name.frame().origin.x + text + 2.0 + RIGHT
     }
 
     fn paint(&self) {
@@ -290,6 +322,8 @@ impl Meter {
         }
         let mut m = Meter { view, board, reader: None, high: [0.0; BARS], level: [0.0; 2], rests: true };
         m.draw();
+        // Drawn for the width it will have: at rest it is not drawn again.
+        m.view.setFrameSize(CGSize { width: WIDTH - ADDED, height });
         m
     }
 

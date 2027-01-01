@@ -1,20 +1,20 @@
 //! The menu bar: the app's own menu, and an item that is there while the window is closed: a small spectrum, the presets, and all effects of
-//! the stack, which are switched without closing it (owner, 2027-01-01: no sliders, and nothing that needs the window anyway). The entries
-//! are made when it is opened and go after it has closed: at rest it costs nothing. What is drawn in it (`menu_views.rs`) moves only while
-//! it is open and something plays.
+//! the stack in a menu of their own, where they are switched without closing it (owner, 2027-01-01: no sliders, and nothing that needs the
+//! window anyway). The entries are made when it is opened and go after it has closed: at rest it costs nothing. What is drawn in it
+//! (`menu_views.rs`) moves only while it is open and something plays.
 
 use std::{cell::{Cell, RefCell}, time::Instant};
 
 use block2::RcBlock;
 use objc2::{define_class, msg_send, AnyThread, rc::Retained, runtime::{ProtocolObject, Sel}, sel, DefinedClass, MainThreadMarker, MainThreadOnly, Message};
 use objc2_app_kit::*;
-use objc2_core_foundation::{CFRetained, CFRunLoop, CFRunLoopActivity, CFRunLoopObserver};
+use objc2_core_foundation::{CGSize, CFRetained, CFRunLoop, CFRunLoopActivity, CFRunLoopObserver};
 use objc2_foundation::*;
 use objc2_quartz_core::CATransaction;
 use page::menubar as bar;
 use webish::dom;
 
-use crate::{menu_views::{check_mark, light, Meter, StackRow, What, WIDTH}, window::PageView};
+use crate::{menu_views::{check_mark, cut, light, Meter, StackRow, What}, window::PageView};
 
 /// Seconds between two looks at what plays, and while nothing does.
 const FAST: f64 = 1.0 / 15.0;
@@ -23,6 +23,8 @@ const SLOW: f64 = 0.5;
 /// What exists only while the menu is open.
 struct Open {
     status: Retained<NSMenuItem>,
+    /// What the first line says, whole.
+    said: RefCell<String>,
     rows: Vec<(Retained<NSMenuItem>, StackRow)>,
     meter: Meter,
     /// The line under the pointer, or where the arrow keys are, and what shows that.
@@ -60,22 +62,30 @@ define_class!(
         }
     }
 
+    /// Of the menu, and of the one with the effects in it: that one comes and goes while the other is open, and is filled with it.
     unsafe impl NSMenuDelegate for Menus {
         #[unsafe(method(menuNeedsUpdate:))]
         fn fill(&self, menu: &NSMenu) {
-            self.entries(menu);
+            if !within(menu) {
+                self.entries(menu);
+            }
         }
         #[unsafe(method(menuWillOpen:))]
-        fn opens(&self, _: &NSMenu) {
-            self.begin();
+        fn opens(&self, menu: &NSMenu) {
+            if !within(menu) {
+                self.begin();
+            }
         }
         #[unsafe(method(menuDidClose:))]
         fn closed(&self, menu: &NSMenu) {
-            self.end(menu);
+            if within(menu) { self.light(None) } else { self.end(menu) }
         }
         #[unsafe(method(menu:willHighlightItem:))]
-        fn lights(&self, _: &NSMenu, item: Option<&NSMenuItem>) {
-            self.light(item);
+        fn lights(&self, menu: &NSMenu, item: Option<&NSMenuItem>) {
+            // "Effects" itself stays lit while the pointer is in its menu.
+            if within(menu) || !item.is_some_and(|i| i.submenu().is_some_and(|m| self.has_stack(&m))) {
+                self.light(item);
+            }
         }
     }
 
@@ -107,7 +117,13 @@ fn mark(on: bool) -> NSControlStateValue {
     if on { NSControlStateValueOn } else { NSControlStateValueOff }
 }
 
-/// macOS gives the marks a column only if an entry of its own has one: its texts are to begin where those of the effects do.
+/// It is the menu of an entry in another one.
+fn within(menu: &NSMenu) -> bool {
+    // SAFETY: only asked whether there is one.
+    unsafe { menu.supermenu() }.is_some()
+}
+
+/// macOS gives the marks a column only if an entry of its own has one: its texts are to begin where the meters and those of the effects do.
 pub fn keep_column(i: &NSMenuItem) {
     i.setOffStateImage(Some(&NSImage::initWithSize(NSImage::alloc(), NSSize { width: 13.0, height: 13.0 })));
 }
@@ -160,9 +176,9 @@ impl Menus {
         let (status, effects) = self.page(|| (bar::status(), bar::effects()));
         let open = s.open.borrow();
         let Some(o) = &*open else { return };
-        let status = NSString::from_str(&short(&status));
-        if *o.status.title() != *status {
-            o.status.setTitle(&status);
+        if *o.said.borrow() != status {
+            self.say(&o.status, &status);
+            o.said.replace(status);
         }
         for (_, row) in &o.rows {
             if let What::Effect(i) = row.what {
@@ -171,6 +187,18 @@ impl Menus {
                 }
             }
         }
+    }
+
+    /// The first line. It does not make the menu wider: the rest is in its tooltip.
+    fn say(&self, item: &NSMenuItem, status: &str) {
+        let shown = cut(self.mtm(), status);
+        item.setTitle(&NSString::from_str(&shown));
+        item.setToolTip((shown != status).then(|| NSString::from_str(status)).as_deref());
+    }
+
+    fn has_stack(&self, menu: &NSMenu) -> bool {
+        // SAFETY: only compared.
+        self.ivars().open.borrow().as_ref().and_then(|o| o.rows.first()).and_then(|r| unsafe { r.0.menu() }).is_some_and(|m| std::ptr::eq(&*m, menu))
     }
 
     pub fn light(&self, item: Option<&NSMenuItem>) {
@@ -344,8 +372,10 @@ impl Menus {
             m
         };
 
-        let status = add(menu, &short(&status), None, "");
-        keep_column(&status);
+        let first = add(menu, "", None, "");
+        self.say(&first, &status);
+        keep_column(&first);
+        // Its view is what makes the menu as wide as it is.
         let meter = Meter::new(mtm, accent);
         let holder = item(mtm, "Level", None, "");
         holder.setView(Some(&meter.view));
@@ -370,31 +400,33 @@ impl Menus {
         line(&m);
         add(&m, &own, Some(sel!(choosePreset:)), "");
 
-        line(menu);
-
+        let m = part("Effects");
+        m.setDelegate(Some(ProtocolObject::from_ref(self)));
         // The whole stack, as it is in the Effects menu of the page.
         let (mark, all) = (check_mark(), [("Turn All On", What::All(true)), ("Turn All Off", What::All(false))]);
         let all = all.iter().filter(|_| !effects.is_empty()).map(|a| (a.0.to_string(), a.1, false, (false, true)));
         let lines = effects.iter().map(|e| (short(&e.name), What::Effect(e.index), e.inside, (e.on, e.counts))).chain(all);
         let rows: Vec<_> = lines.enumerate().map(|(at, (name, what, inside, (on, counts)))| {
             if what == What::All(true) {
-                line(menu);
+                line(&m);
             }
             let row = StackRow::new(mtm, &name, what, inside, at, self, mark.as_deref());
             row.begin(on, counts);
             let holder = item(mtm, &name, None, "");
             holder.setView(Some(&row.view));
-            menu.addItem(&holder);
+            m.addItem(&holder);
             (holder, row)
         }).collect();
         if rows.is_empty() {
-            add(menu, "No effects", None, "");
+            add(&m, "No effects", None, "");
         }
-        menu.setMinimumWidth(rows.iter().map(|r| r.1.wide()).fold(WIDTH, f64::max));
+        let wide = rows.iter().map(|r| r.1.wide()).fold(0.0, f64::max).ceil();
+        rows.iter().for_each(|(_, r)| r.view.setFrameSize(CGSize { width: wide, height: r.view.frame().size.height }));
+
         line(menu);
         add(menu, "Open MyBRIR", Some(sel!(openWindow:)), "");
         menu.addItem(&item(mtm, "Quit MyBRIR", Some(sel!(terminate:)), "q"));
-        self.ivars().open.replace(Some(Open { status, rows, meter, lit: None, light: light(mtm) }));
+        self.ivars().open.replace(Some(Open { status: first, said: RefCell::new(status), rows, meter, lit: None, light: light(mtm) }));
         self.sync();
     }
 

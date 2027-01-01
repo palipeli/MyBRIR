@@ -177,7 +177,7 @@ pub fn settle() -> bool {
     });
     match opened {
         Some((true, _)) => {
-            show_form();
+            show_form(false);
             // Who opens it searches.
             id("hpSearch").call("focus", &[]);
             true
@@ -187,7 +187,10 @@ pub fn settle() -> bool {
     }
 }
 
-fn show_form() {
+/// `slides`: the mark goes to its place with a movement. When the tab opens it is there at once: the picture that slides in is taken with the first frame, and
+/// the mark was missing in it until the end.
+fn show_form(slides: bool) {
+    id("hpForms").find(".lg-seg-thumb").get("style").set("transition", if slides { "" } else { "none" });
     let form = TAB.with_borrow(|t| t.as_ref().and_then(|t| t.form));
     let value = form.map_or(String::new(), |f| (f as u8).to_string());
     for b in id("hpForms").all("[data-form]") {
@@ -207,7 +210,7 @@ fn set_form(value: &str) {
         }
     });
     win().get("localStorage").call("setItem", args![FORM_KEY, value]);
-    show_form();
+    show_form(true);
     search();
 }
 

@@ -1,4 +1,4 @@
-//! `MYBRIR_PART=menubar`: the menu of the menu bar's item, built but never opened over what the user does. Each line of the stack is clicked
+//! `MYBRIR_PART=menubar`: the menu of the menu bar's item and the one with the effects in it, built but never opened over what the user does. Each line of the stack is clicked
 //! with events of the mouse; page and simulated sound have to follow, and the menu has to stay.
 
 use std::{sync::atomic::Ordering::Relaxed, time::Instant};
@@ -9,7 +9,7 @@ use objc2_app_kit::*;
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_foundation::*;
 
-use crate::{check::{id, page, shot_of, usage, wait, window_server}, menu::Menus, menu_views::{Line, TEXT, WIDTH}, window::PageView};
+use crate::{check::{id, page, shot_of, usage, wait, window_server}, menu::Menus, menu_views::{Line, TEXT}, window::PageView};
 
 /// A line of the stack.
 fn line_of(menu: &NSMenu, title: &str) -> Option<Retained<Line>> {
@@ -24,7 +24,7 @@ fn find(menu: &NSMenu, title: &str) -> Option<Retained<NSMenuItem>> {
 fn sheet(menu: &NSMenu, dark: bool) -> Retained<NSWindow> {
     let mtm = menu.mtm();
     let height = |i: &NSMenuItem| i.view().map_or(if i.isSeparatorItem() { 11.0 } else { 22.0 }, |v| v.frame().size.height);
-    let (all, wide) = (menu.itemArray(), menu.minimumWidth().max(WIDTH));
+    let (all, wide) = (menu.itemArray(), menu.size().width);
     let whole: f64 = all.iter().map(|i| height(&i)).sum::<f64>() + 10.0;
     let rect = |x: f64, y: f64, w: f64, h: f64| CGRect { origin: CGPoint { x, y }, size: CGSize { width: w, height: h } };
     // SAFETY: NSWindow's initializer; this one is kept by us, not by itself.
@@ -84,6 +84,12 @@ pub fn menubar(app: &NSApplication, view: &PageView, dir: &str, other: &Simulate
         wait(app, 0.3);
     };
     let part = |title: &str| find(&menu, title).and_then(|i| i.submenu()).unwrap_or_else(|| NSMenu::new(mtm));
+    let fx = || part("Effects");
+    // What macOS tells us when the pointer or an arrow key goes to an entry.
+    let point = |m: &NSMenu, title: &str| match fx().delegate() {
+        Some(d) => d.menu_willHighlightItem(m, find(m, title).as_deref()),
+        None => println!("FAIL nobody hears of the effects' menu"),
+    };
     let on = |m: &NSMenu, title: &str| find(m, title).is_some_and(|i| i.state() == NSControlStateValueOn);
     let text = |name: &str| page(view, || id(name).get("textContent").text().split_whitespace().collect::<Vec<_>>().join(" "));
     let level = || page(view, || {
@@ -93,11 +99,11 @@ pub fn menubar(app: &NSApplication, view: &PageView, dir: &str, other: &Simulate
         x.map(|x| x.iter().fold(0f32, |m, x| m.max(x.abs())))
     });
     let near = |a: f32, b: f32| (a - b).abs() < 0.01 * b.max(0.01);
-    let marked = |title: &str| line_of(&menu, title).and_then(|l| l.accessibilityValue()).and_then(|v| v.downcast::<NSNumber>().ok()).is_some_and(|n| n.boolValue());
+    let marked = |title: &str| line_of(&fx(), title).and_then(|l| l.accessibilityValue()).and_then(|v| v.downcast::<NSNumber>().ok()).is_some_and(|n| n.boolValue());
     let mouse = |kind: NSEventType| NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
         kind, CGPoint::default(), NSEventModifierFlags::empty(), NSProcessInfo::processInfo().systemUptime(), 0, None, 0, 1, 1.0);
     let click = |title: &str| {
-        let (Some(l), Some(down), Some(up)) = (line_of(&menu, title), mouse(NSEventType::LeftMouseDown), mouse(NSEventType::LeftMouseUp)) else { return println!("FAIL no line {title}") };
+        let (Some(l), Some(down), Some(up)) = (line_of(&fx(), title), mouse(NSEventType::LeftMouseDown), mouse(NSEventType::LeftMouseUp)) else { return println!("FAIL no line {title}") };
         l.mouseDown(&down);
         l.mouseUp(&up);
         wait(app, 0.3);
@@ -132,10 +138,25 @@ pub fn menubar(app: &NSApplication, view: &PageView, dir: &str, other: &Simulate
     menus.begin();
     let titles: Vec<String> = menu.itemArray().iter().map(|i| i.title().to_string()).collect();
     println!("{}", titles.join(" | "));
-    check(menu.itemArray().iter().all(|i| i.isSeparatorItem() || i.hasSubmenu() || i.action().is_some() || i.view().is_some() || !i.isEnabled()), "each entry does something or says something".into());
+    check([&menu, &fx(), &part("Presets")].iter().flat_map(|m| m.itemArray().to_vec()).all(|i| i.isSeparatorItem() || i.hasSubmenu() || i.action().is_some() || i.view().is_some() || !i.isEnabled()), "each entry does something or says something".into());
 
-    let gone = ["Capture", "Live Input", "DSP", "Limiter", "Mute", "Room", "Settings…", "Effects", "Volume dB"];
-    check(!titles.iter().any(|t| gone.contains(&&**t)) && ["Presets", "Open MyBRIR", "Quit MyBRIR", "Turn All On", "Turn All Off"].iter().all(|t| titles.iter().any(|x| x == t)), "only presets, the stack, open and quit".into());
+    check(titles[1..] == ["Level", "Presets", "Effects", "", "Open MyBRIR", "Quit MyBRIR"], "the first line, levels, presets, effects, open and quit, nothing else".into());
+    let inner: Vec<String> = fx().itemArray().iter().map(|i| i.title().to_string()).collect();
+    check(inner.len() > 3 && inner.ends_with(&["".into(), "Turn All On".into(), "Turn All Off".into()]), format!("the effects are in their own: {}", inner.join(" | ")));
+    let narrow = |m: &NSMenu| (m.size().width - 236.0).abs() <= 4.0;
+    check(narrow(&menu), format!("{:.1} points wide, the effects {:.1}", menu.size().width, fx().size().width));
+    // A long first line: when the menu is made, and when it changes while the menu is open.
+    let say = |t: &str| page(view, || id("liveRoutingStatusText").set("textContent", t));
+    let before = text("liveRoutingStatusText");
+    for (long, made) in [("Capturing all apps · to USB-C to 3.5 mm Headphone Jack Adapter", true), ("WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW", false), ("Capturing all apps · to a device with quite a long name", false)] {
+        say(long);
+        if made { menus.entries(&menu) } else { point(&fx(), "Turn All On"); menus.key(36); }
+        let first = menu.itemArray().objectAtIndex(0);
+        let shown = first.title().to_string();
+        let kept = shown.strip_suffix('…').is_some_and(|s| long.starts_with(s) && s.chars().count() >= 10);
+        check(narrow(&menu) && kept && first.toolTip().is_some_and(|t| t.to_string() == long), format!("{:.1} points with \"{shown}\", the whole text as its tooltip", menu.size().width));
+    }
+    say(&before);
 
     // ---- a stack with sections
     if text("audioLimiterBtn") == "Limiter on" {
@@ -157,9 +178,17 @@ pub fn menubar(app: &NSApplication, view: &PageView, dir: &str, other: &Simulate
     shut();
     open();
     wait(app, 2.8);
-    let stack = || menu.itemArray().iter().filter(|i| i.view().is_some_and(|v| v.downcast::<Line>().is_ok())).map(|i| i.title().to_string()).collect::<Vec<_>>();
+    let stack = || fx().itemArray().iter().filter(|i| i.view().is_some_and(|v| v.downcast::<Line>().is_ok())).map(|i| i.title().to_string()).collect::<Vec<_>>();
     check(stack() == ["Volume", "Main corrections", "IR Reverb", "Channel corrections", "Parametric EQ, right", "Balance", "Turn All On", "Turn All Off"], format!("the whole stack, in its order: {:?}", stack()));
-    check(menu.itemArray().objectAtIndex(0).title().to_string() == text("liveRoutingStatusText") && text("liveRoutingStatusText").starts_with("Capturing all apps"), format!("the first line says what is captured: {}", menu.itemArray().objectAtIndex(0).title()));
+    let wide = fx().itemArray().iter().filter_map(|i| i.view()?.downcast::<Line>().ok()).map(|v| v.frame().size.width).collect::<Vec<_>>();
+    check(wide.iter().all(|w| *w == wide[0]) && fx().size().width < 236.0, format!("the effects' menu is as wide as its names: {:.1}, its lines {:.1}", fx().size().width, wide[0]));
+    // No name is cut off: macOS would show the whole of one that is when the pointer rests on it.
+    let names = fx().itemArray().iter().filter_map(|i| i.view()).flat_map(|v| v.subviews().to_vec()).filter_map(|v| v.downcast::<NSTextField>().ok()).collect::<Vec<_>>();
+    let cut: Vec<_> = names.iter().filter(|n| n.cell().is_some_and(|c| c.expansionFrameWithFrame_inView(n.bounds(), n).size.width > 0.0))
+        .map(|n| (n.stringValue().to_string(), n.frame().size.width, n.intrinsicContentSize().width, n.cell().map(|c| (c.cellSize().width, c.expansionFrameWithFrame_inView(n.bounds(), n).size.width)))).collect();
+    check(names.len() == 8 && cut.is_empty(), format!("all {} names are whole: {cut:?}", names.len()));
+    let first = menu.itemArray().objectAtIndex(0);
+    check(first.toolTip().unwrap_or_else(|| first.title()).to_string() == text("liveRoutingStatusText") && text("liveRoutingStatusText").starts_with("Capturing all apps"), format!("the first line says what is captured: {}", menu.itemArray().objectAtIndex(0).title()));
     check(on(&part("Presets"), "Menu test"), "the loaded preset is marked".into());
     let enabled = |i: u32| page(view, || webish::dom::window().get("state").get("preset").get("pipeline").get(&i.to_string()).get("enabled").is_truthy());
     let undo = || {
@@ -172,22 +201,25 @@ pub fn menubar(app: &NSApplication, view: &PageView, dir: &str, other: &Simulate
         wait(app, 0.4);
         other.lively.store(true, Relaxed);
         open();
-        let w = sheet(&menu, dark);
-        menus.light(find(&menu, if dark { "IR Reverb" } else { "Balance" }).as_deref());
+        let (w, inner) = (sheet(&menu, dark), sheet(&fx(), dark));
+        point(&fx(), if dark { "IR Reverb" } else { "Balance" });
         wait(app, 1.5);
         shot_of(&w, &format!("{dir}/menubar-{}.png", if dark { "dark" } else { "light" }));
+        shot_of(&inner, &format!("{dir}/menubar-effects-{}.png", if dark { "dark" } else { "light" }));
         if !dark {
             w.close();
+            inner.close();
         }
-        w
+        [w, inner]
     });
     other.lively.store(false, Relaxed);
     wait(app, 0.5);
 
     // ---- a click: the mark, the sound, the page
     let loud = level();
-    let entries = menu.numberOfItems();
-    let (Some(l), Some(down), Some(up)) = (line_of(&menu, "Volume"), mouse(NSEventType::LeftMouseDown), mouse(NSEventType::LeftMouseUp)) else { return check(false, "no line for the volume".into()) };
+    let same = || [&menu, &fx()].iter().flat_map(|m| m.itemArray().to_vec()).map(|i| Retained::as_ptr(&i)).collect::<Vec<_>>();
+    let (entries, turns) = (same(), menus.looks());
+    let (Some(l), Some(down), Some(up)) = (line_of(&fx(), "Volume"), mouse(NSEventType::LeftMouseDown), mouse(NSEventType::LeftMouseUp)) else { return check(false, "no line for the volume".into()) };
     // Looked at from another thread: what goes to the device.
     let out = other.out.clone();
     let heard = |was: f32| {
@@ -219,13 +251,13 @@ pub fn menubar(app: &NSApplication, view: &PageView, dir: &str, other: &Simulate
     check(most(&done) < 50.0, format!("the page has it after {done:.1?} ms"));
     click("Volume");
     check(!enabled(0) && !marked("Volume") && near(level()[0], loud[0] / 0.501), format!("an effect off: {:?} -> {:?}", loud, level()));
-    check(menu.numberOfItems() == entries && menus.lines().len() == 8, "and the menu is still there".into());
+    check(same() == entries && menus.lines().len() == 8 && !menus.at_rest() && menus.looks() > turns, "both menus are still there, with the same entries, and the meter goes on".into());
     undo();
     check(enabled(0) && near(level()[0], loud[0]), format!("one step to undo: {:?}", level()));
     shut();
     open();
     // Pressed on the menu bar, let go on the line.
-    if let Some(l) = line_of(&menu, "Volume") {
+    if let Some(l) = line_of(&fx(), "Volume") {
         l.mouseUp(&up);
         wait(app, 0.3);
         check(!enabled(0) && !marked("Volume"), "let go on a line: switched once".into());
@@ -253,7 +285,7 @@ pub fn menubar(app: &NSApplication, view: &PageView, dir: &str, other: &Simulate
             app.postEvent_atStart(&e, false);
         }
     };
-    menus.light(find(&menu, "Balance").as_deref());
+    point(&fx(), "Balance");
     check(menus.lines()[5].2 && menus.lines().iter().filter(|l| l.2).count() == 1, "the line under the pointer is lit, and no other".into());
     key(36);
     menus.take_keys();
@@ -269,10 +301,10 @@ pub fn menubar(app: &NSApplication, view: &PageView, dir: &str, other: &Simulate
         app.nextEventMatchingMask_untilDate_inMode_dequeue(NSEventMask::KeyDown, None, unsafe { NSEventTrackingRunLoopMode }, true).is_some_and(|e| e.keyCode() == code)
     };
     check(left(125) && enabled(5), "the arrows stay the menu's".into());
-    menus.light(find(&menu, "Presets").as_deref());
+    point(&menu, "Presets");
     check(left(36) && enabled(5) && !menus.lines().iter().any(|l| l.2), "so does Return elsewhere".into());
     // An open menu runs the loop in a mode of its own: there, too, the meter moves, keys arrive and the page works.
-    menus.light(find(&menu, "Balance").as_deref());
+    point(&fx(), "Balance");
     let looks = menus.looks();
     key(49);
     let begun = Instant::now();
@@ -283,7 +315,30 @@ pub fn menubar(app: &NSApplication, view: &PageView, dir: &str, other: &Simulate
     check(!enabled(5), "a key in an open menu's own mode".into());
     check((22..=34).contains(&(menus.looks() - looks)), format!("{} looks at the sound in 2 s of it", menus.looks() - looks));
     click("Balance");
-    sheets[1].close();
+    // The effects' menu comes and goes while the other one is open.
+    if let Some(d) = fx().delegate() {
+        let (was, turns) = (same(), menus.looks());
+        d.menuNeedsUpdate(&fx());
+        d.menuWillOpen(&fx());
+        point(&fx(), "Balance");
+        point(&menu, "Effects");
+        check(menus.lines()[5].2, "a line stays lit while its menu is open".into());
+        wait(app, 1.0);
+        check(same() == was && !menus.at_rest() && menus.looks() - turns >= 10, format!("its menu opens: the same entries, {} looks at the sound in 1 s", menus.looks() - turns));
+        let turns = menus.looks();
+        d.menuDidClose(&fx());
+        check(!menus.lines().iter().any(|l| l.2), "it closes: no line is lit, so that Return is the menu's again".into());
+        wait(app, 1.0);
+        check(same() == was && !menus.at_rest() && menus.looks() - turns >= 10, format!("and the other one goes on: {} looks", menus.looks() - turns));
+    }
+    // Changed on the page while the menu is open.
+    page(view, || ::page::menubar::switch(Some(5), false));
+    wait(app, 1.3);
+    check(!marked("Balance"), "the marks follow what is changed elsewhere".into());
+    page(view, || ::page::menubar::switch(Some(5), true));
+    wait(app, 1.3);
+    check(marked("Balance"), "and back".into());
+    sheets[1].iter().for_each(|w| w.close());
 
     // ---- a long stack
     shut();
@@ -292,8 +347,8 @@ pub fn menubar(app: &NSApplication, view: &PageView, dir: &str, other: &Simulate
     let begun = Instant::now();
     open();
     let took = begun.elapsed().as_secs_f64() * 1e3;
-    let size = menu.size();
-    check(stack().len() == 42 && took < 60.0, format!("40 effects in {took:.0} ms, {:.0} x {:.0} points", size.width, size.height));
+    let size = fx().size();
+    check(stack().len() == 42 && narrow(&menu) && took < 60.0, format!("40 effects in {took:.0} ms, {:.0} x {:.0} points", size.width, size.height));
     undo();
 
     // ---- presets

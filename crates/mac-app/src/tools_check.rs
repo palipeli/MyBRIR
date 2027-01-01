@@ -356,6 +356,198 @@ pub fn auto_eq(app: &NSApplication, view: &PageView, dir: &str, check: Check) {
     shot(view, &format!("{dir}/after.png"));
 }
 
+/// The bar of Auto EQ at one moment of a drag.
+struct Look {
+    pointer: f64,
+    knob: f64,
+    note: String,
+    /// What stands beside the knobs, each with its place.
+    parts: Vec<[i64; 4]>,
+    left: f64,
+    curve: Vec<f64>,
+}
+
+/// The bar of Auto EQ in a hand, which neither stops on its way nor keeps to a straight line. The knob stays under it, nothing else in the bar moves
+/// or says now this and now that, and the filters follow. `MYBRIR_PART=autoeqbar`.
+pub fn auto_eq_bar(app: &NSApplication, view: &PageView, dir: &str, check: Check) {
+    page(view, || { let _ = id("effectsReset").call("click", &[]); });
+    view.run();
+    wait(app, 0.4);
+    click(app, view, "[data-drawer=headphones]");
+    click(app, view, "#hpSearch");
+    write(view, "audeze lcd-2");
+    wait(app, 0.2);
+    press(view, DOWN, Flags::empty());
+    wait(app, 0.3);
+    click(app, view, "#autoEqRun");
+    wait(app, 1.6);
+    let computed = |k: &str| page(view, || window().get("state").get("computed").get(k));
+    let left = || computed("targetRmseDb").number();
+    let curve = || { let c = computed("finalL"); page(view, || (0..webish::object::length(&c)).step_by(7).map(|i| c.get(&i.to_string()).number()).collect::<Vec<_>>()) };
+    let place = |what: &str| page(view, || { let r = first(what).call("getBoundingClientRect", &[]).unwrap_or_default(); let n = |k: &str| r.get(k).number(); [n("left"), n("top"), n("width"), n("height")] });
+    const LOW: &str = "#autoEqRange [data-end=low]";
+    const HIGH: &str = "#autoEqRange [data-end=high]";
+    // The knob of the slider is drawn by its value.
+    let knob = |which: &str| {
+        let r = place(which);
+        if which == "#autoEqStrength" { r[0] + 12.0 + (r[2] - 24.0) * value(view, "autoEqStrength").parse::<f64>().unwrap_or(0.0) / 100.0 } else { r[0] + r[2] / 2.0 }
+    };
+    let middle = |which: &str| { let r = place(which); r[1] + r[3] / 2.0 };
+    let look = |which: &str, pointer: f64| Look {
+        pointer,
+        knob: knob(which),
+        note: text(view, "autoEqNote"),
+        parts: ["#autoEqRun", ".aeq-strength > span", "#autoEqStrength", "#autoEqStrengthText", ".aeq-freq > span", "#autoEqRange", "#autoEqRangeText", "#autoEqReset", "#autoEqNote"].iter().map(|w| place(w).map(|x| (x * 10.0).round() as i64)).collect(),
+        left: left(),
+        curve: curve(),
+    };
+    // 120 places a second, soft at both ends, up and down by `wander` meanwhile.
+    let hand = |which: &str, off: f64, to: f64, seconds: f64, wander: f64| {
+        let (from, y) = (knob(which) + off, middle(which));
+        real(view, E::MouseMoved, (from, y));
+        real(view, E::LeftMouseDown, (from, y));
+        crate::window::FRAMES.set(Some(Vec::new()));
+        let (begun, mut looks, mut at) = (Instant::now(), vec![look(which, from)], from);
+        loop {
+            let t = (begun.elapsed().as_secs_f64() / seconds).min(1.0);
+            at = from + t * t * (3.0 - 2.0 * t) * (to - from);
+            real(view, E::LeftMouseDragged, (at, y + wander * (9.0 * t).sin()));
+            wait(app, 1.0 / 120.0);
+            looks.push(look(which, at));
+            if t >= 1.0 {
+                break;
+            }
+        }
+        let frames = crate::window::FRAMES.take().unwrap_or_default();
+        real(view, E::LeftMouseUp, (at, y + wander * 9f64.sin()));
+        wait(app, 0.4);
+        (looks, frames)
+    };
+    // `follows`: the filters go along. Those of the range wait until the hand lets go (owner, 2027-01-01).
+    let judge = |name: &str, follows: bool, (looks, frames): &(Vec<Look>, Vec<(Instant, f64)>)| {
+        let changes = |f: &dyn Fn(&Look) -> String| looks.windows(2).filter(|w| f(&w[0]) != f(&w[1])).count();
+        let fits = changes(&|l| l.left.to_bits().to_string());
+        // A text that comes back, or another kind of text in between.
+        let kinds = changes(&|l| l.note.chars().filter(|c| c.is_alphabetic()).collect());
+        let offset = looks[0].knob - looks[0].pointer;
+        // What is shown is where the hand was up to two frames ago.
+        let away = (0..looks.len()).map(|i| (i.saturating_sub(4)..=i).map(|j| (looks[i].knob - looks[j].pointer - offset).abs()).fold(f64::MAX, f64::min)).fold(0.0, f64::max);
+        let still = looks.iter().all(|l| l.parts == looks[0].parts);
+        let jump = looks.windows(2).map(|w| w[0].curve.iter().zip(&w[1].curve).map(|(a, b)| (a - b).abs()).fold(0.0, f64::max)).fold(0.0, f64::max);
+        let longest = frames.iter().map(|f| f.1).fold(0.0, f64::max) * 1e3;
+        println!("     {name}: {} looks, {fits} fits while it moves, {} texts of which {kinds} change their kind, knob {away:.1} off the hand, others {}, the curve jumps by {jump:.2} dB at most, {} frames, the longest {longest:.1} ms",
+            looks.len(), changes(&|l| l.note.clone()), if still { "still" } else { "MOVE" }, frames.len());
+        check(kinds <= 1, format!("{name}: the note is of one kind: {kinds} changes, \"{}\", \"{}\"", looks[looks.len() / 3].note, looks[looks.len() / 2].note));
+        // The middle of the strength holds on to one step beside it: 1.3 pixels, and half a step.
+        check(away < 2.0, format!("{name}: the knob stays under the hand: {away:.1} off"));
+        let names = ["Auto EQ", "Strength", "its slider", "its word", "Range", "its track", "its frequencies", "Reset", "the note"];
+        let moved = looks.iter().find_map(|l| l.parts.iter().zip(&looks[0].parts).position(|(a, b)| a != b).map(|i| format!(": {} from {:?} to {:?} (tenths)", names[i], looks[0].parts[i], l.parts[i])));
+        check(still, format!("{name}: nothing else in the bar moves{}", moved.unwrap_or_default()));
+        if std::env::var_os("TELL").is_some() {
+            looks.iter().step_by(4).for_each(|l| println!("       hand {:.1}, knob {:.1}, {:.3} dB, \"{}\"", l.pointer, l.knob, l.left, l.note));
+        }
+        if follows {
+            check(fits >= 20, format!("{name}: the filters follow while it moves: {fits} times"));
+            check(jump < 6.0, format!("{name}: the curve moves without a jump: {jump:.2} dB at most from one look to the next"));
+        } else {
+            let now = left();
+            check(fits == 0 && changes(&|l| l.note.clone()) == 0, format!("{name}: no filter changes while it is dragged, nor does the note: {fits} times"));
+            check(now != looks[0].left, format!("{name}: they follow when it is let go: {:.3} dB, then {now:.3}", looks[0].left));
+        }
+        check(longest < 33.0, format!("{name}: the longest frame took {longest:.1} ms"));
+    };
+    let bar = page(view, || { let r = first("#autoEqCard").call("getBoundingClientRect", &[]).unwrap_or_default(); let n = |k: &str| r.get(k).number(); kurbo::Rect::new(n("left"), n("top"), n("right"), n("bottom")) });
+    crate::check::film(app, view, bar, 0.01, &format!("{dir}/rest"));
+    let all = place("#autoEqRange");
+    let at = |f: f64| all[0] + all[2] * (f / 20.0).ln() / 1000f64.ln();
+    // ---- Held without being moved: nothing changes.
+    let (strength, range) = (value(view, "autoEqStrength"), text(view, "autoEqRangeText"));
+    for (which, off) in [("#autoEqStrength", 8.0), ("#autoEqStrength", -8.0), (LOW, 6.0), (HIGH, -6.0)] {
+        let p = (knob(which) + off, middle(which));
+        for kind in [E::MouseMoved, E::LeftMouseDown, E::LeftMouseUp] {
+            real(view, kind, p);
+        }
+        wait(app, 0.15);
+        let now = (value(view, "autoEqStrength"), text(view, "autoEqRangeText"));
+        check(now == (strength.clone(), range.clone()), format!("a press on a knob, {off} beside its middle, changes nothing: {} and {}", now.0, now.1));
+        page(view, || { let _ = id("autoEqReset").call("click", &[]); });
+        view.run();
+        // Not a double click with the next one.
+        wait(app, 0.7);
+    }
+    // ---- Dragged.
+    judge("range, low end", false, &hand(LOW, 4.0, at(400.0), 1.2, 30.0));
+    crate::check::film(app, view, bar, 0.01, &format!("{dir}/low"));
+    judge("range, high end", false, &hand(HIGH, -4.0, at(5000.0), 1.2, 30.0));
+    let back = (value(view, "autoEqStrength").parse::<f64>().unwrap_or(0.0), left());
+    let s = place("#autoEqStrength");
+    let to = |k: f64| s[0] + 12.0 + (s[2] - 24.0) * k;
+    judge("strength up", true, &hand("#autoEqStrength", 5.0, to(1.0) + 5.0, 1.2, 25.0));
+    judge("strength down", true, &hand("#autoEqStrength", -5.0, to(0.1) - 5.0, 1.5, 25.0));
+    shot(view, &format!("{dir}/dragged.png"));
+    println!("     before the strength was dragged: {back:?}");
+    // Found once and then only mixed: a search of its own for the same strength has to end at the same filters.
+    let dragged = (left(), text(view, "autoEqNote"));
+    click(app, view, "#autoEqRun");
+    wait(app, 0.3);
+    check((left() - dragged.0).abs() < 1e-9 && text(view, "autoEqNote") == dragged.1, format!("the button finds the same filters as the drag: {:.4} dB, {:.4}; \"{}\"", dragged.0, left(), dragged.1));
+    // ---- One drag is one step back, and the bar holds its filters after that as well.
+    wait(app, 1.6);
+    let (before, text_before) = (left(), text(view, "autoEqStrengthText"));
+    hand("#autoEqStrength", 0.0, to(0.9), 0.8, 10.0);
+    wait(app, 1.6);
+    let after = left();
+    click(app, view, "#undoBtn");
+    wait(app, 0.6);
+    check((left() - before).abs() < 1e-9 && after != before, format!("one drag is one step: {before:.3} dB, {after:.3} after it, {:.3} when it is undone", left()));
+    check(text(view, "autoEqStrengthText") == text_before, format!("and the bar says what is there again: {} for {text_before}", text(view, "autoEqStrengthText")));
+    let undone = left();
+    hand("#autoEqStrength", 0.0, to(0.7), 0.8, 10.0);
+    check(left() != undone, format!("after an undo the filters still follow: {undone:.3} dB, then {:.3}", left()));
+    // ---- An undo while it is held: the preset before, and the bar holds its filters all the same.
+    wait(app, 1.6);
+    let (x, y, held) = (knob("#autoEqStrength"), middle("#autoEqStrength"), left());
+    for (kind, at) in [(E::MouseMoved, x), (E::LeftMouseDown, x), (E::LeftMouseDragged, x - 20.0)] {
+        real(view, kind, (at, y));
+        wait(app, 0.05);
+    }
+    page(view, || { let _ = id("undoBtn").call("click", &[]); });
+    view.run();
+    for i in 0..30 {
+        real(view, E::LeftMouseDragged, (x - 20.0 - i as f64, y));
+        wait(app, 0.01);
+    }
+    real(view, E::LeftMouseUp, (x - 50.0, y));
+    wait(app, 0.6);
+    let after = left();
+    hand("#autoEqStrength", 0.0, to(0.95), 0.5, 0.0);
+    check(after != held && left() != after, format!("an undo in the middle of a drag: {held:.3} dB, {after:.3} when let go, and it still follows: {:.3}", left()));
+    // ---- Switched off: a press alone does not switch the corrections on.
+    wait(app, 1.6);
+    let enabled = || page(view, || { let all = window().get("state").get("preset").get("pipeline"); (0..webish::object::length(&all)).map(|i| all.get(&i.to_string()).get("enabled").is_truthy()).collect::<Vec<_>>() });
+    page(view, || { let all = window().get("state").get("preset").get("pipeline"); (0..webish::object::length(&all)).map(|i| all.get(&i.to_string())).filter(|s| s.get("name").text() == "15Band PEQ").for_each(|s| s.set("enabled", false)); });
+    let before = enabled();
+    let p = (knob("#autoEqStrength"), middle("#autoEqStrength"));
+    for kind in [E::MouseMoved, E::LeftMouseDown, E::LeftMouseUp] {
+        real(view, kind, p);
+    }
+    wait(app, 0.3);
+    let pressed = enabled();
+    hand("#autoEqStrength", 0.0, to(0.6), 0.4, 0.0);
+    check(pressed == before && enabled() != before, "a press leaves what is off as it is, a drag switches the corrections on".into());
+    // ---- A press and a second one that drags: no double click.
+    click(app, view, "#autoEqReset");
+    wait(app, 0.7);
+    hand(LOW, 0.0, at(200.0), 0.4, 0.0);
+    let p = (knob(LOW), middle(LOW));
+    for kind in [E::MouseMoved, E::LeftMouseDown, E::LeftMouseUp] {
+        real(view, kind, p);
+    }
+    wait(app, 0.08);
+    hand(LOW, 0.0, at(300.0), 0.4, 0.0);
+    check(text(view, "autoEqRangeText").starts_with("3"), format!("a press and at once a drag: {}", text(view, "autoEqRangeText")));
+}
+
 /// The Capture page: which apps, where to, only listening in, and the recorder with its pictures. The sound is simulated.
 pub fn capture(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated, check: Check) {
     let saved = format!("{dir}/saved");

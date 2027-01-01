@@ -29,10 +29,21 @@ pub fn wait(app: &NSApplication, seconds: f64) {
         objc2::rc::autoreleasepool(|_| {
         let event = app.nextEventMatchingMask_untilDate_inMode_dequeue(NSEventMask::Any, Some(&NSDate::dateWithTimeIntervalSinceNow((end - Instant::now()).as_secs_f64().min(0.25))), unsafe { NSDefaultRunLoopMode }, true);
         if let Some(e) = event {
-            app.sendEvent(&e);
+            // The real pointer is none of it: whoever uses the Mac meanwhile would drag what the check holds.
+            use NSEventType as E;
+            if matches!(e.r#type(), E::MouseMoved | E::LeftMouseDown | E::LeftMouseUp | E::LeftMouseDragged | E::RightMouseDown | E::RightMouseUp | E::MouseEntered | E::MouseExited | E::ScrollWheel) {
+                REAL.set(REAL.get() + 1);
+            } else {
+                app.sendEvent(&e);
+            }
         }
         });
     }
+}
+
+thread_local! {
+    /// Events of the real pointer that came over the window meanwhile, and were left out.
+    pub static REAL: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
 /// CPU seconds and memory footprint (MB) of this process so far.
@@ -97,6 +108,44 @@ fn taken_of(window: &objc2_app_kit::NSWindow) -> Option<CFRetained<CGImage>> {
     std::ptr::NonNull::new(image).map(|i| unsafe { CFRetained::from_raw(i) })
 }
 
+/// A part of the window, in the page's pixels, as it is shown at this moment.
+fn part_of(view: &PageView, part: kurbo::Rect) -> Option<CFRetained<CGImage>> {
+    extern "C" {
+        fn CGWindowListCreateImage(bounds: CGRect, list: u32, window: u32, image: u32) -> *mut CGImage;
+    }
+    let window = view.window()?;
+    let r = CGRect { origin: CGPoint { x: part.x0 * ZOOM, y: part.y0 * ZOOM }, size: CGSize { width: part.width() * ZOOM, height: part.height() * ZOOM } };
+    let r = window.convertRectToScreen(view.convertRect_toView(r, None));
+    // The window server counts from the top of the first screen.
+    let top = objc2_app_kit::NSScreen::screens(objc2::MainThreadMarker::new()?).firstObject()?.frame().size.height;
+    let r = CGRect { origin: CGPoint { x: r.origin.x, y: top - r.origin.y - r.size.height }, size: r.size };
+    // SAFETY: the function gives us the image or null.
+    let image = unsafe { CGWindowListCreateImage(r, 1 << 3, window.windowNumber() as u32, 1 | 1 << 3) };
+    // SAFETY: as above.
+    std::ptr::NonNull::new(image).map(|i| unsafe { CFRetained::from_raw(i) })
+}
+
+/// `seconds` of a part of the window as pictures, `PATH-MILLISECONDS.png`: a movement is judged by what is seen of it. Without pictures it only waits.
+pub fn film(app: &NSApplication, view: &PageView, part: kurbo::Rect, seconds: f64, path: &str) {
+    if std::env::var_os("MYBRIR_NO_PICTURES").is_some() {
+        return wait(app, seconds);
+    }
+    let (begun, mut all) = (Instant::now(), Vec::new());
+    while begun.elapsed().as_secs_f64() < seconds {
+        all.extend(part_of(view, part).map(|i| (begun.elapsed().as_millis(), i)));
+        wait(app, 0.004);
+    }
+    all.iter().for_each(|(ms, i)| save_picture(i, &format!("{path}-{ms:03}.png")));
+}
+
+fn save_picture(image: &CGImage, path: &str) {
+    let rep = NSBitmapImageRep::initWithCGImage(NSBitmapImageRep::alloc(), image);
+    // SAFETY: no properties are given.
+    if let Some(png) = unsafe { rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new()) } {
+        let _ = std::fs::write(path, png.to_vec());
+    }
+}
+
 /// Our own window as the window server shows it: no permission needed for that.
 /// `MYBRIR_NO_PICTURES`: none, for they add 20 MB each to what is measured.
 pub fn shot(view: &PageView, path: &str) {
@@ -114,11 +163,7 @@ pub fn shot(view: &PageView, path: &str) {
 
 pub fn shot_of(window: &objc2_app_kit::NSWindow, path: &str) {
     let Some(image) = taken_of(window) else { return println!("no picture of the window") };
-    let rep = NSBitmapImageRep::initWithCGImage(NSBitmapImageRep::alloc(), &image);
-    // SAFETY: no properties are given.
-    if let Some(png) = unsafe { rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new()) } {
-        let _ = std::fs::write(path, png.to_vec());
-    }
+    save_picture(&image, path);
 }
 
 /// The Effects menu: add, change, move and remove, in the list, the preset and the sound.
@@ -1524,6 +1569,9 @@ pub fn run(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated) {
     }
     if std::env::var("MYBRIR_PART").as_deref() == Ok("headphones") {
         return crate::tools_check::headphones(app, view, dir, &check);
+    }
+    if std::env::var("MYBRIR_PART").as_deref() == Ok("autoeqbar") {
+        return crate::tools_check::auto_eq_bar(app, view, dir, &check);
     }
     if std::env::var("MYBRIR_PART").as_deref() == Ok("autoeq") {
         return crate::tools_check::auto_eq(app, view, dir, &check);
