@@ -415,6 +415,8 @@ pub struct BaseDocument {
     pub(crate) deferred_construction_nodes: Vec<ConstructionTask>,
     /// Elements built with `display: none` in this frame: see `release_hidden`.
     pub(crate) hidden_nodes: Vec<NodeId>,
+    /// MyBRIR: macOS's fonts are there as well (`letters.rs`).
+    pub(crate) all_letters: bool,
     /// MyBRIR: every menu of the page.
     pub selects: HashSet<NodeId>,
     /// MyBRIR: some box has to be made anew, some has to be laid out anew. Else all of that is left out, which went through the whole page
@@ -624,6 +626,7 @@ impl BaseDocument {
             has_changes: false,
             deferred_construction_nodes: Vec::new(),
             hidden_nodes: Vec::new(),
+            all_letters: false,
             selects: HashSet::new(),
             rebuild: true,
             relayout: true,
@@ -1515,7 +1518,18 @@ impl BaseDocument {
         self.has_changes = false;
     }
 
+    /// MyBRIR: to be called with each text that comes into the page, before it is laid out.
+    pub fn look_at(&mut self, text: &str) {
+        if !self.all_letters && !crate::letters::known(text) {
+            self.all_letters = true;
+            let mut all = crate::letters::context(true);
+            all.source_cache.make_shared();
+            self.font_ctx.lock().unwrap().clone_from(&all);
+        }
+    }
+
     pub fn create_text_node(&mut self, text: &str) -> NodeId {
+        self.look_at(text);
         let content = text.to_string();
         let data = NodeData::Text(TextNodeData::new(content));
         self.create_node(data)

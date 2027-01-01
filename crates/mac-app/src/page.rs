@@ -157,6 +157,24 @@ pub fn fonts(folder: &str) -> std::io::Result<Vec<Font>> {
     }).collect()
 }
 
+/// The fonts of macOS that the page's styles name: the system's, upright and italic, for the graph's labels, and the one for code. Where
+/// they are Core Text knows. Without one of them its text has the page's font.
+fn system_fonts() -> [Vec<Font>; 2] {
+    use objc2_core_foundation::{CFString, CFURL};
+    use objc2_core_text::{kCTFontURLAttribute, CTFont, CTFontSymbolicTraits, CTFontUIFontType};
+    let file = |font: &CTFont| -> Option<Font> {
+        // SAFETY: a constant of the framework; the attribute is a URL.
+        let url = unsafe { font.attribute(kCTFontURLAttribute) }?.downcast::<CFURL>().ok()?;
+        let file = std::fs::File::open(url.to_file_path()?).ok()?;
+        // SAFETY: a part of macOS, which nobody writes to while it runs.
+        Some(Arc::new(unsafe { memmap2::Mmap::map(&file) }.ok()?) as Font)
+    };
+    // SAFETY: no language, no matrix.
+    let (upright, code) = unsafe { (CTFont::new_ui_font_for_language(CTFontUIFontType::System, 12.0, None), CTFont::with_name(&CFString::from_static_str("Menlo-Regular"), 12.0, std::ptr::null())) };
+    let italic = upright.as_ref().and_then(|f| unsafe { f.copy_with_symbolic_traits(12.0, std::ptr::null(), CTFontSymbolicTraits::TraitItalic, CTFontSymbolicTraits::TraitItalic) });
+    [upright.iter().chain(&italic).filter_map(|f| file(f)).collect(), file(&code).into_iter().collect()]
+}
+
 /// `html` with its styles inside. `folder` has the pictures it names, `fonts` are TTF files.
 pub fn load(html: &str, folder: PathBuf, fonts: Vec<Font>, size: Size) -> BaseDocument {
     static ONCE: Once = Once::new();
@@ -165,11 +183,13 @@ pub fn load(html: &str, folder: PathBuf, fonts: Vec<Font>, size: Size) -> BaseDo
         style_config::set_pref!("layout.css.has-selector.enabled", true);
         style_config::set_pref!("layout.css.nth-child-of.enabled", true);
     });
-    let mut context = FontContext::new();
-    for font in fonts {
-        context.collection.register_fonts(peniko::Blob::new(font), None);
-    }
-    webish::canvas::set_fonts(context.clone());
+    let letters: Vec<u32> = {
+        use skrifa::MetadataProvider;
+        fonts.first().and_then(|f| skrifa::FontRef::new((**f).as_ref()).ok()).map(|f| f.charmap().mappings().map(|(c, _)| c).collect()).unwrap_or_default()
+    };
+    let [system, named] = system_fonts().map(|all| all.into_iter().map(peniko::Blob::new).collect());
+    blitz_dom::letters::set(fonts.into_iter().map(peniko::Blob::new).collect(), system, named, letters.into_iter());
+    let context = blitz_dom::letters::context(false);
     let config = DocumentConfig {
         viewport: Some(size.viewport()),
         base_url: Some("http://app/index.html".into()),
@@ -188,4 +208,37 @@ pub fn load(html: &str, folder: PathBuf, fonts: Vec<Font>, size: Size) -> BaseDo
     // The sheets are read: their text, 0.25 MB, is not needed any more.
     doc.forget_style_text();
     doc
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use anyrender::recording::RenderCommand;
+
+    /// The page begins with its own fonts. A text with other letters, as the name of a track, gets macOS's, and none is left out.
+    #[test]
+    fn letters_of_other_scripts_are_there_when_they_come() {
+        let ui = concat!(env!("CARGO_MANIFEST_DIR"), "/ui");
+        let html = "<html><body style=\"font-family: 'MesloLGS NF'\"><p id=\"a\">Headphones, 20 Hz to 20 kHz, ±2.5 dB</p></body></html>";
+        let size = Size { width: 600.0, height: 200.0, scale: 2.0, dark: true };
+        let mut doc = load(html, ui.into(), fonts(&format!("{ui}/fonts")).unwrap(), size);
+        let drawn = |doc: &mut BaseDocument| {
+            let frame = crate::frame::Frame::record(|s| blitz_paint::paint_scene(s, doc, 1.0, 1200, 400, 0, 0));
+            let runs: Vec<(usize, usize)> = frame.list().filter_map(|(c, _)| match c {
+                RenderCommand::GlyphRun(g) => Some((g.glyphs.len(), g.glyphs.iter().filter(|g| g.id == 0).count())),
+                _ => None,
+            }).collect();
+            (runs.iter().map(|r| r.0).sum::<usize>(), runs.iter().map(|r| r.1).sum::<usize>())
+        };
+        let (letters, missing) = drawn(&mut doc);
+        assert!(letters >= 30 && missing == 0, "{letters} letters, {missing} missing");
+        let p = doc.query_selector("#a").unwrap().unwrap();
+        for text in ["日本語の曲", "Ｌive – 사랑", "Ελληνικά, Русский", "🎧 mix"] {
+            let t = doc.get_node(p).unwrap().children[0];
+            doc.mutate().set_node_text(t, text);
+            doc.resolve_frame(Default::default());
+            let (letters, missing) = drawn(&mut doc);
+            assert!(letters >= 4 && missing == 0, "{text}: {letters} letters, {missing} missing");
+        }
+    }
 }

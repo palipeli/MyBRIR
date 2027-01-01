@@ -525,6 +525,14 @@ impl PageView {
         {
             // A dialog of the logic's own is open.
             let (Ok(mut doc), Ok(mut logic)) = (s.doc.try_borrow_mut(), s.logic.try_borrow_mut()) else { return };
+            // What is typed may have letters that the page's fonts do not.
+            match &data {
+                UiEventData::Paste(t) => doc.look_at(t),
+                UiEventData::Ime(BlitzImeEvent::Commit(t)) => doc.look_at(t),
+                UiEventData::Ime(BlitzImeEvent::Preedit(t, _)) => doc.look_at(t),
+                UiEventData::KeyDown(k) => k.text.iter().for_each(|t| doc.look_at(t)),
+                _ => {}
+            }
             EventDriver::new(&mut *doc, Pass(&mut **logic)).handle_ui_event(UiEvent::new(data, self.now()));
         }
         self.end_marked();

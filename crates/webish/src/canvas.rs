@@ -229,13 +229,11 @@ impl Widget for Shown {
 struct Texts {
     fonts: FontContext,
     layouts: LayoutContext<()>,
+    /// Also those of macOS that only few letters need: `blitz_dom::letters`.
+    all: bool,
 }
 thread_local!(static TEXTS: RefCell<Option<Texts>> = const { RefCell::new(None) });
 
-/// The page's fonts, which the canvas uses too.
-pub fn set_fonts(fonts: FontContext) {
-    TEXTS.set(Some(Texts { fonts, layouts: LayoutContext::new() }));
-}
 
 type Run = (peniko::FontData, f32, Vec<anyrender::NormalizedCoord>, Vec<Glyph>);
 
@@ -266,7 +264,10 @@ fn line(text: &str, s: &Style) -> Rc<Line> {
 
 fn shape(text: &str, s: &Style) -> Line {
     TEXTS.with_borrow_mut(|t| {
-        let t = t.get_or_insert_with(|| Texts { fonts: FontContext::new(), layouts: LayoutContext::new() });
+        let t = t.get_or_insert_with(|| Texts { fonts: blitz_dom::letters::context(false), layouts: LayoutContext::new(), all: false });
+        if !t.all && !blitz_dom::letters::known(text) {
+            (t.fonts, t.all) = (blitz_dom::letters::context(true), true);
+        }
         let mut b = t.layouts.ranged_builder(&mut t.fonts, text, 1.0, false);
         b.push_default(StyleProperty::FontFamily(FontFamily::Source((&*s.family).into())));
         b.push_default(StyleProperty::FontSize(s.size));
