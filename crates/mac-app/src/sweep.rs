@@ -286,6 +286,72 @@ pub fn open_all(app: &NSApplication, view: &PageView) {
     click(view, "#uiTabBtn-analyze");
 }
 
+/// Pictures of all places, for the eye: `MYBRIR_PART=look`, `THEME=light`, `ACCENT=#0ea5e9`, `SIZE` as for the sweep.
+pub fn look(app: &NSApplication, view: &PageView, dir: &str) {
+    let env = |k: &str| std::env::var(k).ok();
+    if let Some((w, h)) = env("SIZE").and_then(|s| s.parse::<usize>().ok()).and_then(|i| SIZES.get(i)) {
+        if let Some(window) = view.window() {
+            window.setContentSize(CGSize { width: *w, height: *h });
+        }
+    }
+    let data = format!("{}/target/ash-data/8e36665b24880e4abd73f6dd924f1d839a2aab0e/data", crate::check::project());
+    page(view, || webish::net::set_network(move |url| crate::check::local(&data, url)));
+    let theme = env("THEME").unwrap_or("dark".into());
+    click(view, "#settingsBtn");
+    click(view, &format!("#settingsPanel [data-set=theme][data-value={theme}]"));
+    if let Some(accent) = env("ACCENT") {
+        click(view, &format!("#settingsPanel [data-set=accent][data-value='{accent}']"));
+    }
+    wait(app, 0.6);
+    let pages = page(view, || list(&id("settingsPages"), "button").len());
+    for i in 0..pages {
+        page(view, || list(&id("settingsPages"), "button")[i].call("click", &[])).ok();
+        view.run();
+        wait(app, 0.7);
+        crate::check::shot(view, &format!("{dir}/settings-{i}.png"));
+    }
+    click(view, "#settingsClose");
+    for (tab, steps) in PLACES {
+        for (i, step) in steps.iter().enumerate() {
+            if step.contains("settings") || *step == "#roomBack" {
+                click(view, if *step == "#roomBack" { step } else { "body" });
+                continue;
+            }
+            click(view, if step.is_empty() { format!("#uiTabBtn-{tab}") } else { step.to_string() }.as_str());
+            wait(app, 0.7);
+            crate::check::shot(view, &format!("{dir}/{tab}-{i:02}.png"));
+            if front(view) != "body" {
+                click(view, step);
+            }
+        }
+    }
+}
+
+/// Movements: something is on its way, no frame of ours is drawn for it, and it ends at the page as drawn anew. `MYBRIR_PART=motion`.
+pub fn motion(app: &NSApplication, view: &PageView, dir: &str, check: &dyn Fn(bool, String)) {
+    let layers = || view.layer().map_or(0, |l| crate::motion::running(&l));
+    click(view, "#uiTabBtn-analyze");
+    wait(app, 4.0);
+    for (name, what) in [("room", "[data-drawer=room]"), ("deeper", "[data-room-open=space]"), ("back", "#roomBack"), ("opened", "[data-drawer=files]"), ("below", "[data-drawer=surround][data-tabs=analyze]"), ("menu", "#effetunePopoverBtn"), ("no menu", "#effetunePopoverBtn"), ("settings", "#settingsBtn"), ("part", "#settingsPanel [data-value=backup]"), ("no settings", "#settingsClose"), ("spatial", "#uiTabBtn-spatial"), ("graph", "#uiTabBtn-analyze")] {
+        click(view, what);
+        wait(app, 0.06);
+        view.state().spent.take();
+        let (during, more) = (view.state().spent.get(), layers());
+        crate::check::shot(view, &format!("{dir}/{name}.png"));
+        wait(app, 0.12);
+        let drawn = view.state().spent.get().0 - during.0;
+        wait(app, 0.5);
+        check(more > 0 && layers() == 0, format!("{name}: {more} layers on their way, {} left; {drawn} frames of ours meanwhile", layers()));
+        as_new(app, view, dir, name, false, check);
+    }
+    page(view, || webish::globals::set_still(true));
+    click(view, "#settingsBtn");
+    wait(app, 0.05);
+    check(layers() == 0, format!("with less motion asked for, nothing moves: {} layers", layers()));
+    click(view, "#settingsClose");
+    page(view, || webish::globals::set_still(false));
+}
+
 pub fn sweep(app: &NSApplication, view: &PageView, dir: &str, check: &dyn Fn(bool, String)) {
     let Some(window) = view.window() else { return };
     let old = (view.bounds().size.width, view.bounds().size.height);

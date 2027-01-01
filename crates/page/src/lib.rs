@@ -11,6 +11,7 @@ mod js;
 mod layout;
 mod live_island;
 mod meters;
+pub mod motion;
 mod peq;
 mod peq_handlers;
 mod peq_island;

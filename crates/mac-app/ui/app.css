@@ -286,3 +286,63 @@ html, body { overflow: hidden; }
 #backupRestoreLabel.off { opacity: 0.45; pointer-events: none; }
 /* Messages are over the settings, too. */
 #toastContainer { z-index: 60; }
+/* macOS's "Reduce motion" (`webish::globals::set_still`): media queries do not know it here. */
+[data-still] *, [data-still] *::before, [data-still] *::after { transition: none !important; animation: none !important; }
+/* ---- One scale (owner, 2027-01-01) ----
+   Text: 10 (units, axis marks), 11 (notes, compact controls), 12 (controls, rows), 14 (card titles), 16, 24 (page titles).
+   Controls: 28 high, compact ones (11px text) 24; corners 8, cards 12, panels 16. The utility classes of the web app's markup differ
+   from button to button, so the sizes are set here by what a thing is. */
+.lg-btn:not(.w-10):not(.smooth-pill):not(.p-2) { padding-top: 5px; padding-bottom: 5px; font-size: 12px; line-height: 16px; font-weight: 600; }
+.lg-btn.text-\[11px\], .lg-btn.slot-btn, .fx-end>.lg-btn, #effectAddList>.lg-btn, .snap>.lg-btn, .data-row .lg-btn { padding-top: 3px; padding-bottom: 3px; font-size: 11px; line-height: 16px; }
+select.lg-input, input.lg-input:not([type="checkbox"]) { min-height: 28px; }
+select.lg-input.text-\[11px\], input.lg-input.text-\[11px\], .fx .lg-input, .sur-ch>.lg-input { min-height: 24px; }
+input[type="checkbox"] { width: 14px; height: 14px; }
+.sur-ch i, .text-\[9px\] { font-size: 10px; }
+.text-\[10\.5px\] { font-size: 11px; }
+/* ---- Colourway ----
+   The accent reaches whatever is a choice: main buttons, the thumbs of switches and tabs, check marks, sliders, focus. Green stays for what
+   is on, amber for what is saved to a file, red for what stops or removes. `settings::apply` makes the shades: `--accent-solid` carries
+   white text, `--accent-ink` can be read as text on the page, in both themes. */
+:root { --accent-solid: #c213bf; --accent-ink: var(--accent-pink); --accent-top: color-mix(in srgb, var(--accent-pink) 44%, transparent); --accent-low: color-mix(in srgb, var(--accent-pink) 24%, transparent); --accent-rim: color-mix(in srgb, var(--accent-pink) 62%, transparent); --accent-text: color-mix(in srgb, var(--accent-pink) 10%, white); }
+.lg-btn-sky, .lg-btn-purple, .lg-btn-indigo { background: linear-gradient(180deg, var(--accent-top), var(--accent-low)); border-color: var(--accent-rim); color: var(--accent-text); }
+.lg-btn-sky:hover:not(:disabled), .lg-btn-purple:hover:not(:disabled), .lg-btn-indigo:hover:not(:disabled) { background: linear-gradient(180deg, var(--accent-rim), var(--accent-top)); border-color: var(--accent-pink); }
+[data-theme="light"] .lg-btn-sky, [data-theme="light"] .lg-btn-purple, [data-theme="light"] .lg-btn-indigo { background: var(--accent-solid); border-color: var(--accent-solid); color: #ffffff; }
+[data-theme="light"] .lg-btn-sky:hover:not(:disabled), [data-theme="light"] .lg-btn-purple:hover:not(:disabled) { background: color-mix(in srgb, var(--accent-solid) 88%, black); }
+.lg-seg-thumb[data-tint] { background: linear-gradient(180deg, var(--accent-top), var(--accent-low)); border-color: var(--accent-rim); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28); }
+.rail-group::before { background: linear-gradient(180deg, var(--accent-top), var(--accent-low)); border-color: var(--accent-rim); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28); }
+[data-theme="light"] .lg-seg-thumb[data-tint], [data-theme="light"] .rail-group::before { background: color-mix(in srgb, var(--accent-solid) 24%, white); border-color: var(--accent-solid); }
+input[type="checkbox"], input[type="radio"], input[type="range"].lg-range { color: var(--accent-pink); }
+[data-theme="light"] input[type="checkbox"], [data-theme="light"] input[type="radio"], [data-theme="light"] input[type="range"].lg-range { color: var(--accent-solid); }
+.lg-input:focus { box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent-pink) 24%, transparent); }
+.rail-group button:focus-visible, input[type="range"].lg-range.mushra-range:focus-visible { outline-color: var(--accent-pink); }
+.set-way[aria-pressed="true"], .fx-section .fx-name, .data-state[data-is="busy"], .data-yes, .data-credits a, #roomList button[aria-selected="true"], .pick:hover strong, .room-back:hover, #trackList [aria-current], .spatial-track[aria-current] .spatial-names span:first-child, #siteFooter a:hover { color: var(--accent-ink); }
+/* What is saved to a file is amber, like PNG and CSV. */
+#exportPresetJsonBtn, #ashExport4chBtn { background: linear-gradient(180deg, rgba(245, 158, 11, 0.40), rgba(217, 119, 6, 0.22)); border-color: rgba(253, 230, 138, 0.48); color: #fffbeb; }
+[data-theme="light"] #exportPresetJsonBtn, [data-theme="light"] #ashExport4chBtn { background: linear-gradient(180deg, rgba(217, 119, 6, .9), rgba(180, 83, 9, .9)); color: #ffffff; }
+/* ---- As in a Mac app, not in a browser ----
+   Labels are no text to select, buttons do not jump under the pointer, and the arrow stays an arrow. */
+body { user-select: none; cursor: default; }
+input, textarea, #settingsLicenceText, .data-credits, [contenteditable] { user-select: text; }
+.lg-btn:hover:not(:disabled), .rail-group button:hover:not([aria-selected="true"]):not([aria-expanded="true"]), .lg-subcard:hover { transform: none; }
+label:has(#liveSuspendIdleCheck) { display: none; }
+/* ---- Settings: two equal columns, cards of a row equally high, the way back at the end of the row ---- */
+.set-grid, #settingsData, #settingsBackup { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: stretch; gap: 14px; padding: 4px 18px 24px; }
+#settingsSound { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.set-grid>.lg-subcard { display: flex; flex-direction: column; gap: 12px; padding: 16px; box-shadow: none; }
+.set-grid>.lg-subcard>* { margin-top: 0; margin-bottom: 0; }
+.set-grid>.lg-subcard>h3 { padding-bottom: 10px; border-bottom: 1px solid var(--line); }
+.set-row { min-height: 28px; }
+.set-row>select { flex: 1 1 0; width: auto; max-width: 62%; }
+#settingsSound .set-row>span { flex-shrink: 0; }
+#settingsSound .set-row>select { max-width: none; }
+.set-row>.set-field>input { width: 80px; }
+.set-theme>.lg-btn, .set-grid>.lg-subcard>.lg-btn, #backupRestoreLabel { align-self: flex-start; }
+.set-theme>.lg-segmented { width: 100%; }
+.set-theme>.lg-segmented>.lg-seg-btn { flex: 1 1 0; text-align: center; }
+.set-end { display: flex; justify-content: flex-end; }
+#settingsGraph { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+#settingsGraph>[data-value="own"] { grid-column: 1 / -1; }
+.set-way { justify-content: flex-start; padding-left: 12px; padding-right: 12px; }
+#settingsSection .lg-modal-card { animation: none; }
+@media (max-width: 900px) { .set-grid, #settingsSound, #settingsData, #settingsBackup { grid-template-columns: minmax(0, 1fr); } }
+@media (min-width: 901px) and (max-width: 1180px) { #settingsSound { grid-template-columns: repeat(2, minmax(0, 1fr)); } }

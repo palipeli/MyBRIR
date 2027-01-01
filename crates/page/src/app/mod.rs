@@ -18,7 +18,7 @@ pub(crate) mod engine;
 mod export;
 mod files;
 mod graph;
-mod heap;
+pub mod heap;
 pub(crate) mod live;
 pub mod menubar;
 pub(crate) mod mushra;

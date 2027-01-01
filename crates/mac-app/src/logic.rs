@@ -425,6 +425,9 @@ impl Logic for Page {
     fn laid_out(&mut self, doc: &mut BaseDocument) -> bool {
         dom::enter(doc, page::laid_out)
     }
+    fn moves(&mut self, doc: &mut BaseDocument) -> page::motion::Moves {
+        dom::enter(doc, page::motion::moves)
+    }
     fn resized(&mut self, doc: &mut BaseDocument) {
         dom::enter(doc, webish::globals::surroundings_changed);
     }

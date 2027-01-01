@@ -101,7 +101,10 @@ BAR = {"audioPlayPauseBtn", "iconPlay", "iconPause", "audioRestartBtn", "audioLo
 check(not GONE & set(b["shown"]), "the player switch, the list of tracks and the proxy are gone")
 missing = [k for k in a["shown"] if k not in b["shown"] and k not in GONE]; more = [k for k in b["shown"] if k not in a["shown"] and not k.startswith(("settings", "data", "effectAdd", "effectsReset", "snapshot", "backup", "surround"))]
 check(not missing, f"elements missing here: {len(missing)} {missing[:12]}"); check(not more, f"elements only here: {len(more)} {more[:12]}")
-both = [k for k in a["shown"] if k in b["shown"]]
+# The display rate is smooth by default here: the window server moves the meters.
+SMOOTH = {"graphRateSelect", "liveMeterRateSelect"}
+check(all(b["shown"][k][0] == "60" for k in SMOOTH & set(b["shown"])), "the display rate is smooth by default")
+both = [k for k in a["shown"] if k in b["shown"] and k not in SMOOTH]
 for i, what in ((0, "text or value"), (1, "classes"), (2, "disabled")):
     norm = (lambda x: sorted(x.split())) if i == 1 else (lambda x: x)
     d = [k for k in both if norm(a["shown"][k][i]) != norm(b["shown"][k][i])]
@@ -111,6 +114,7 @@ for i, what in ((0, "text or value"), (1, "classes"), (2, "disabled")):
     for k in d[:14]: print(f"       {k}: {str(a['shown'][k][i])[:90]!r} here {str(b['shown'][k][i])[:90]!r}")
 d = [(max(abs(x - y) for x, y in zip(a["shown"][k][3], b["shown"][k][3])), k) for k in both if k not in BAR]
 off = sorted([x for x in d if x[0] > 1.01], reverse=True)
-check(not off, f"places: {len(d) - len(off)} of {len(d)} within 1 px")
+# The look may leave the web app's (owner, 2027-01-01): places and sizes are told, no longer a gate.
+print(f"note places: {len(d) - len(off)} of {len(d)} within 1 px")
 for x, k in off[:14]: print(f"       {k}: {[round(v) for v in a['shown'][k][3]]} here {[round(v) for v in b['shown'][k][3]]}")
 sys.exit(bool(bad))

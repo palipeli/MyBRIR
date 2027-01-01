@@ -8,7 +8,7 @@ use kurbo::{Affine, BezPath, PathEl, Rect, Shape};
 use objc2::{rc::Retained, runtime::AnyObject};
 use objc2_core_foundation::{CFRetained, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{CGColor, CGMutablePath, CGPath};
-use objc2_foundation::{NSArray, NSNumber};
+use objc2_foundation::{ns_string, NSArray, NSNumber};
 use objc2_io_surface::IOSurfaceRef;
 use objc2_quartz_core::*;
 use peniko::{color::Srgb, Color, GradientKind};
@@ -28,6 +28,8 @@ struct Shown {
     /// Lets nothing out of the hole.
     holder: Retained<CALayer>,
     pieces: Vec<Piece>,
+    /// What the pieces show, and where.
+    placed: (Vec<RenderCommand>, Affine),
     /// Two pictures in turn, for what is no shape: text. And what it shows.
     picture: Option<Retained<CALayer>>,
     drawn: Vec<RenderCommand>,
@@ -79,6 +81,21 @@ fn path(p: &BezPath, at: Affine) -> CFRetained<CGMutablePath> {
     out
 }
 
+/// Gives a layer another shape, which it takes on in `glide` seconds: points between the two, drawn by the window server.
+fn go(layer: &CAShapeLayer, to: &CGPath, glide: f64) {
+    let from = layer.path().filter(|_| glide > 0.0);
+    layer.setPath(Some(to));
+    if let Some(from) = from {
+        let a = CABasicAnimation::animationWithKeyPath(Some(ns_string!("path")));
+        // SAFETY: a layer's path is animated from a path; Core Foundation's objects are objects of Objective-C, too.
+        unsafe { a.setFromValue(Some(&*(&raw const *from).cast::<AnyObject>())) };
+        a.setDuration(glide);
+        layer.addAnimation_forKey(&a, Some(ns_string!("path")));
+    } else {
+        layer.removeAnimationForKey(ns_string!("path"));
+    }
+}
+
 /// Whether layers can show it: fills and undashed lines in one colour, and fills with an upright or
 /// level gradient.
 fn is_shape(c: &RenderCommand) -> bool {
@@ -99,7 +116,7 @@ impl Shown {
         holder.setMasksToBounds(true);
         holder.setZPosition(1.0);
         parent.addSublayer(&holder);
-        Shown { live, holder, pieces: Vec::new(), picture: None, drawn: Vec::new(), shown: None, spare: Pool::default(), top: Vec::new() }
+        Shown { live, holder, pieces: Vec::new(), placed: Default::default(), picture: None, drawn: Vec::new(), shown: None, spare: Pool::default(), top: Vec::new() }
     }
 
     fn remove(self) {
@@ -108,6 +125,7 @@ impl Shown {
     }
 
     fn clear(&mut self) {
+        self.placed.0.clear();
         for p in self.pieces.drain(..) {
             match p {
                 Piece::Plain(l) => l.removeFromSuperlayer(),
@@ -136,18 +154,24 @@ impl Shown {
                 });
             }
         }
-        for (p, c) in self.pieces.iter().zip(list) {
+        // From where they are, if it is the same canvas in the same place.
+        let glide = if self.placed.1 == at { webish::canvas::glide() } else { 0.0 };
+        for (i, (p, c)) in self.pieces.iter().zip(list).enumerate() {
+            if self.placed.1 == at && self.placed.0.get(i) == Some(c) {
+                continue;
+            }
+            let glide = if self.placed.0.get(i).is_some() { glide } else { 0.0 };
             match (p, c) {
                 (Piece::Plain(l), RenderCommand::Fill(c)) => {
                     let Paint::Solid(brush) = &c.brush else { continue };
-                    l.setPath(Some(&path(&c.shape, at * c.transform)));
+                    go(l, &path(&c.shape, at * c.transform), glide);
                     l.setFillColor(Some(&colour(*brush)));
                     l.setStrokeColor(None);
                 }
                 (Piece::Plain(l), RenderCommand::Stroke(c)) => {
                     let Paint::Solid(brush) = &c.brush else { continue };
                     let t = at * c.transform;
-                    l.setPath(Some(&path(&c.shape, t)));
+                    go(l, &path(&c.shape, t), glide);
                     l.setFillColor(None);
                     l.setStrokeColor(Some(&colour(*brush)));
                     l.setLineWidth(c.style.width * t.determinant().abs().sqrt());
@@ -161,7 +185,7 @@ impl Shown {
                     let all = self.holder.bounds();
                     l.setFrame(all);
                     mask.setFrame(all);
-                    mask.setPath(Some(&path(&c.shape, t)));
+                    go(mask, &path(&c.shape, t), glide);
                     // As shares of the layer.
                     let place = |p: kurbo::Point| {
                         let p = t * p;
@@ -180,6 +204,7 @@ impl Shown {
                 _ => {}
             }
         }
+        self.placed = (list.to_vec(), at);
     }
 
     /// Shows the canvas as it is now.

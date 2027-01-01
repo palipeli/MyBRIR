@@ -185,6 +185,10 @@ impl Tiles {
         empty
     }
 
+    pub fn pictures(&self) -> impl Iterator<Item = (&CFRetained<IOSurfaceRef>, Rect)> {
+        self.tiles.iter().flat_map(Tile::pictures)
+    }
+
     pub fn bytes(&self) -> usize {
         self.tiles.iter().map(Tile::bytes).sum::<usize>() + self.spare.bytes() + self.colours.values().map(|s| s.alloc_size()).sum::<usize>()
     }

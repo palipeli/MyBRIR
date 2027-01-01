@@ -27,6 +27,7 @@ gloo-events = { package = "stand-in-gloo-events", path = "../stand-ins/gloo-even
 rexie = { package = "stand-in-rexie", path = "../stand-ins/rexie" }
 serde.workspace = true
 serde_json.workspace = true
+simd.workspace = true
 wide.workspace = true
 futures-util = { version = "0.3.34", default-features = false, features = ["std", "async-await", "async-await-macro", "channel"] }
 futures-channel = "0.3.34"

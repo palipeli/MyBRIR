@@ -36,14 +36,14 @@
       <div class="set-body">
       <div id="settingsLook" class="set-grid">
         <div class="lg-subcard p-4 space-y-3">
-          <h3 class="flex items-center gap-2 text-sm font-semibold text-white"><span class="fold-dot bg-pink-400"></span>Theme and colours</h3>
+          <h3 class="flex items-center gap-2 text-sm font-semibold text-white"><span class="fold-dot bg-pink-400"></span>Theme and accent</h3>
           <div class="set-row"><span>Theme</span><div id="settingsTheme" class="lg-trough lg-segmented inline-flex items-center gap-1 p-1"><div class="lg-seg-thumb" data-tint="purple"></div><button type="button" class="lg-seg-btn px-3 py-1 text-xs font-medium text-slate-300 hover:text-white" data-set="theme" data-value="system" aria-pressed="false">System</button><button type="button" class="lg-seg-btn px-3 py-1 text-xs font-medium text-slate-300 hover:text-white" data-set="theme" data-value="light" aria-pressed="false">Light</button><button type="button" class="lg-seg-btn px-3 py-1 text-xs font-medium text-slate-300 hover:text-white" data-set="theme" data-value="dark" aria-pressed="false">Dark</button></div></div>
           <div class="set-row"><span>Accent</span><span class="flex flex-wrap items-center gap-1.5"><button type="button" class="swatch" data-set="accent" data-value="#ff45fc" title="MyBRIR pink" aria-pressed="false"><span style="background:#ff45fc"></span></button><button type="button" class="swatch" data-set="accent" data-value="#a78bfa" title="Violet" aria-pressed="false"><span style="background:#a78bfa"></span></button><button type="button" class="swatch" data-set="accent" data-value="#38bdf8" title="Sky" aria-pressed="false"><span style="background:#38bdf8"></span></button><button type="button" class="swatch" data-set="accent" data-value="#2dd4bf" title="Teal" aria-pressed="false"><span style="background:#2dd4bf"></span></button><button type="button" class="swatch" data-set="accent" data-value="#34d399" title="Green" aria-pressed="false"><span style="background:#34d399"></span></button><button type="button" class="swatch" data-set="accent" data-value="#fbbf24" title="Amber" aria-pressed="false"><span style="background:#fbbf24"></span></button><button type="button" class="swatch" data-set="accent" data-value="#fb7185" title="Rose" aria-pressed="false"><span style="background:#fb7185"></span></button><button type="button" class="swatch" data-set="accent" data-value="#94a3b8" title="Graphite" aria-pressed="false"><span style="background:#94a3b8"></span></button></span></div>
           <label class="set-row"><span class="flex items-center gap-2"><b id="settingsAccentDot" class="set-dot"></b>Your own accent</span><input id="settingsAccent" type="text" maxlength="7" spellcheck="false" class="lg-input w-24 px-2 py-1 text-xs font-mono" placeholder="#rrggbb" /></label>
           <div class="set-range"><div class="flex justify-between text-[11px] text-slate-300 mb-1"><span>Panel opacity</span><span id="settingsGlassVal" class="font-mono tabular-nums"></span></div><input id="settingsGlass" aria-label="Panel opacity" type="range" min="20" max="100" step="1" value="82" class="lg-range w-full" /></div>
         </div>
         <div class="lg-subcard p-4 space-y-3">
-          <h3 class="flex items-center gap-2 text-sm font-semibold text-white"><span class="fold-dot bg-sky-400"></span>Graph colours</h3>
+          <h3 class="flex items-center gap-2 text-sm font-semibold text-white"><span class="fold-dot bg-sky-400"></span>Colourway</h3>
           <div id="settingsGraph" class="flex flex-wrap gap-1.5"><button type="button" class="set-way lg-btn" data-set="graph" data-value="classic" aria-pressed="false"><span class="set-lines"><i style="background:#38bdf8"></i><i style="background:#fb923c"></i><i style="background:#34d399"></i></span>MyBRIR</button><button type="button" class="set-way lg-btn" data-set="graph" data-value="ocean" aria-pressed="false"><span class="set-lines"><i style="background:#38bdf8"></i><i style="background:#a78bfa"></i><i style="background:#2dd4bf"></i></span>Ocean</button><button type="button" class="set-way lg-btn" data-set="graph" data-value="ember" aria-pressed="false"><span class="set-lines"><i style="background:#fbbf24"></i><i style="background:#f87171"></i><i style="background:#a3e635"></i></span>Ember</button><button type="button" class="set-way lg-btn" data-set="graph" data-value="forest" aria-pressed="false"><span class="set-lines"><i style="background:#86efac"></i><i style="background:#fde047"></i><i style="background:#67e8f9"></i></span>Forest</button><button type="button" class="set-way lg-btn" data-set="graph" data-value="mono" aria-pressed="false"><span class="set-lines"><i style="background:#ffffff"></i><i style="background:#9ca3af"></i><i style="background:#6b7280"></i></span>Mono</button><button type="button" class="set-way lg-btn" data-set="graph" data-value="safe" aria-pressed="false"><span class="set-lines"><i style="background:#56b4e9"></i><i style="background:#e69f00"></i><i style="background:#f0e442"></i></span>Colour-blind safe</button><button type="button" class="set-way lg-btn" data-set="graph" data-value="own" aria-pressed="false"><span class="set-lines"><i class="mine"></i><i class="mine"></i><i class="mine"></i></span>Your own</button></div>
           <div id="settingsGraphOwn" class="hidden space-y-2">
             <label class="set-row"><span class="flex items-center gap-2"><b id="settingsGraphLeftDot" class="set-dot"></b>Left</span><input id="settingsGraphLeft" type="text" maxlength="7" spellcheck="false" class="lg-input w-24 px-2 py-1 text-xs font-mono" placeholder="#rrggbb" /></label>
@@ -51,7 +51,7 @@
             <label class="set-row"><span class="flex items-center gap-2"><b id="settingsGraphTargetDot" class="set-dot"></b>Target</span><input id="settingsGraphTarget" type="text" maxlength="7" spellcheck="false" class="lg-input w-24 px-2 py-1 text-xs font-mono" placeholder="#rrggbb" /></label>
             <label class="set-row"><span class="flex items-center gap-2"><b id="settingsGraphNetDot" class="set-dot"></b>Net EQ</span><input id="settingsGraphNet" type="text" maxlength="7" spellcheck="false" class="lg-input w-24 px-2 py-1 text-xs font-mono" placeholder="#rrggbb" /></label>
           </div>
-          <p class="text-[11px] text-slate-400">The nodes keep their colours: they show the kind of filter.</p>
+          <p class="text-[11px] text-slate-400">A colourway sets the accent and the lines of the graph; another accent can be chosen beside it. The nodes keep their colours: they show the kind of filter.</p>
         </div>
         <div class="lg-subcard p-4 space-y-3" data-wide>
           <h3 class="flex items-center gap-2 text-sm font-semibold text-white"><span class="fold-dot bg-amber-400"></span>Background</h3>
@@ -82,7 +82,7 @@
           <label class="set-row"><span title="How firmly it holds it; 20 is a wall">Ratio</span><span class="set-field"><input id="settingsRatio" type="number" min="1" max="20" step="0.5" value="20" class="lg-input w-20 px-2 py-1 text-xs font-mono text-right" title="How firmly it holds it; 20 is a wall" /><i>: 1</i></span></label>
           <label class="set-row"><span title="">Attack</span><span class="set-field"><input id="settingsAttack" type="number" min="0" max="100" step="0.1" value="1" class="lg-input w-20 px-2 py-1 text-xs font-mono text-right" title="" /><i>ms</i></span></label>
           <label class="set-row"><span title="">Release</span><span class="set-field"><input id="settingsRelease" type="number" min="1" max="1000" step="1" value="60" class="lg-input w-20 px-2 py-1 text-xs font-mono text-right" title="" /><i>ms</i></span></label>
-          <label class="set-row cursor-pointer"><span title="As browsers do it: a lower threshold is then louder, not quieter">Make up the loudness it takes</span><input id="settingsMakeUp" type="checkbox" class="w-3.5 h-3.5 rounded accent-purple-400 cursor-pointer" /></label>
+          <label class="set-row cursor-pointer"><span title="A lower threshold is then louder, not quieter">Make up the loudness it takes</span><input id="settingsMakeUp" type="checkbox" class="w-3.5 h-3.5 rounded accent-purple-400 cursor-pointer" /></label>
           <p class="text-[11px] text-slate-400">It looks 6 ms ahead and adds that much delay while it is on.</p>
         </div>
         <div class="lg-subcard p-4 space-y-3">
@@ -1819,11 +1819,11 @@
               <span id="spectrumOptions" class="inline-flex items-center gap-1.5">
                 <select id="graphRateSelect" aria-label="Display rate" class="lg-input px-2 py-1 text-[11px] font-mono"
                   title="How often the playback spectrum and the meters redraw (lower = less CPU)">
-                  <option value="60">60 fps</option>
+                  <option value="60" selected>Smooth</option>
                   <option value="30">30 fps</option>
                   <option value="20">20 fps</option>
                   <option value="15">15 fps</option>
-                  <option value="10" selected>10 fps</option>
+                  <option value="10">10 fps</option>
                   <option value="5">5 fps</option>
                 </select>
                 <select id="spectrumDetailSelect" aria-label="Spectrum detail"
@@ -1911,7 +1911,7 @@
             <div class="flex flex-wrap items-center gap-2">
               <span id="liveOutputNote" class="text-[11px] font-mono text-slate-300/80">Output device (Chromium)</span>
               <select id="liveOutputSelect" class="lg-input px-2.5 py-1.5 text-xs font-mono max-w-[280px]"
-                title="Playback output device (AudioContext.setSinkId)">
+                title="Follows the output chosen in macOS">
                 <option value="">System default output</option>
               </select>
               <span class="text-[11px] font-mono text-slate-300/80 ml-1">Live volume</span>
@@ -1923,22 +1923,21 @@
               <span id="liveOutVolLabel" class="text-[11px] font-mono tabular-nums text-slate-200 w-14">+0.0 dB</span>
             </div>
             <div class="flex flex-wrap items-center gap-2">
-              <span class="text-[11px] font-mono text-slate-300/80">Context</span>
+              <span class="text-[11px] font-mono text-slate-300/80">Format</span>
               <select id="liveCtxSampleRateSelect" class="lg-input px-2 py-1 text-[11px] font-mono"
-                title="AudioContext sample rate (applies on reload)">
+                title="Sample rate of the output device">
                 <option value="44100">44.1 kHz</option>
                 <option value="48000" selected>48 kHz</option>
                 <option value="96000">96 kHz</option>
               </select>
               <select id="liveLatencyHintSelect" class="lg-input px-2 py-1 text-[11px] font-mono"
-                title="AudioContext latencyHint (applies on reload)">
+                title="How much sound is handed over at once">
                 <option value="interactive" selected>Interactive (lowest latency)</option>
                 <option value="balanced">Balanced</option>
                 <option value="playback">Playback</option>
                 <option value="default">Default</option>
               </select>
-              <span id="liveLatencyReadout" class="text-[11px] font-mono tabular-nums text-slate-300/80">Context not
-                created yet</span>
+              <span id="liveLatencyReadout" class="text-[11px] font-mono tabular-nums text-slate-300/80">Not started yet</span>
               <span class="text-[11px] font-mono text-slate-400">48 kHz = low-CPU default (96 kHz ≈2× DSP work);
                 Interactive = lowest latency; the others wake the audio thread less often</span>
               <span id="liveCtxReloadNote" class="hidden text-[11px] font-mono text-amber-200"></span>
@@ -2000,34 +1999,28 @@
           </div>
           <div class="lg-subcard p-3 grid grid-cols-1 sm:grid-cols-2 gap-x-6 text-[11px]" style="contain: layout style;">
             <div class="flex justify-between gap-3 py-1.5 border-b border-white/10" style="contain: layout style;"><span
-                class="text-slate-400">Context</span><span id="liveDetailCtx"
+                class="text-slate-400">Sound engine</span><span id="liveDetailCtx"
                 class="font-mono text-slate-100 text-right">—</span></div>
-            <div class="flex justify-between gap-3 py-1.5 border-b border-white/10" style="contain: layout style;"><span class="text-slate-400">Input
-                track</span><span id="liveDetailInput" class="font-mono text-slate-100 text-right">—</span></div>
-            <div class="flex justify-between gap-3 py-1.5 border-b border-white/10" style="contain: layout style;"><span class="text-slate-400">Output
-                sink</span><span id="liveDetailOutput" class="font-mono text-slate-100 text-right">—</span></div>
-            <div class="flex justify-between gap-3 py-1.5 border-b border-white/10" style="contain: layout style;"><span class="text-slate-400">DSP
-                graph</span><span id="liveDetailGraph" class="font-mono text-slate-100 text-right">—</span></div>
-            <div class="flex justify-between gap-3 py-1.5 border-b border-white/10" style="contain: layout style;"><span class="text-slate-400">DSP
-                engine</span><span id="liveDetailEngine" class="font-mono text-slate-100 text-right">—</span></div>
-            <div class="flex justify-between gap-3 py-1.5 border-b border-white/10" style="contain: layout style;"><span class="text-slate-400">JS
-                heap</span><span id="liveDetailHeap" class="font-mono text-slate-100 text-right">—</span></div>
+            <div class="flex justify-between gap-3 py-1.5 border-b border-white/10" style="contain: layout style;"><span class="text-slate-400">Input</span><span id="liveDetailInput" class="font-mono text-slate-100 text-right">—</span></div>
+            <div class="flex justify-between gap-3 py-1.5 border-b border-white/10" style="contain: layout style;"><span class="text-slate-400">Output device</span><span id="liveDetailOutput" class="font-mono text-slate-100 text-right">—</span></div>
+            <div class="flex justify-between gap-3 py-1.5 border-b border-white/10" style="contain: layout style;"><span class="text-slate-400">Effects</span><span id="liveDetailGraph" class="font-mono text-slate-100 text-right">—</span></div>
+            <div class="flex justify-between gap-3 py-1.5 border-b border-white/10" style="contain: layout style;"><span class="text-slate-400">Processing</span><span id="liveDetailEngine" class="font-mono text-slate-100 text-right">—</span></div>
+            <div class="flex justify-between gap-3 py-1.5 border-b border-white/10" style="contain: layout style;"><span class="text-slate-400">Memory</span><span id="liveDetailHeap" class="font-mono text-slate-100 text-right">—</span></div>
             <div class="flex justify-between gap-3 py-1.5 border-b border-white/10" style="contain: layout style;"><span
                 class="text-slate-400">Battery</span><span id="liveDetailBattery"
                 class="font-mono text-slate-100 text-right">—</span></div>
-            <div class="flex justify-between gap-3 py-1.5 border-b border-white/10" style="contain: layout style;"><span class="text-slate-400">Meter
-                loop</span><span id="liveDetailFps" class="font-mono text-slate-100 text-right">—</span></div>
+            <div class="flex justify-between gap-3 py-1.5 border-b border-white/10" style="contain: layout style;"><span class="text-slate-400">Display rate</span><span id="liveDetailFps" class="font-mono text-slate-100 text-right">—</span></div>
           </div>
           <div class="lg-subcard p-3 flex flex-wrap items-center gap-x-4 gap-y-2">
             <label class="flex items-center gap-1.5 text-[11px] text-slate-300"
               title="How often the meters and the playback spectrum redraw (lower = less CPU)">
               Display rate
               <select id="liveMeterRateSelect" class="lg-input px-2 py-1 text-[11px] font-mono">
-                <option value="60">60 fps</option>
+                <option value="60" selected>Smooth</option>
                 <option value="30">30 fps</option>
                 <option value="20">20 fps</option>
                 <option value="15">15 fps</option>
-                <option value="10" selected>10 fps</option>
+                <option value="10">10 fps</option>
                 <option value="5">5 fps</option>
               </select>
             </label>
@@ -2044,12 +2037,12 @@
               </select>
             </label>
             <label class="flex items-center gap-1.5 text-[11px] text-slate-300 cursor-pointer"
-              title="On battery (when the Battery API reports discharging): cap meter rate at 5 fps and slow detail updates">
+              title="On battery the meters move five times a second at most">
               <input id="livePowerSaverCheck" type="checkbox"
                 class="w-3.5 h-3.5 rounded accent-sky-400 cursor-pointer" /> Power saver on battery
             </label>
             <label class="flex items-center gap-1.5 text-[11px] text-slate-300 cursor-pointer"
-              title="Request a screen wake lock while live input is active">
+              title="Keeps the display on while live input runs">
               <input id="liveKeepAwakeCheck" type="checkbox"
                 class="w-3.5 h-3.5 rounded accent-sky-400 cursor-pointer" /> Keep screen awake while live
             </label>
@@ -2485,7 +2478,7 @@
       Live DSP: flat (0.0 dB)
     </div>
     <span id="audioCtxRateBadge" class="lg-pill px-3 py-1.5 text-[11px] font-mono tabular-nums text-slate-300">
-      AudioCtx: Standby
+      Standby
     </span>
     <div class="lg-panel p-4 sm:p-5 space-y-3">
       <div class="flex flex-wrap items-center gap-2.5">

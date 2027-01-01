@@ -44,12 +44,12 @@ fn power(db: f32) -> f32 {
     mantissa * f32::from_bits(((whole as i32 + 127) << 23) as u32)
 }
 
-/// Sum of `power(db)` over a contiguous slice of FFT bins, vectorized 4-wide with SIMD128.
+/// Sum of `power(db)` over a contiguous slice of FFT bins, with NEON.
 #[inline]
 fn sum_power(slice: &[f32]) -> f32 {
-    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    // SAFETY: only whole vectors within the slice are read.
     unsafe {
-        use core::arch::wasm32::*;
+        use ::simd::*;
         let n = slice.len();
         let p = slice.as_ptr();
         let mut i = 0;
@@ -78,10 +78,8 @@ fn sum_power(slice: &[f32]) -> f32 {
             total += power(*p.add(i));
             i += 1;
         }
-        return total;
+        total
     }
-    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
-    slice.iter().map(|&db| power(db)).sum()
 }
 
 /// Reads levels at fractional-octave bands from an FFT.
@@ -383,6 +381,15 @@ mod tests {
                 let octaves = i as f64 / (out.len() - 1) as f64 * 1000f64.log2() + 0.02f64.log2();
                 assert!((*v as f64 - (-60.0 + 4.5 * octaves)).abs() < 0.01, "{per_octave} band {i}: {v}");
             }
+        }
+    }
+
+    #[test]
+    fn vectors_sum_as_single_numbers_do() {
+        let bins: Vec<f32> = (0..103).map(|i| -3.0 - (i * 37 % 160) as f32).chain([f32::NEG_INFINITY, -250.0]).collect();
+        for n in 0..bins.len() {
+            let one: f32 = bins[..n].iter().map(|&db| power(db)).sum();
+            assert!((sum_power(&bins[..n]) - one).abs() <= 1e-5 * one.max(1e-9), "{n}");
         }
     }
 

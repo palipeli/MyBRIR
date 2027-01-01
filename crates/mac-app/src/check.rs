@@ -1133,6 +1133,10 @@ pub fn as_new(app: &NSApplication, view: &PageView, dir: &str, what: &str, holes
             kurbo::Rect::new(a.0 * k - 4.0, a.1 * k - 4.0, b.0 * k + 4.0, b.1 * k + 4.0)
         }));
     }
+    // The app's memory on the Live page is another number each second.
+    let k = view.state().size.get().scale;
+    let (from, to) = (place(view, "liveDetailHeap", 0.0, 0.0), place(view, "liveDetailHeap", 1.0, 1.0));
+    let counter = kurbo::Rect::new(from.0 * k - 80.0, from.1 * k - 4.0, to.0 * k + 4.0, to.1 * k + 4.0);
     view.state().frame.take();
     view.soon();
     wait(app, 0.4);
@@ -1143,7 +1147,7 @@ pub fn as_new(app: &NSApplication, view: &PageView, dir: &str, what: &str, holes
             let p = kurbo::Rect::new((i % w) as f64, (i / w) as f64, (i % w + 1) as f64, (i / w + 1) as f64);
             // macOS colours the window's buttons when it comes to the front, which a check does not decide.
             let buttons = p.y1 < 70.0 && p.x1 < 140.0;
-            if !buttons && (holes || !lives.iter().any(|l| l.overlaps(p))) {
+            if !buttons && !counter.overlaps(p) && (holes || !lives.iter().any(|l| l.overlaps(p))) {
                 off += 1;
                 most = most.max((0..3).map(|k| a[4 * i + k].abs_diff(b[4 * i + k])).max().unwrap_or(0));
                 around = Some(around.map_or(p, |r| r.union(p)));
@@ -1470,6 +1474,12 @@ pub fn run(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated) {
     if std::env::var("MYBRIR_PART").as_deref() == Ok("closed") {
         return closed(app, view, dir, &check);
     }
+    if std::env::var("MYBRIR_PART").as_deref() == Ok("motion") {
+        return crate::sweep::motion(app, view, dir, &check);
+    }
+    if std::env::var("MYBRIR_PART").as_deref() == Ok("look") {
+        return crate::sweep::look(app, view, dir);
+    }
     if std::env::var("MYBRIR_PART").as_deref() == Ok("settings") {
         return settings(app, view, dir, other, &check);
     }
@@ -1485,17 +1495,32 @@ pub fn run(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated) {
         other.lively.store(true, Relaxed);
         page(view, || id("liveInputToggleBtn").call("click", &[])).ok();
         view.run();
+        // As the window in front: in any other one the meters move only twice a second. `FPS`: as chosen on the Live page.
+        crate::system::seen(view, true, true);
+        if let Ok(fps) = std::env::var("FPS") {
+            page(view, || {
+                let field = id("liveMeterRateSelect");
+                field.set("value", fps.as_str());
+                field.call("dispatchEvent", &[webish::dom::event("change", true)])
+            }).ok();
+            view.run();
+        }
         wait(app, 7.0);
         if let Some(s) = std::env::var("MYBRIR_HOLD_LIVE").ok().and_then(|s| s.parse().ok()) {
             println!("holding");
             wait(app, s);
         }
         part("live, graph and meters open", 10.0);
+        println!("     {} readings of the meters in a second", page(view, || id("liveDetailFps").get("textContent").text()));
+        if std::env::var_os("FPS").is_some() {
+            return;
+        }
         // As when another window covers it.
         crate::system::seen(view, false, false);
-        wait(app, 4.0);
+        // The picture goes after six seconds, and what that takes is not what it costs to stay hidden.
+        wait(app, 11.0);
         println!("hidden");
-        part("live, the window hidden", 14.0);
+        part("live, the window hidden", 10.0);
         println!("seen");
         return;
     }

@@ -863,6 +863,8 @@ struct Batch {
     jobs: Vec<Job>,
     gone: Vec<Retained<CALayer>>,
     moved: Vec<(Retained<CALayer>, CGRect)>,
+    /// What begins in the moment it is shown.
+    then: Option<Box<dyn FnOnce()>>,
 }
 
 thread_local! {
@@ -931,6 +933,8 @@ pub struct Painter {
     /// Layers that go when those are shown.
     gone: Vec<Retained<CALayer>>,
     moved: Vec<(Retained<CALayer>, CGRect)>,
+    /// For the next `flush`: begins with its picture.
+    pub then: Option<Box<dyn FnOnce()>>,
     number: u64,
     /// Set by Metal's thread if something went wrong there.
     failed: Arc<Mutex<Option<String>>>,
@@ -940,7 +944,7 @@ impl Default for Painter {
     fn default() -> Painter {
         let wanted = std::env::var_os("MYBRIR_CPU").is_none();
         let gpu = wanted.then(|| Metal::new().map_err(|e| eprintln!("{e}; the window is drawn without the GPU")).ok()).flatten();
-        Painter { wanted: gpu.is_some(), used: None, gpu, jobs: Vec::new(), gone: Vec::new(), moved: Vec::new(), number: 0, failed: Arc::default() }
+        Painter { wanted: gpu.is_some(), used: None, gpu, jobs: Vec::new(), gone: Vec::new(), moved: Vec::new(), then: None, number: 0, failed: Arc::default() }
     }
 }
 
@@ -959,6 +963,9 @@ fn shown(b: Batch) {
         if let Some((old, pool)) = j.old {
             pool.put(old);
         }
+    }
+    if let Some(then) = b.then {
+        then();
     }
     CATransaction::commit();
 }
@@ -1002,7 +1009,7 @@ impl Painter {
         self.number += 1;
         let number = self.number;
         let list: Vec<_> = jobs.iter().map(|j| (j.surface.clone(), j.area, j.parts.clone())).collect();
-        BATCHES.with_borrow_mut(|b| b.push_back(Batch { number, done: false, jobs, gone, moved }));
+        BATCHES.with_borrow_mut(|b| b.push_back(Batch { number, done: false, jobs, gone, moved, then: self.then.take() }));
         if list.is_empty() {
             return ready(number);
         }

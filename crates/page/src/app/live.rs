@@ -353,8 +353,25 @@ pub fn meter_fps() -> i32 {
 
 fn effective_fps() -> i32 {
     let (p, battery) = (prefs(), live().get("battery"));
-    let raw = p.get("meterFps").opt().map_or(String::new(), |v| js_string(&v.0));
+    // Smooth unless chosen otherwise: above 15 a second the window server does the moving (`engine::tick`).
+    let raw = p.get("meterFps").opt().map_or("60".into(), |v| js_string(&v.0));
     rules::effective_meter_fps(&raw, p.bool("powerSaver"), if battery.truthy() { battery.bool("charging") as i32 } else { -1 })
+}
+
+/// Whether the Mac runs on its battery, as macOS says it now.
+pub fn look_at_power() {
+    #[link(name = "IOKit", kind = "framework")]
+    extern "C" {
+        /// Seconds; -1: not known yet, -2: without end, on mains power or without a battery.
+        fn IOPSGetTimeRemainingEstimate() -> f64;
+    }
+    // SAFETY: only asks.
+    let mains = unsafe { IOPSGetTimeRemainingEstimate() } == -2.0;
+    let known = live().get("battery");
+    if !known.truthy() || known.bool("charging") != mains {
+        live().set("battery", obj! { "charging" => mains });
+        apply_fps();
+    }
 }
 
 fn apply_fps() {
@@ -451,7 +468,7 @@ fn show_power() {
     let p = prefs();
     let shown = |key: &str, allowed: &[i32]| js_string(&p.get(key).0).parse().ok().filter(|v| allowed.contains(v));
     id("liveIrLatencySelect").set("value", shown("irLatency", &[0, 128, 256, 512, 1024]).map_or("preset".into(), |v| v.to_string()));
-    id(RATES[0]).set("value", shown("meterFps", &[60, 30, 20, 15, 10, 5]).unwrap_or(10).to_string());
+    id(RATES[0]).set("value", shown("meterFps", &[60, 30, 20, 15, 10, 5]).unwrap_or(60).to_string());
     id(RATES[1]).set("value", value_of(RATES[0]));
     id("livePowerSaverCheck").set("checked", p.bool("powerSaver"));
     id("liveKeepAwakeCheck").set("checked", p.bool("keepAwake"));
@@ -470,6 +487,7 @@ pub fn read_again() {
 }
 
 fn init_power() {
+    look_at_power();
     show_power();
     // Always so here: the device is given back while nothing plays.
     id("liveSuspendIdleCheck").set("checked", true);

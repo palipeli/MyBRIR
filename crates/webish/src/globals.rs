@@ -156,6 +156,21 @@ fn fetched(assets: &[PathBuf], url: &str) -> JsValue {
 thread_local!(static MEDIA: std::cell::RefCell<Vec<(String, JsValue)>> = const { std::cell::RefCell::new(Vec::new()) });
 
 /// The few questions the page asks about its surroundings.
+thread_local!(static STILL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+
+/// macOS's "Reduce motion": tells those who asked for it, and the styles by `data-still`.
+pub fn set_still(still: bool) {
+    if STILL.replace(still) != still {
+        let root = dom::document().get("documentElement");
+        let _ = if still { root.call("setAttribute", &["data-still".into(), "".into()]) } else { root.call("removeAttribute", &["data-still".into()]) };
+        surroundings_changed();
+    }
+}
+
+pub fn still() -> bool {
+    STILL.get()
+}
+
 fn answer(query: &str) -> bool {
     dom::with(|d| {
         let v = d.viewport();
@@ -171,6 +186,7 @@ fn answer(query: &str) -> bool {
             q if q.contains("prefers-color-scheme: dark") => matches!(v.color_scheme, blitz_traits::shell::ColorScheme::Dark),
             q if q.contains("prefers-color-scheme: light") => !matches!(v.color_scheme, blitz_traits::shell::ColorScheme::Dark),
             q if q.contains("hover: hover") => true,
+            q if q.contains("prefers-reduced-motion: reduce") => STILL.get(),
             _ => false,
         }
     })

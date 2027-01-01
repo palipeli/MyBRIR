@@ -1871,6 +1871,7 @@ dependencies = [
  "memmap2",
  "serde",
  "serde_json",
+ "simd",
  "spatial",
  "stand-in-gloo-events",
  "stand-in-gloo-timers",

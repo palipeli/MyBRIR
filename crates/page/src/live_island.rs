@@ -223,7 +223,7 @@ fn refresh_latency(window: &Window) {
     let has_ctx = !ctx.is_null() && !ctx.is_undefined();
     if let Some(readout) = el(&doc, "liveLatencyReadout") {
         if !has_ctx {
-            set_text(&readout, "Context not created yet");
+            set_text(&readout, "Not started yet");
         } else {
             let base_ms = js_num(&obj_get(&ctx, "baseLatency"));
             let base_ms = if base_ms.is_nan() { 0.0 } else { base_ms * 1000.0 };
@@ -288,7 +288,7 @@ fn refresh_details(window: &Window) {
     let ctx = obj_get(&ae, "ctx");
     let has_ctx = !ctx.is_null() && !ctx.is_undefined();
     if !has_ctx {
-        set_detail(window, "liveDetailCtx", "not created");
+        set_detail(window, "liveDetailCtx", "not started");
     } else {
         let out_lat = obj_get(&ctx, "outputLatency");
         let base_ms = js_num(&obj_get(&ctx, "baseLatency"));
@@ -385,30 +385,14 @@ fn refresh_details(window: &Window) {
     set_detail(window, "liveDetailGraph", &block.map_or("—".into(), |b| {
         format!("{} frames a call · change #{}", num_str(b), num_str(obj_get(&ae, "rebuildSeq").as_f64().unwrap_or(0.0)))
     }));
-    // Heap.
-    {
-        let perf = dom::reflect_get(&dom::window_js(window), "performance");
-        let mem = dom::reflect_get(&perf, "memory");
-        if mem.is_undefined() || mem.is_null() {
-            set_detail(window, "liveDetailHeap", "n/a");
-        } else {
-            let used = js_num(&obj_get(&mem, "usedJSHeapSize")) / 1048576.0;
-            let lim = js_num(&obj_get(&mem, "jsHeapSizeLimit")) / 1048576.0;
-            set_detail(
-                window,
-                "liveDetailHeap",
-                &format!("{} / {} MB", js_to_fixed(used, 0), js_to_fixed(lim, 0)),
-            );
-        }
-    }
+    // As Activity Monitor counts it.
+    set_detail(window, "liveDetailHeap", &format!("{:.0} MB", crate::app::heap::footprint()));
     // Battery.
     let bat = live.as_ref().map(|ls| obj_get(ls, "battery")).unwrap_or(JsValue::NULL);
     if bat.is_null() || bat.is_undefined() {
         set_detail(window, "liveDetailBattery", "n/a");
     } else {
-        let pct = js_round(js_num(&obj_get(&bat, "level")) * 100.0) as i64;
-        let suffix = if js_truthy(&obj_get(&bat, "charging")) { " · charging" } else { " · discharging" };
-        set_detail(window, "liveDetailBattery", &format!("{pct}%{suffix}"));
+        set_detail(window, "liveDetailBattery", if js_truthy(&obj_get(&bat, "charging")) { "on mains power" } else { "on battery" });
     }
     // Meter fps measured.
     let now = perf_now(window);
@@ -593,6 +577,7 @@ fn tick(window: &Window) {
     let hidden = crate::app::quick::hidden();
     if !hidden {
         crate::app::undo::poll_tick();
+        crate::app::live::look_at_power();
     }
     let active = crate::app::quick::live(|l| l.active()).unwrap_or(false);
     let playing_file = crate::app::quick::file_playing();

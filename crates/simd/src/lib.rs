@@ -227,6 +227,14 @@ mod neon {
     }
 
     #[inline(always)]
+    pub fn f32x4_floor(a: v128) -> v128 {
+        unsafe { vrndmq_f32(a) }
+    }
+    #[inline(always)]
+    pub fn i32x4_trunc_sat_f32x4(a: v128) -> v128 {
+        from_s(unsafe { vcvtq_s32_f32(a) })
+    }
+    #[inline(always)]
     pub fn f32x4_convert_i32x4(a: v128) -> v128 {
         unsafe { vcvtq_f32_s32(s(a)) }
     }

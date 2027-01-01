@@ -74,7 +74,15 @@ pub fn keep_buttons(window: &Retained<NSWindow>, view: &Retained<PageView>) -> O
         // SAFETY: a constant of the framework.
         all.push(on(unsafe { NSViewFrameDidChangeNotification }, &v));
     }
+    motion(view);
     Observers(all)
+}
+
+/// As "Reduce motion" is set in macOS.
+fn motion(view: &PageView) {
+    let still = NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion();
+    dom::enter(&mut view.state().doc.borrow_mut(), || webish::globals::set_still(still));
+    view.run();
 }
 
 pub fn observe(window: &Retained<NSWindow>, view: &Retained<PageView>) -> Observers {
@@ -110,6 +118,10 @@ pub fn observe(window: &Retained<NSWindow>, view: &Retained<PageView>) -> Observ
                 _exit(0);
             }
         }));
+        {
+            let view = view.clone();
+            on(workspace(), NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification, Box::new(move || motion(&view)));
+        }
         on(workspace(), NSWorkspaceWillSleepNotification, Box::new(|| ::page::system(Event::Sleep)));
         on(workspace(), NSWorkspaceDidWakeNotification, Box::new(|| ::page::system(Event::Restarted)));
     }

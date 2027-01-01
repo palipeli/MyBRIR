@@ -142,7 +142,7 @@ pub fn ensure() -> R {
 }
 
 fn show_rate(rate: f64) {
-    text_of("audioCtxRateBadge", &format!("AudioCtx: {} kHz", fix(rate / 1000.0, 1)));
+    text_of("audioCtxRateBadge", &format!("{} kHz", fix(rate / 1000.0, 1)));
 }
 
 /// What a service says: of the live input, or of the tracks while that is silent.
@@ -314,7 +314,13 @@ fn tick() {
         return;
     }
     let background = hidden || !quick::focused();
-    let gap = rules::meter_gap_ms(live::meter_fps(), background, playing && at - m.audible > 2000.0);
+    // Above this many readings a second the shapes glide from one to the next with the display's every frame, which the window server
+    // does alone: 60 readings took 7% CPU. Spatial's stage is drawn with each tick.
+    const READINGS: i32 = 15;
+    let fps = live::meter_fps();
+    let glides = fps > READINGS && !background && !spatial_playing() && !crate::meters::reduced_motion();
+    let gap = rules::meter_gap_ms(if glides { READINGS } else { fps }, background, playing && at - m.audible > 2000.0);
+    webish::canvas::set_glide(if glides { gap / 1000.0 } else { 0.0 });
     next_tick(gap.max(1.0) as i32);
 }
 

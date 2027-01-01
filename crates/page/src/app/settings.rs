@@ -112,6 +112,37 @@ fn colourway(name: &str) -> Option<[([&'static str; 4], [&'static str; 3]); 2]> 
     })
 }
 
+/// The accent that goes with a colourway: it reaches buttons, switches, sliders and check marks (`app.css`, "Colourway").
+fn accent_of(way: &str) -> Option<&'static str> {
+    Some(match way {
+        "classic" => ACCENT,
+        "ocean" => "#38bdf8",
+        "ember" => "#fbbf24",
+        "forest" => "#34d399",
+        "mono" => "#94a3b8",
+        "safe" => "#56b4e9",
+        _ => return None,
+    })
+}
+
+/// How far apart two colours are in brightness, as WCAG counts it: 1 to 21.
+fn contrast(a: &str, b: &str) -> f64 {
+    let light = |c: &str| {
+        let [r, g, b] = rgb(c).map(|x| {
+            let x = x as f64 / 255.0;
+            if x <= 0.04045 { x / 12.92 } else { ((x + 0.055) / 1.055).powf(2.4) }
+        });
+        0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05
+    };
+    let (a, b) = (light(a), light(b));
+    a.max(b) / a.min(b)
+}
+
+/// The nearest shade of a colour, towards `to`, that can be read on `ground` or has it read on itself (4.5).
+fn readable(colour: &str, ground: &str, to: &str) -> String {
+    (0..=20).map(|i| mix(colour, to, i as f64 / 20.0)).find(|c| contrast(c, ground) >= 4.5).unwrap_or_else(|| to.into())
+}
+
 fn dark() -> bool {
     win().call("matchMedia", args!["(prefers-color-scheme: dark)"]).bool("matches")
 }
@@ -125,6 +156,8 @@ fn apply(look: &Look, pictures: bool) {
     let is_dark = dark();
     var("--accent-pink", look.accent.clone());
     var("--accent-pink-hover", mix(&look.accent, "#000000", 0.14));
+    var("--accent-solid", readable(&look.accent, "#ffffff", "#000000"));
+    var("--accent-ink", readable(&look.accent, if is_dark { "#1e1e1e" } else { "#ececec" }, if is_dark { "#ffffff" } else { "#000000" }));
     let glass = look.glass / 100.0;
     // As the styles have it, if nothing was chosen.
     let plain = Look::default();
@@ -387,6 +420,9 @@ fn chosen(kind: &str, value: &str) {
                 l.lines = w[dark() as usize].0.map(Into::into);
             }
             l.graph = value.into();
+            if let Some(accent) = accent_of(value) {
+                l.accent = accent.into();
+            }
         }),
         "picture-light" | "picture-dark" => {
             let i = (kind == "picture-dark") as usize;
@@ -544,6 +580,16 @@ pub fn init() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_accent_can_be_read() {
+        for c in ["#ff45fc", "#a78bfa", "#38bdf8", "#2dd4bf", "#34d399", "#fbbf24", "#fb7185", "#94a3b8", "#56b4e9", "#ffffff", "#000000", "#ffff00"] {
+            assert!(contrast(&readable(c, "#ffffff", "#000000"), "#ffffff") >= 4.5, "{c} under white text");
+            assert!(contrast(&readable(c, "#ececec", "#000000"), "#ececec") >= 4.5, "{c} as text, light");
+            assert!(contrast(&readable(c, "#1e1e1e", "#ffffff"), "#1e1e1e") >= 4.5, "{c} as text, dark");
+        }
+        assert!((contrast("#000000", "#ffffff") - 21.0).abs() < 1e-9);
+    }
 
     #[test]
     fn colours_are_read_as_people_write_them() {

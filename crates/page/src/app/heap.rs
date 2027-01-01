@@ -10,6 +10,17 @@ use webish::value::{Bytes, Kind};
 
 use crate::js::*;
 
+/// Memory of the app in MB, as Activity Monitor shows it.
+pub fn footprint() -> f64 {
+    extern "C" {
+        fn proc_pid_rusage(pid: i32, flavor: i32, info: *mut u64) -> i32;
+    }
+    let mut info = [0u64; 64];
+    // SAFETY: larger than `rusage_info_v4`.
+    unsafe { proc_pid_rusage(std::process::id() as i32, 4, info.as_mut_ptr()) };
+    info[9] as f64 / 1048576.0
+}
+
 /// Space for one job. A "pointer" is a place in it.
 pub struct Heap {
     memory: Bytes,

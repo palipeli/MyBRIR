@@ -49,6 +49,10 @@ pub trait Logic {
     fn files(&mut self, _doc: &mut BaseDocument, _at: Option<NodeId>, _dropped: Option<Vec<std::path::PathBuf>>) -> bool {
         false
     }
+    /// What has come into view with this layout: see `page::motion`.
+    fn moves(&mut self, _doc: &mut BaseDocument) -> page::motion::Moves {
+        Default::default()
+    }
     /// The page is about to be laid out for the display.
     fn frame(&mut self, _doc: &mut BaseDocument) {}
 }
@@ -648,6 +652,7 @@ impl PageView {
             doc.handle_messages();
             doc.resolve_frame(self.now());
         }
+        let moves = logic.moves(&mut doc);
         let size = s.size.get();
         let (w, h) = ((size.width * size.scale).round() as u32, (size.height * size.scale).round() as u32);
         let next = Frame::record(|scene| paint_scene(scene, &mut doc, 1.0, w, h, 0, 0));
@@ -656,6 +661,8 @@ impl PageView {
         let compared = begun.elapsed().as_secs_f64() * 1e3;
         if let Some(layer) = self.layer() {
             let (mut painter, res) = (s.painter.borrow_mut(), s.res.borrow());
+            // Nothing moves that nobody sees, or where macOS is asked for less of it.
+            let before = (moves.layout && !webish::globals::still() && s.frame.borrow().len() > 0).then(|| self.picture_now());
             // First what has its own frame, then this one's: tiles and what lies on the live canvases go together.
             s.lives.borrow_mut().canvases(&layer, size.scale / ZOOM, &next, &res, &mut painter);
             let empty = s.tiles.borrow_mut().show(&layer, (w, h), size.scale / ZOOM, &next, &dirty, &mut painter);
@@ -663,6 +670,14 @@ impl PageView {
             // What changes with the window's edge is shown together with it, if there is time for that in this frame.
             let changes = s.sized.get().elapsed().as_millis() < 100 && s.frame.borrow().len() > 0;
             let most = std::time::Duration::from_micros(if changes { 14_500 } else { 1_000_000 });
+            if let (Some(before), Some(ground)) = (before, s.behind.layer()) {
+                let k = size.scale;
+                let list: Vec<_> = moves.list.iter().map(|m| (kurbo::Rect::new(m.area[0] * k, m.area[1] * k, m.area[2] * k, m.area[3] * k), m.from.0 * k, m.from.1 * k)).collect();
+                let stage = crate::motion::Stage { parent: layer.clone(), ground: (ground, s.picture.clone()), scale: k / ZOOM };
+                // The pictures are there already, and filled by the time they are shown: nobody waits for that.
+                let after = self.picture_now();
+                painter.then = Some(Box::new(move || stage.play(before, &after, kurbo::Rect::new(0.0, 0.0, w as f64, h as f64), &list)));
+            }
             painter.flush(&next, &res, empty.then(|| begun + most));
         }
         *s.frame.borrow_mut() = next;
@@ -1003,6 +1018,14 @@ impl PageView {
             }
             self.refresh();
         }
+    }
+
+    /// The page as it is on the screen, without what lives on canvases of its own.
+    fn picture_now(&self) -> crate::motion::Pictures {
+        let s = self.ivars();
+        let mut all: crate::motion::Pictures = s.tiles.borrow().pictures().map(|(s, r)| (s.clone(), r)).collect();
+        all.extend(s.lives.borrow().tops());
+        all
     }
 
     /// Bytes of all pictures of the window, for checks.

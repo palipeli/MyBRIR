@@ -219,6 +219,11 @@ struct Ring {
 /// One turn. Slow enough that a step at 10 fps is under a pixel.
 const TURN_MS: f64 = 8000.0;
 
+/// macOS's "Reduce motion".
+pub fn reduced_motion() -> bool {
+    web_sys::window().and_then(|w| w.match_media("(prefers-reduced-motion: reduce)").ok().flatten()).is_some_and(|q| q.matches())
+}
+
 /// Share of a turn after `ms` more; a gap (paused, tab hidden) does not make it jump.
 fn turned(turn: f64, ms: f64) -> f64 {
     (turn + ms.clamp(0.0, 250.0) / TURN_MS).fract()

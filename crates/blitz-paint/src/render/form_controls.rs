@@ -105,6 +105,13 @@ impl ElementCx<'_, '_> {
             let shape = RoundedRect::from_rect(track, 3.0 * px);
             let inner = NonUniformRoundedRect::from(RoundedRect::from_rect(track.inflate(-px, -px), 2.0 * px));
             scene.fill(Fill::NonZero, self.transform, if light { rgb(0, 0, 0, 0.18) } else { white(0.14) }, None, &shape, AntiAliasing::Enabled);
+            // As a Mac's sliders: what is chosen has the accent, which the styles give as the text's colour.
+            if !has("mushra-range") && self.node.attr(local_name!("disabled")).is_none() {
+                let end = r.x0 + 13.0 * px + at * (r.width() - 26.0 * px);
+                scene.push_clip_layer(Fill::NonZero, self.transform, &shape);
+                scene.fill(Fill::NonZero, self.transform, self.style.clone_color().as_srgb_color().with_alpha(0.72), None, &Rect { x1: end, ..track }, AntiAliasing::Enabled);
+                scene.pop_layer();
+            }
             if has("mushra-range") {
                 let end = track.x0 + at * track.width();
                 let fill = Gradient::new_linear((track.x0, mid), (end.max(track.x0 + 1.0), mid)).with_stops([rgb(2, 132, 199, 1.0), rgb(79, 70, 229, 1.0)]);

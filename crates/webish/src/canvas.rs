@@ -66,6 +66,7 @@ struct Board {
 thread_local! {
     static LIVE: RefCell<Vec<Rc<RefCell<Board>>>> = const { RefCell::new(Vec::new()) };
     static LIVE_TOUCHED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static GLIDE: std::cell::Cell<f64> = const { std::cell::Cell::new(0.0) };
 }
 
 impl Board {
@@ -102,6 +103,16 @@ pub fn make_live(canvas: &JsValue) -> usize {
 /// A live canvas was drawn on since the last call.
 pub fn take_live_touched() -> bool {
     LIVE_TOUCHED.take()
+}
+
+/// Shapes on live canvases take this many seconds from one drawing to the next, 0: none. The window server moves them, with every
+/// frame of the display, and nothing of ours runs for it.
+pub fn set_glide(seconds: f64) {
+    GLIDE.set(seconds);
+}
+
+pub fn glide() -> f64 {
+    GLIDE.get()
 }
 
 /// What a live canvas shows, in its own pixels, and their number.
