@@ -70,8 +70,12 @@ struct Person<'a> {
     answer: Option<f64>,
 }
 
+/// The first of them that is shown, or else the first.
 fn find(what: &str) -> JsValue {
-    document().call("querySelector", &[what.into()]).unwrap_or_default()
+    let all = document().call("querySelectorAll", &[what.into()]).unwrap_or_default();
+    let all: Vec<JsValue> = (0..webish::object::length(&all)).map(|i| all.get(&i.to_string())).collect();
+    let shown = |e: &&JsValue| e.call("getBoundingClientRect", &[]).unwrap_or_default().get("width").number() > 0.0;
+    all.iter().find(shown).or(all.first()).cloned().unwrap_or_default()
 }
 
 impl Person<'_> {
@@ -98,7 +102,11 @@ impl Person<'_> {
                 let style = window().call("getComputedStyle", &[p.clone()]).unwrap_or_default();
                 if ["overflow-x", "overflow-y"].iter().any(|k| !["visible", ""].contains(&style.call("getPropertyValue", &[(*k).into()]).unwrap_or_default().text().as_str())) {
                     let r = p.call("getBoundingClientRect", &[]).unwrap_or_default();
-                    seen = seen.intersect(kurbo::Rect::new(r.get("left").number(), r.get("top").number(), r.get("right").number(), r.get("bottom").number()));
+                    let r = kurbo::Rect::new(r.get("left").number(), r.get("top").number(), r.get("right").number(), r.get("bottom").number());
+                    // One that is only its contents has no box.
+                    if r.width() > 0.0 || r.height() > 0.0 {
+                        seen = seen.intersect(r);
+                    }
                 }
             }
             Some((all, seen, webish::dom::node_of(&e), e.get("disabled").is_truthy()))
@@ -189,6 +197,16 @@ impl Person<'_> {
         }
     }
 
+    /// What is in a field is written over by what comes next.
+    fn choose_all(&mut self, what: &str) {
+        self.click(what);
+        page(self.view, || {
+            let e = find(what);
+            e.set("value", "");
+            let _ = e.call("dispatchEvent", &[webish::dom::event("input", true)]);
+        });
+    }
+
     /// With the keyboard, into the field that was clicked.
     fn write(&mut self, text: &str) {
         for c in text.chars() {
@@ -260,6 +278,8 @@ pub fn usability(app: &NSApplication, view: &PageView, dir: &str, other: &Simula
         p.step("the list of filters scrolled", 0.5, |p| p.scroll("#effeTuneWorkbenchContainer", 900.0, 1.5));
         p.step("and back", 0.3, |p| p.scroll("#effeTuneWorkbenchContainer", -900.0, 0.8));
         p.step("a filter off and on", 0.3, |p| {
+            // All the way up, as a hand turns the wheel until nothing moves any more.
+            p.scroll("#bottomDrawer", -6000.0, 0.5);
             p.click("#peq-en-5-0");
             p.click("#peq-en-5-0");
         });
@@ -283,10 +303,16 @@ pub fn usability(app: &NSApplication, view: &PageView, dir: &str, other: &Simula
         p.step("the list of rooms", 0.8, |p| p.click("[data-room-open=space]"));
         p.step("searched by name", 0.8, |p| {
             p.click("#roomSearch");
-            p.write("studio");
+            p.write("AS-015");
         });
+        // Only rooms that the tests have on this Mac: nothing comes from the network here.
         p.step("a room chosen", 2.5, |p| p.click("#roomList button"));
-        p.step("the next ones by arrow", 1.5, |p| (0..3).for_each(|_| p.click("#roomNextBtn")));
+        p.step("another one", 2.5, |p| {
+            p.choose_all("#roomSearch");
+            p.write("AS-043");
+            wait(p.app, 0.4);
+            p.click("#roomList button");
+        });
         p.step("back", 0.4, |p| p.click("#roomBack"));
         p.step("the direct sound made louder", 1.5, |p| p.slide("#ashDirectGainSlider", 0.8, 1.2));
         p.step("speakers wider apart", 1.5, |p| {
