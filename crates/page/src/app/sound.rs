@@ -7,7 +7,7 @@ use std::{cell::RefCell, sync::Arc};
 use futures_channel::mpsc;
 use futures_util::StreamExt;
 use js_sys::Float32Array;
-use mac_core::{brir::{Brir, Reading, Window}, chain::{latency_of, Options}, deck::Deck, follow::{Event, Report}, scope::Scope, service::Service, sound::Settings};
+use mac_core::{brir::{Brir, Reading, Samples, Window}, chain::{latency_of, Options}, deck::Deck, follow::{Event, Report}, scope::Scope, service::Service, sound::Settings};
 
 use super::{live, state::sample_rate};
 use crate::js::*;
@@ -128,9 +128,9 @@ fn brir(raw: J, rate: f64, name: String) -> Option<Arc<Brir>> {
     if known.is_some() {
         return known;
     }
-    let channels: Vec<Vec<f32>> = raw.iter().filter_map(|c| c.to::<Float32Array>()).take(4).map(|c| c.to_vec()).collect();
-    // The page loads nothing else.
-    let channels: [Vec<f32>; 4] = channels.try_into().ok()?;
+    // The page's own samples, where they are. It loads nothing but four channels.
+    let channels: Vec<Samples> = raw.iter().filter_map(|c| c.to::<Float32Array>()).take(4).filter_map(|c| c.shared().and_then(|(held, at, len)| Samples::of(held, at, len))).collect();
+    let channels: [Samples; 4] = channels.try_into().ok()?;
     let room = Arc::new(Brir { name, rate, channels, count: 4 });
     ROOM.set(Some((raw, rate, room.clone())));
     Some(room)

@@ -157,13 +157,13 @@ fn a_long_room_is_folded_too() {
     let rate = 48000.0;
     let mut seed = 3u32;
     let frames = 70_000;
-    let channel = |_| -> Vec<f32> {
+    let mut channel = |_| -> Vec<f32> {
         (0..frames).map(|i| {
             seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
             seed as i32 as f32 / 2147483648.0 * 0.2 * (10f32.powf(-3.0 * i as f32 / 40_000.0) + 2e-4)
         }).collect()
     };
-    let room = Arc::new(Brir { name: "long".into(), rate, channels: [0, 1, 2, 3].map(channel), count: 4 });
+    let room = Arc::new(Brir { name: "long".into(), rate, channels: [0, 1, 2, 3].map(|c| channel(c).into()), count: 4 });
     let apo = Arc::new(load_apo("Filter: ON PK Fc 21 Hz Gain -11 dB Q 4\nFilter: ON PK Fc 40 Hz Gain 6 dB Q 6"));
     let s = Settings { brir: Some(room), apo, limiter: false, ..factory() };
     let (mut plain, _) = mixer(&s, rate, 512, None).unwrap();

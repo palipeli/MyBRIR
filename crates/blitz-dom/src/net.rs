@@ -47,7 +47,7 @@ pub(crate) fn stylesheet_request(mut request: Request) -> Request {
 
 #[derive(Clone, Debug)]
 pub enum Resource {
-    Image(ImageType, u32, u32, Arc<Vec<u8>>),
+    Image(ImageType, u32, u32, linebender_resource_handle::Blob<u8>),
     #[cfg(feature = "svg")]
     Svg(ImageType, crate::node::SvgImageData),
     Css(DocumentStyleSheet),
@@ -566,6 +566,21 @@ impl NetHandler for ResourceHandler<DocumentSrcHandler> {
     }
 }
 
+/// Pixels of a decoded picture, wherever they are.
+pub type Pixels = Arc<dyn AsRef<[u8]> + Send + Sync>;
+
+/// Where the window puts the pixels of larger pictures: they are only read when they are drawn.
+pub static ASIDE: std::sync::OnceLock<fn(&[u8]) -> Pixels> = std::sync::OnceLock::new();
+
+fn put_aside(pixels: Vec<u8>) -> Pixels {
+    /// Below that it is not worth a file.
+    const LEAST: usize = 1 << 16;
+    match ASIDE.get().filter(|_| pixels.len() >= LEAST) {
+        Some(put) => put(&pixels),
+        None => Arc::new(pixels),
+    }
+}
+
 pub struct ImageHandler {
     kind: ImageType,
     /// The document's font context, which SVG text uses
@@ -604,7 +619,7 @@ impl ImageHandler {
                     self.kind,
                     width,
                     height,
-                    Arc::new(raw_rgba8_data),
+                    linebender_resource_handle::Blob::new(put_aside(raw_rgba8_data)),
                 ));
             }
             Err(e) => e.to_string(),

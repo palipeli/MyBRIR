@@ -49,6 +49,10 @@ pub trait Logic {
     fn files(&mut self, _doc: &mut BaseDocument, _at: Option<NodeId>, _dropped: Option<Vec<std::path::PathBuf>>) -> bool {
         false
     }
+    /// Nothing has moved for some seconds. True: something of the page that nobody sees has gone.
+    fn at_rest(&mut self, _doc: &mut BaseDocument) -> bool {
+        false
+    }
     /// What has come into view with this layout: see `page::motion`.
     fn moves(&mut self, _doc: &mut BaseDocument) -> page::motion::Moves {
         Default::default()
@@ -571,6 +575,9 @@ impl PageView {
         }
         if s.logic.borrow().wants_frame() {
             self.soon();
+        } else if crate::memory::worked() {
+            // No frame comes that would do it: something was read, written or computed.
+            give_back_soon();
         }
         if webish::canvas::take_live_touched() && !s.away.get() {
             let was = s.lives.borrow().moving();
@@ -587,6 +594,19 @@ impl PageView {
                 give_back_soon();
             }
         }
+    }
+
+    /// At rest: has the page given something up that nobody sees? Then a frame is needed, in which nothing looks different.
+    fn gave_up(&self) -> bool {
+        let s = self.ivars();
+        let any = match (s.doc.try_borrow_mut(), s.logic.try_borrow_mut()) {
+            (Ok(mut doc), Ok(mut logic)) => logic.at_rest(&mut doc),
+            _ => false,
+        };
+        if any {
+            self.ran();
+        }
+        any
     }
 
     /// The pointer's shape, and the hint of what it is over.
@@ -1317,13 +1337,17 @@ fn rest_later() {
     let Ok(at) = dispatch2::DispatchTime::try_from(std::time::Duration::from_millis(3200)) else { return };
     let _ = dispatch2::DispatchQueue::main().after(at, || {
         if let Some(v) = RESTS.with_borrow(objc2::rc::Weak::load) {
+            // Only if nothing has moved in the meantime: else there is another turn of this.
+            let still = v.ivars().link.borrow().is_none() && v.ivars().last.get().is_none_or(|t| t.elapsed().as_secs() >= 3);
+            if still && v.gave_up() {
+                // Here as well: a frame comes now, for which the last one is still here.
+                return;
+            }
             if let Ok(mut p) = v.ivars().painter.try_borrow_mut() {
                 if p.rest(false) {
                     v.ivars().res.borrow().rest();
                 }
             }
-            // Only if nothing has moved in the meantime: else there is another turn of this.
-            let still = v.ivars().link.borrow().is_none() && v.ivars().last.get().is_none_or(|t| t.elapsed().as_secs() >= 3);
             if let (true, Ok(mut f)) = (still, v.ivars().frame.try_borrow_mut()) {
                 f.rest();
                 v.ivars().kept.borrow_mut().1.rest();
@@ -1352,13 +1376,9 @@ pub fn give_back_in(seconds: u64) {
     let turn = ASKED.get();
     let Ok(at) = dispatch2::DispatchTime::try_from(std::time::Duration::from_secs(seconds)) else { return };
     let _ = dispatch2::DispatchQueue::main().after(at, move || {
-        extern "C" {
-            fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void, goal: usize) -> usize;
-        }
         if ASKED.get() == turn || GIVEN.get().is_none_or(|t| t.elapsed().as_secs() >= AT_LEAST) {
             GIVEN.set(Some(Instant::now()));
-            // SAFETY: no zone and no goal: as much as there is, in all of them.
-            unsafe { malloc_zone_pressure_relief(std::ptr::null_mut(), 0) };
+            crate::memory::give_back();
         }
     });
 }
@@ -1619,7 +1639,7 @@ impl PageView {
     /// What takes them, for checks.
     pub fn pictures_by_part(&self) -> String {
         let (tiles, lives) = (self.ivars().tiles.borrow(), self.ivars().lives.borrow());
-        format!("page {:.1}, spare {:.1} MB; {}", crate::tiles::bytes(tiles.surfaces()) as f64 / 1048576.0, tiles.spare() as f64 / 1048576.0, lives.details())
+        format!("page {:.1} ({} layers, {} below), spare {:.1} MB; {}", crate::tiles::bytes(tiles.surfaces()) as f64 / 1048576.0, tiles.layers(&[]), tiles.layers(&lives.holes()), tiles.spare() as f64 / 1048576.0, lives.details())
     }
 
     /// Bytes of all pictures of the window, for checks.

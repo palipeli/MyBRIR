@@ -937,11 +937,11 @@ pub struct RasterImageData {
     pub data: Blob<u8>,
 }
 impl RasterImageData {
-    pub fn new(width: u32, height: u32, data: Arc<Vec<u8>>) -> Self {
+    pub fn new(width: u32, height: u32, data: Blob<u8>) -> Self {
         Self {
             width,
             height,
-            data: Blob::new(data),
+            data,
         }
     }
 }

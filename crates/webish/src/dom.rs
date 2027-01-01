@@ -1,7 +1,7 @@
 //! Elements and events, on the document that `blitz-dom` keeps. The window lends the document with
 //! `enter`; only inside of that the page logic may run.
 
-use std::{cell::{Cell, RefCell}, collections::HashMap, ptr::NonNull, rc::Rc};
+use std::{cell::{Cell, RefCell}, collections::HashMap, ptr::NonNull, rc::Rc, time::Instant};
 
 use blitz_dom::{BaseDocument, LocalName, NodeData, QualName};
 use blitz_traits::{events::*, node_id::NodeId};
@@ -275,17 +275,75 @@ fn restyle_around(id: NodeId, key: &str) {
 thread_local! {
     /// What `innerHTML` has replaced. An event may be on its way through it: it is freed before the next frame.
     static REPLACED: RefCell<Vec<NodeId>> = const { RefCell::new(Vec::new()) };
+    /// Taken out of the page in another way, or made and not put in yet: each is the first of what may be needed no longer.
+    static LOOSE: RefCell<Vec<NodeId>> = const { RefCell::new(Vec::new()) };
+    /// How many of them were still held at the last look, and when that was.
+    static LOOKED: Cell<(usize, Option<Instant>)> = const { Cell::new((0, None)) };
 }
 
 /// Frees what was replaced and has not been put in again. Never while an event is handled.
 pub fn free_replaced() {
     let list = REPLACED.take();
     if !list.is_empty() {
+        let mut gone = Vec::new();
         with(|d| {
             let mut m = d.mutate();
-            list.into_iter().for_each(|id| m.remove_node_if_unparented(id));
+            list.into_iter().for_each(|id| m.remove_node_if_unparented_with(id, &mut |n| gone.push(n)));
         });
+        forget(&gone);
     }
+}
+
+/// Frees what was taken out of the page if nobody holds any of it, as a browser does in the end: a list that is emptied and filled again
+/// left all its rows behind, 5,000 elements after some minutes of use. Never while an event is handled. It looks once a second at most.
+pub fn collect() {
+    let ((held, at), n) = (LOOKED.get(), LOOSE.with_borrow(Vec::len));
+    if n <= held || n < held + 500 && at.is_some_and(|t| t.elapsed().as_millis() < 1000) {
+        return;
+    }
+    let mut list = LOOSE.take();
+    list.sort_unstable_by_key(|id| id.as_u64());
+    list.dedup();
+    // Put in again, or freed with something else.
+    list.retain(|id| there(*id) && parent(*id).is_none());
+    let wanted = |id: NodeId| WORLD.with(|w| matches!(w.nodes.borrow().get(&id), Some(JsValue::Obj(o)) if Rc::strong_count(o) > 1));
+    let (free, stay): (Vec<_>, Vec<_>) = list.into_iter().partition(|id| !within(*id).into_iter().any(wanted));
+    LOOKED.set((stay.len(), Some(Instant::now())));
+    LOOSE.with_borrow_mut(|l| l.extend(stay));
+    let mut gone = Vec::new();
+    with(|d| {
+        let mut m = d.mutate();
+        free.into_iter().for_each(|id| m.remove_node_if_unparented_with(id, &mut |n| gone.push(n)));
+    });
+    forget(&gone);
+}
+
+/// An element with all that is in it.
+fn within(id: NodeId) -> Vec<NodeId> {
+    with(|d| {
+        let (mut all, mut at) = (vec![id], 0);
+        while at < all.len() {
+            all.extend(d.get_node(all[at]).into_iter().flat_map(|n| n.children.iter().copied()));
+            at += 1;
+        }
+        all
+    }).unwrap_or_default()
+}
+
+/// What was known of elements that are freed now.
+fn forget(gone: &[NodeId]) {
+    // Dropped after the borrows: a listener may own others.
+    let kept: Vec<(Option<JsValue>, Option<Vec<Listener>>)> = WORLD.with(|w| gone.iter().map(|id| {
+        w.chosen.borrow_mut().remove(id);
+        (w.nodes.borrow_mut().remove(id), w.listeners.borrow_mut().remove(&Who::Node(*id)))
+    }).collect());
+    drop(kept);
+}
+
+/// For checks: what was taken out and is still held, each with how many elements and texts are in it.
+pub fn held() -> Vec<(String, usize)> {
+    let list = LOOSE.with_borrow(Clone::clone);
+    list.into_iter().filter(|id| there(*id) && parent(*id).is_none()).map(|id| (format!("{} {} {}", tag(id), attr(id, "id").unwrap_or_default(), attr(id, "class").unwrap_or_default()), within(id).len())).collect()
 }
 
 /// Whether this element still exists. One that `innerHTML` has replaced does not, while the page may still hold it: in a
@@ -368,11 +426,18 @@ fn make(kind: &str) -> NodeId {
         let space = if svg { blitz_dom::ns!(svg) } else { blitz_dom::ns!(html) };
         d.mutate().create_element(QualName::new(None, space, kind.into()), Vec::new())
     })
+    .map(loose)
     .expect("outside of the window's `enter`")
 }
 
+/// It is in no page yet, or no longer.
+fn loose(id: NodeId) -> NodeId {
+    LOOSE.with_borrow_mut(|l| l.push(id));
+    id
+}
+
 fn make_text(text: &str) -> NodeId {
-    edit(|d| d.create_text_node(text)).expect("outside of the window's `enter`")
+    edit(|d| d.create_text_node(text)).map(loose).expect("outside of the window's `enter`")
 }
 
 /// Elements and texts to put in.
@@ -391,6 +456,7 @@ fn detach(ids: &[NodeId]) {
         if let Some(p) = parent(*id) {
             crate::canvas::taken_out(&element(*id));
             edit(|d| d.remove_node(*id));
+            loose(*id);
             changed(p, "childList", "");
         }
     }
@@ -1027,7 +1093,7 @@ impl Host for Element {
         if SWITCHES.contains(&key) && !(key == "selected" && tag(id) == "option") {
             return Some(attr(id, key).is_some().into());
         }
-        let size = |f: fn(&blitz_dom::Node) -> f32| with(|d| d.get_node(id).map(f)).flatten().unwrap_or(0.0).round().into();
+        let size = |f: fn(&blitz_dom::Node) -> f32| with(|d| d.get_node(id).filter(|n| n.primary_styles().is_some()).map(f)).flatten().unwrap_or(0.0).round().into();
         let sibling = |step: isize, elements: bool| {
             let list = parent(id).map(|p| children(p, elements)).unwrap_or_default();
             maybe(list.iter().position(|c| *c == id).and_then(|i| i.checked_add_signed(step)).and_then(|i| list.get(i).copied()))
@@ -1138,6 +1204,7 @@ impl Host for Element {
                             let mut m = d.mutate();
                             m.insert_nodes_before(id, &ids);
                             m.remove_node(id);
+                            loose(id);
                         }
                     });
                     if let Some(p) = around {
@@ -1174,7 +1241,7 @@ impl Host for Element {
                 append(id, &given(a));
                 Ok(JsValue::Undefined)
             }),
-            "cloneNode" => method(move |_, _| Ok(maybe(edit(|d| d.deep_clone_node(id))))),
+            "cloneNode" => method(move |_, _| Ok(maybe(edit(|d| d.deep_clone_node(id)).map(loose)))),
             "click" => method(move |_, _| {
                 click(id);
                 Ok(JsValue::Undefined)

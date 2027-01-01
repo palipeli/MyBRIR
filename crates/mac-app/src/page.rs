@@ -177,6 +177,7 @@ fn system_fonts() -> [Vec<Font>; 2] {
 
 /// `html` with its styles inside. `folder` has the pictures it names, `fonts` are TTF files.
 pub fn load(html: &str, folder: PathBuf, fonts: Vec<Font>, size: Size) -> BaseDocument {
+    let _ = blitz_dom::net::ASIDE.set(webish::files::aside);
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
         // The page's rules use both; `blitz-dom` leaves them off.

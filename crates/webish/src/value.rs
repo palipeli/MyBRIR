@@ -57,7 +57,53 @@ impl Ty {
     }
 }
 
-pub type Bytes = Rc<RefCell<Vec<u8>>>;
+/// The memory of a buffer. What is large and only read lies in a mapped file (`files::Shared`): then it takes no memory of ours that macOS
+/// could not have back at any time. Written to, it is our own again.
+pub enum Data {
+    Own(Vec<u8>),
+    Shared(crate::files::Shared),
+}
+
+impl Default for Data {
+    fn default() -> Data {
+        Data::Own(Vec::new())
+    }
+}
+
+impl std::ops::Deref for Data {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        match self {
+            Data::Own(v) => v,
+            Data::Shared(s) => (**s).as_ref(),
+        }
+    }
+}
+
+impl std::ops::DerefMut for Data {
+    fn deref_mut(&mut self) -> &mut [u8] {
+        self.own()
+    }
+}
+
+impl Data {
+    /// To be changed.
+    pub fn own(&mut self) -> &mut Vec<u8> {
+        if let Data::Shared(s) = self {
+            *self = Data::Own((**s).as_ref().to_vec());
+        }
+        match self {
+            Data::Own(v) => v,
+            Data::Shared(_) => unreachable!("it has just become our own"),
+        }
+    }
+}
+
+pub type Bytes = Rc<RefCell<Data>>;
+
+pub fn bytes(v: Vec<u8>) -> Bytes {
+    Rc::new(RefCell::new(Data::Own(v)))
+}
 
 pub enum Kind {
     Plain,

@@ -1592,6 +1592,9 @@ pub fn run(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated) {
     if std::env::var("MYBRIR_PART").as_deref() == Ok("icons") {
         return crate::tools_check::icons(app, view, dir, &check);
     }
+    if std::env::var("MYBRIR_PART").as_deref() == Ok("longuse") {
+        return crate::journey::long_use(app, view, dir, other, &check);
+    }
     if std::env::var("MYBRIR_PART").as_deref() == Ok("gauges") {
         return crate::tools_check::gauges(app, view, other, &check);
     }

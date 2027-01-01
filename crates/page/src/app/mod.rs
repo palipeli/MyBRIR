@@ -44,7 +44,7 @@ mod sha256;
 use crate::js::*;
 
 pub use state::grid;
-pub use pipeline::seen as effects_seen;
+pub use pipeline::{leave as effects_leave, seen as effects_seen};
 pub use settings::{mirror as live_mirror, mirrored as live_mirrored};
 
 /// Before the islands: they read the state and call these functions.

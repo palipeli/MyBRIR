@@ -278,6 +278,12 @@ impl Node {
         }
     }
 
+    /// MyBRIR, for checks: whether it has styles, and whether layout has left something here.
+    pub fn is_laid_out(&self) -> (bool, bool) {
+        let boxes = self.layout_children.borrow().is_some() || self.paint_children.borrow().is_some() || self.stacking_context.is_some();
+        (self.primary_styles().is_some(), boxes || self.data.downcast_element().is_some_and(|e| e.layout_data.is_some() || e.inline_layout_data.is_some()))
+    }
+
     /// MyBRIR: drops all that layout and the making of boxes have left here: see `BaseDocument::release_hidden`.
     pub(crate) fn release_layout(&mut self) {
         *self.layout_children.get_mut() = None;

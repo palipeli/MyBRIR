@@ -60,7 +60,7 @@ impl Recorder {
 }
 
 /// The step that is being done.
-static NOW: Mutex<String> = Mutex::new(String::new());
+pub static NOW: Mutex<String> = Mutex::new(String::new());
 
 struct Step {
     journey: &'static str,
@@ -462,4 +462,232 @@ pub fn usability(app: &NSApplication, view: &PageView, dir: &str, other: &Simula
     check(p.trouble.is_empty(), format!("{} things in the way of who uses it", p.trouble.len()));
     let slow: Vec<String> = p.steps.iter().filter(|s| s.answer.is_some_and(|a| a > 50.0)).map(|s| format!("{} {} ({:.0} ms)", s.journey, s.name, s.answer.unwrap_or(0.0))).collect();
     check(slow.is_empty(), format!("every click shows its answer within 50 ms; not {slow:?}"));
+}
+
+/// Used for a long time: rounds of all that takes memory, each followed by a rest. What it holds then must not grow, and has to be little.
+/// `ROUNDS=4`. `ONLY=eq`, `headphones`, `room`, `effects`, `settings`, `spatial`, `capture` or `window`: rounds of that alone, to find what stays.
+/// `HOLD=1`: waits at the end, for `footprint`, `heap` and `malloc_history`.
+pub fn long_use(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated, check: &dyn Fn(bool, String)) {
+    let Some(frame) = view.window() else { return };
+    let root = crate::check::project();
+    let data = format!("{root}/target/ash-data/8e36665b24880e4abd73f6dd924f1d839a2aab0e/data");
+    if !std::path::Path::new(&data).exists() {
+        return check(false, "long use needs the datasets: run tests/ash-golden.sh once".into());
+    }
+    page(view, || webish::net::set_network(move |url| crate::check::local(&data, url)));
+    crate::logic::catch_saved();
+    let only = std::env::var("ONLY").unwrap_or_default();
+    let wanted = |name: &str| only.is_empty() || only == name;
+    let rounds = std::env::var("ROUNDS").ok().and_then(|r| r.parse().ok()).unwrap_or(4);
+    let mut p = Person { app, view, recorder: Recorder::new(), steps: Vec::new(), trouble: Vec::new(), journey: "long use", answer: None };
+    // A paused track is held for 15 seconds, the tables of an analysis for 20.
+    let rest = |name: &str| {
+        wait(app, if name == "at first" { 8.0 } else { 22.0 });
+        let ((used, held), all) = (crate::check::heap(), usage().1);
+        println!("     {name:<12} {all:>6.1} MB: heap {used:>5.1} in use, {held:>5.1} held, pictures {:>5.1}", view.pictures() as f64 / 1048576.0);
+        // `BOXES=1`: how many nodes of each part of the page have styles and boxes.
+        if std::env::var_os("BOXES").is_some() {
+            let doc = view.state().doc.borrow();
+            let mut parts: Vec<([usize; 3], String)> = doc.tree().iter().filter_map(|(k, n)| n.element_data().and_then(|e| e.id.as_ref().map(|i| (k, i.to_string())))).map(|(k, id)| {
+                let (mut c, mut open) = ([0; 3], vec![k]);
+                while let Some(n) = open.pop().and_then(|n| doc.get_node(n)) {
+                    let (styles, boxes) = n.is_laid_out();
+                    c = [c[0] + 1, c[1] + styles as usize, c[2] + boxes as usize];
+                    open.extend(n.children.iter().copied());
+                }
+                (c, id)
+            }).collect();
+            parts.sort_by_key(|p| std::cmp::Reverse(p.0[1]));
+            println!("BOXES {name}: {}", parts.iter().filter(|p| p.0[0] > 12).map(|(c, id)| format!("{id} {} {} {}", c[0], c[1], c[2])).collect::<Vec<_>>().join("; "));
+        }
+        if std::env::var_os("DETAILS").is_some() {
+            let (used, pages) = crate::memory::held();
+            println!("       MB: {}; small blocks {:.1} in {:.1}", view.pictures_by_part(), used as f64 / 1048576.0, pages as f64 / 1048576.0);
+        }
+        all
+    };
+    other.plays.store(true, Relaxed);
+    other.lively.store(true, Relaxed);
+    p.click("#uiTabBtn-live");
+    p.click("#liveInputToggleBtn");
+    p.click("#uiTabBtn-analyze");
+    crate::system::seen(view, true, true);
+    // The question about the datasets comes with the first opening of the drawer.
+    p.click("[data-drawer=room]");
+    wait(app, 0.4);
+    p.not_now();
+    p.click("[data-drawer=files]");
+    let song = format!("{dir}/spatial.ec3");
+    let _ = std::fs::write(&song, std::fs::read(format!("{root}/tests/joc/joc.lifecycle.ec3")).unwrap_or_default().repeat(5));
+    let first = rest("at first");
+    let mut after = Vec::new();
+    // Each action's name, and from when to when it was done.
+    let parts = std::cell::RefCell::new(Vec::<(&str, f64, f64)>::new());
+    let begun = p.recorder.begun;
+    let done = |name: &'static str| {
+        let from = parts.borrow().last().map_or(0.0, |x| x.2);
+        parts.borrow_mut().push((name, from, begun.elapsed().as_secs_f64()));
+    };
+    for round in 0..rounds {
+        // As in the app, where each event has a pool of its own; and what a round saved is not ours to keep.
+        objc2::rc::autoreleasepool(|_| {
+        crate::logic::catch_saved();
+        if wanted("eq") {
+            *NOW.lock().unwrap() = "eq".into();
+            p.click("#uiTabBtn-analyze");
+            if let Some(r) = p.place("#frCanvas") {
+                let at = |x: f64, y: f64| kurbo::Point::new(r.x0 + 54.0 + (r.width() - 74.0) * x, r.y0 + 28.0 + (r.height() - 64.0) * y);
+                let (a, b) = (at(0.3 + 0.05 * round as f64, 0.5), at(0.55, 0.3));
+                p.drag(a, b, 0.8);
+            }
+            p.scroll("#effeTuneWorkbenchContainer", 900.0, 0.6);
+            p.scroll("#effeTuneWorkbenchContainer", -900.0, 0.4);
+            p.click("#undoBtn");
+            p.click("#redoBtn");
+            p.click("#undoBtn");
+            done("eq");
+        }
+        if wanted("headphones") {
+            *NOW.lock().unwrap() = "headphones".into();
+            p.click("#uiTabBtn-analyze");
+            p.click("[data-drawer=headphones]");
+            p.choose_all("#hpSearch");
+            p.write(["hd 600", "blessing", "dt 990", "sundara"][round % 4]);
+            wait(app, 0.3);
+            p.click("#hpRows [data-model]");
+            p.scroll("#hpList", 2000.0, 0.5);
+            p.click("#hpAutoEq");
+            wait(app, 0.5);
+            p.click("#undoBtn");
+            p.click("[data-drawer=files]");
+            done("headphones");
+        }
+        if wanted("room") {
+            *NOW.lock().unwrap() = "room".into();
+            p.click("#uiTabBtn-analyze");
+            p.click("[data-drawer=room]");
+            p.click("[data-room-open=space]");
+            for room in [["AS-015", "AS-043"], ["AS-006", "AS-015"]][round % 2] {
+                p.choose_all("#roomSearch");
+                p.write(room);
+                wait(app, 0.4);
+                p.click("#roomList button");
+                wait(app, 1.8);
+            }
+            p.click("#roomBack");
+            p.slide("#ashDirectGainSlider", [0.8, 0.4][round % 2], 0.6);
+            wait(app, 1.0);
+            p.click("[data-drawer=files]");
+            done("room");
+        }
+        if wanted("effects") {
+            *NOW.lock().unwrap() = "effects".into();
+            p.click("#uiTabBtn-analyze");
+            p.click("#effetunePopoverBtn");
+            p.click("#effectAddList button");
+            p.scroll("#effetunePopover", 500.0, 0.4);
+            p.click("#effetunePopoverBtn");
+            p.click("#undoBtn");
+            done("effects");
+        }
+        if wanted("settings") {
+            *NOW.lock().unwrap() = "settings".into();
+            p.click("#settingsBtn");
+            let n = page(view, || webish::object::length(&document().call("querySelectorAll", &["#settingsPages button".into()]).unwrap_or_default()));
+            (1..=n).for_each(|i| p.click(&format!("#settingsPages button:nth-of-type({i})")));
+            p.click("#settingsPages button:nth-of-type(1)");
+            p.click("#settingsPanel [data-set=theme][data-value=light]");
+            wait(app, 0.5);
+            p.click("#settingsPanel [data-set=theme][data-value=dark]");
+            p.click("#settingsClose");
+            done("settings");
+        }
+        if wanted("spatial") {
+            *NOW.lock().unwrap() = "spatial".into();
+            p.click("#uiTabBtn-spatial");
+            if let Some(r) = p.place("#spatialSpeakerStage") {
+                let c = r.center();
+                if round == 0 {
+                    p.view.files_at(Some(CGPoint { x: c.x, y: c.y }), Some(vec![song.clone().into()]));
+                    wait(app, 1.0);
+                }
+                p.click("#spatialPlayPauseBtn");
+                wait(app, 2.5);
+                p.drag(c + (-250.0, 180.0), c + (200.0, 120.0), 0.8);
+                wait(app, 1.0);
+                p.click("#spatialPlayPauseBtn");
+            }
+            p.click("#uiTabBtn-analyze");
+            done("spatial");
+        }
+        if wanted("capture") {
+            *NOW.lock().unwrap() = "capture".into();
+            p.click("#uiTabBtn-live");
+            p.click("#recToggleBtn");
+            wait(app, 1.5);
+            p.click("#recToggleBtn");
+            wait(app, 0.5);
+            p.scroll("#liveRoutingPanel", 600.0, 0.4);
+            p.scroll("#liveRoutingPanel", -600.0, 0.3);
+            p.click("#uiTabBtn-analyze");
+            done("capture");
+        }
+        if wanted("window") {
+            *NOW.lock().unwrap() = "window".into();
+            let size = |w: f64, h: f64| frame.setContentSize(CGSize { width: w, height: h });
+            for i in (0..30).chain((0..30).rev()) {
+                size(1440.0 - 18.0 * i as f64, 900.0 - 6.0 * i as f64);
+                wait(app, 1.0 / 60.0);
+            }
+            crate::system::seen(view, false, false);
+            wait(app, 7.0);
+            crate::system::seen(view, true, true);
+            done("window");
+        }
+        p.errors();
+        crate::logic::catch_saved();
+        });
+        *NOW.lock().unwrap() = "rest".into();
+        after.push(rest(&format!("round {}", round + 1)));
+        done("rest");
+    }
+    let samples = p.recorder.end();
+    let most = samples.iter().map(|s| s[1]).fold(0.0, f64::max);
+    let mut peaks: Vec<(&str, f64)> = Vec::new();
+    for (name, from, to) in parts.borrow().iter() {
+        let most = samples.iter().filter(|s| s[0] >= *from && s[0] <= *to).map(|s| s[1]).fold(0.0, f64::max);
+        match peaks.iter_mut().find(|p| p.0 == *name) {
+            Some(p) => p.1 = p.1.max(most),
+            None => peaks.push((name, most)),
+        }
+    }
+    println!("     at most, MB: {}", peaks.iter().map(|(n, m)| format!("{n} {m:.0}")).collect::<Vec<_>>().join(", "));
+    p.trouble.iter().for_each(|t| println!("     trouble: {t}"));
+    let (one, last) = (after.first().copied().unwrap_or(0.0), after.last().copied().unwrap_or(0.0));
+    check(last - one < 2.0, format!("it does not grow with use: {first:.1} MB at first, {one:.1} after one round, {last:.1} after {rounds}; at most {most:.1} on the way"));
+    check(last < 45.0, format!("and comes back to {last:.1} MB"));
+    // `NODES=1`: how many elements and texts each part of the page has, and what was taken out and is still held.
+    if std::env::var_os("NODES").is_some() {
+        let mut held = page(view, webish::dom::held);
+        held.sort_by_key(|h| std::cmp::Reverse(h.1));
+        println!("     held, though not in the page: {} with {} of MB", held.len(), held.iter().map(|h| h.1).sum::<usize>());
+        held.iter().take(12).for_each(|(what, n)| println!("       {n} of MB: {what}"));
+        let doc = view.state().doc.borrow();
+        println!("     {} nodes of {} bytes, MB", doc.tree().len(), std::mem::size_of::<blitz_dom::Node>());
+        let count = |n: blitz_traits::node_id::NodeId| {
+            let (mut all, mut open) = (0, vec![n]);
+            while let Some(n) = open.pop() {
+                all += 1;
+                open.extend(doc.get_node(n).into_iter().flat_map(|n| n.children.iter().copied()));
+            }
+            all
+        };
+        let mut parts: Vec<(usize, String)> = doc.tree().iter().filter_map(|(k, n)| n.element_data().and_then(|e| e.id.as_ref().map(|i| (count(k), i.to_string())))).collect();
+        parts.sort_by_key(|p| std::cmp::Reverse(p.0));
+        parts.iter().take(70).for_each(|(n, id)| println!("     {n:>6} of MB {id}"));
+    }
+    if std::env::var_os("HOLD").is_some() {
+        println!("holding, process {}", std::process::id());
+        wait(app, 600.0);
+    }
 }

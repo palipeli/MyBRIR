@@ -79,7 +79,7 @@ impl Heap {
         let mut memory = self.memory.borrow_mut();
         let end = ptr as usize + bytes;
         if memory.len() < end {
-            memory.resize(end, 0);
+            memory.own().resize(end, 0);
         }
         held.push((ptr, bytes as u32));
         ptr

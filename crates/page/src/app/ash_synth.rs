@@ -76,7 +76,7 @@ pub const KEEP_MS: u32 = 5_000;
 /// Raw SOFA impulse responses (up to 40 MB) are only needed to build the grid.
 const RESPONSES_MS: u32 = 3_000;
 /// The listener's finished grid (4 MB) stays longer: with it no listener is read again. Without, an edit takes some 30 ms more, once.
-const KEEP_GRID_MS: u32 = 20_000;
+const KEEP_GRID_MS: u32 = 10_000;
 
 fn release_now() {
     if busy() {

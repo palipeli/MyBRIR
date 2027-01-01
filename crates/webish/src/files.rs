@@ -3,7 +3,7 @@
 
 use std::{cell::RefCell, collections::BTreeMap, path::PathBuf, rc::Rc, sync::Arc};
 
-use crate::{dom, object::{self, method}, promise, value::{error, Host, Kind, Ty}, JsValue};
+use crate::{dom, object::{self, method}, promise, value::{bytes, error, Bytes, Data, Host, Kind, Ty}, JsValue};
 
 thread_local! {
     static FOLDER: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
@@ -228,7 +228,18 @@ pub fn whole(mut b: &[u8]) -> bool {
     value(&mut b, 48).is_some() && b.is_empty()
 }
 
-/// `from`: the mapped file that all of `b` lies in. Large files within it stay there.
+/// Of a value that is read: large ones stay where they are in their file.
+fn memory(b: &[u8], from: Option<&Arc<memmap2::Mmap>>) -> Bytes {
+    match from.filter(|_| b.len() >= ASIDE) {
+        Some(m) => {
+            let at = b.as_ptr() as usize - m.as_ptr() as usize;
+            Rc::new(RefCell::new(Data::Shared(Arc::new(Part(m.clone(), at..at + b.len())))))
+        }
+        None => bytes(b.to_vec()),
+    }
+}
+
+/// `from`: the mapped file that all of `b` lies in. Large files and arrays within it stay there.
 pub fn unpack(b: &mut &[u8], from: Option<&Arc<memmap2::Mmap>>) -> Option<JsValue> {
     fn take<'a>(b: &mut &'a [u8], n: usize) -> Option<&'a [u8]> {
         let (x, rest) = b.split_at_checked(n)?;
@@ -263,17 +274,20 @@ pub fn unpack(b: &mut &[u8], from: Option<&Arc<memmap2::Mmap>>) -> Option<JsValu
             }
             o
         }
-        7 => JsValue::new(Kind::Buffer(Rc::new(part(b)?.to_vec().into()))),
+        7 => {
+            let n = part(b)?;
+            JsValue::new(Kind::Buffer(memory(n, from)))
+        }
         8 => {
             const ALL: [Ty; 8] = [Ty::U8, Ty::I8, Ty::U16, Ty::I16, Ty::U32, Ty::I32, Ty::F32, Ty::F64];
             let ty = *ALL.get(take(b, 1)?[0] as usize)?;
-            let bytes = part(b)?.to_vec();
-            JsValue::new(Kind::Typed { ty, len: bytes.len() / ty.size(), bytes: Rc::new(bytes.into()), at: 0 })
+            let bytes = part(b)?;
+            JsValue::new(Kind::Typed { ty, len: bytes.len() / ty.size(), bytes: memory(bytes, from), at: 0 })
         }
         9 => {
             let (name, kind) = (text(b)?, text(b)?);
             let bytes = part(b)?;
-            match from.filter(|_| bytes.len() >= LARGE) {
+            match from.filter(|_| bytes.len() >= ASIDE) {
                 Some(m) => {
                     let at = bytes.as_ptr() as usize - m.as_ptr() as usize;
                     of_shared(&name, &kind, Arc::new(Part(m.clone(), at..at + bytes.len())))
@@ -367,6 +381,14 @@ pub type Shared = Arc<dyn AsRef<[u8]> + Send + Sync>;
 /// From this size on, a file is not held in memory: macOS can take a mapped one back at any time.
 const LARGE: usize = 1 << 20;
 
+/// The same for arrays of numbers: rooms, tables.
+const ASIDE: usize = 1 << 16;
+
+/// Bytes that never change, out of our memory: in a file without a name. Without room on the disk they stay in it.
+pub fn aside(bytes: &[u8]) -> Shared {
+    set_aside(bytes).unwrap_or_else(|_| Arc::new(bytes.to_vec()))
+}
+
 /// A part of something shared.
 struct Part(Arc<memmap2::Mmap>, std::ops::Range<usize>);
 
@@ -409,6 +431,11 @@ impl File {
     pub fn shared(&self) -> Shared {
         self.data.clone()
     }
+
+    /// As an array's memory, not copied.
+    fn buffer(&self) -> Bytes {
+        Rc::new(RefCell::new(Data::Shared(self.data.clone())))
+    }
 }
 
 /// Of a `Blob` or `File`.
@@ -426,7 +453,7 @@ impl Host for File {
             "type" => self.kind.as_str().into(),
             "size" => self.bytes().len().into(),
             "lastModified" => 0.into(),
-            "arrayBuffer" => method(|t, _| of(t, |f| JsValue::new(Kind::Buffer(Rc::new(f.bytes().to_vec().into()))))),
+            "arrayBuffer" => method(|t, _| of(t, |f| JsValue::new(Kind::Buffer(f.buffer())))),
             "text" => method(|t, _| of(t, |f| String::from_utf8_lossy(f.bytes()).as_ref().into())),
             "slice" => method(|t, a| {
                 let f = t.host_ref::<File>().ok_or_else(|| error("not a file"))?;
@@ -510,7 +537,7 @@ mod tests {
         let v = JsValue::new(Kind::Plain);
         v.set("name", "a");
         v.set("list", JsValue::array(vec![1.0.into(), JsValue::Null, true.into(), file("f", "audio/wav", vec![1, 2, 3])]));
-        v.set("data", JsValue::new(Kind::Typed { ty: Ty::F32, bytes: Rc::new(vec![0; 8].into()), at: 0, len: 2 }));
+        v.set("data", JsValue::new(Kind::Typed { ty: Ty::F32, bytes: bytes(vec![0; 8]), at: 0, len: 2 }));
         let mut b = Vec::new();
         pack(&v, &mut b);
         assert!(whole(&b) && unpack(&mut b.as_slice(), None).is_some());

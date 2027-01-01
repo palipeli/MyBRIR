@@ -60,7 +60,20 @@ impl Tape {
         self.written.store(at + left.len() as u64, Release);
     }
 
+    /// Of its 2 MB nothing is needed between two recordings: macOS may have the memory. What is read was always written before.
+    fn rest(&self, on: bool) {
+        extern "C" {
+            fn madvise(at: *mut std::ffi::c_void, size: usize, how: i32) -> i32;
+        }
+        const PAGE: usize = 16384;
+        let (from, size) = (self.frames.as_ptr() as usize, std::mem::size_of_val(&*self.frames));
+        let (first, end) = (from.next_multiple_of(PAGE), (from + size) / PAGE * PAGE);
+        // SAFETY: whole pages of our own, whose numbers nobody asks for. MADV_FREE_REUSABLE, and MADV_FREE_REUSE before they are used again.
+        unsafe { madvise(first as *mut _, end.saturating_sub(first), if on { 7 } else { 8 }) };
+    }
+
     fn start(&self) {
+        self.rest(false);
         self.taken.store(self.written.load(Acquire), Release);
         self.rate.store(0, Relaxed);
         self.fault.store(0, Relaxed);
@@ -265,6 +278,7 @@ impl Recording {
             }
             tape.on.store(false, Release);
             o.lock().unwrap_or_else(|e| e.into_inner()).end();
+            tape.rest(true);
             error = error.or(w.finish().err());
             tell(Report { done: true, error, ..w.report.clone() });
         }).map_err(|e| e.to_string())?;

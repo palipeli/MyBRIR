@@ -13,8 +13,8 @@ reference for look, features and sound. **Never change it from here** (owner dec
   `github.com/palipeli/MyBRIR` (public; account `palipeli`, never another one). No failure is hidden: errors are shown, there are no silent fallbacks.
 - The audio thread neither allocates, frees, locks nor waits (tested in `mac-core/tests/sound.rs`).
 - No third-party trademarks for object audio: "Spatial", "E-AC-3 JOC".
-- **This folder stays below 50 GB** (owner, 2026-12-31): `du -sh .` after larger builds; `target/debug` is what grows. Nothing but
-  build output goes without asking.
+- **This folder stays below 30 GB** (owner, 2027-01-02): `du -sh .` after larger builds; `target/debug` and `target/*/incremental` are what
+  grows. Nothing but build output goes without asking: the work copies in `.claude/worktrees` have changes that are nowhere else.
 - `test_suite/`, `golden/` and `tests/reference/` are read-only. Never relax a numeric gate.
 - **Ask the owner before any test that plays or captures sound**, shows a permission question, or
   changes an audio device. See "after a rebuild" below for what went wrong once.

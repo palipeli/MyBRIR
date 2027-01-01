@@ -147,3 +147,13 @@ impl crate::BaseDocument {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    /// Only measures: `cargo test -p blitz-dom sizes_of_the_parts -- --nocapture`.
+    #[test]
+    fn sizes_of_the_parts() {
+        macro_rules! say { ($($t:ty),* $(,)?) => { $(println!("{:>6} bytes: {}", std::mem::size_of::<$t>(), stringify!($t));)* } }
+        say!(crate::Node, crate::node::ElementData, crate::node::SpecialElementData, crate::node::Attributes, taffy::Cache, taffy::Layout, taffy::Style, style::data::ElementDataWrapper, crate::node::TextNodeData);
+    }
+}

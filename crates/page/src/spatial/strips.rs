@@ -67,6 +67,15 @@ pub fn look(player: &Rc<Spatial>) {
     }
 }
 
+/// The strips go as well, until they are seen again. True if there were any.
+pub fn leave() -> bool {
+    let any = !MADE.take().is_empty();
+    if any {
+        id("surroundStrips").set("textContent", "");
+    }
+    any
+}
+
 pub fn show(player: &Rc<Spatial>) {
     if !SEEN.get() {
         return;

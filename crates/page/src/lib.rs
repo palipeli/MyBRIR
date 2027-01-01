@@ -76,6 +76,13 @@ pub fn live_layers() {
     app::live::draw_dot_by_itself();
 }
 
+/// Some seconds after the last frame. An element takes memory where it is hidden, too: what was made for somebody to look at, and nobody does any
+/// more, goes, and is made anew when it is opened or scrolled to. True if the page has changed by it.
+pub fn at_rest() -> bool {
+    let lists = [app::headphones::leave(), app::effects_leave(), spatial::leave()];
+    peq_island::leave_far() || lists.contains(&true)
+}
+
 /// After each layout: what depends on places and sizes. True if the page has changed by it.
 pub fn laid_out() -> bool {
     let sizes = webish::dom::tell_sizes();

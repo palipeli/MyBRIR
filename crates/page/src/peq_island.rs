@@ -158,12 +158,15 @@ thread_local! {
 /// How far from the visible part a card gets its rows: they are 420 elements a card.
 const REACH: f64 = 400.0;
 
+/// A card's place for its rows, as high as they are.
+fn bare(height: f64) -> String {
+    BARE.set(true);
+    format!(r#"<div class="overflow-x-auto" data-rows style="min-height:{height}px"></div>"#)
+}
+
 /// The table, with the bands as they are now, or a place of its height.
 fn table(rows: Option<String>) -> String {
-    let Some(rows) = rows else {
-        BARE.set(true);
-        return r#"<div class="overflow-x-auto" data-rows style="min-height:621px"></div>"#.into();
-    };
+    let Some(rows) = rows else { return bare(621.0) };
     let heads: String = [("px-3", "Band"), ("px-2", "On"), ("px-2", "Filter Type"), ("px-2", "Frequency"), ("px-2", "Gain (dB)"), ("px-2", "Q Factor"), ("px-3 text-right", "Action")]
         .iter().map(|(c, t)| format!(r#"<th class="py-2.5 {c}">{t}</th>"#)).collect();
     format!(r#"<div class="overflow-x-auto"><table class="eq-rows w-full text-left border-collapse text-xs"><thead><tr class="bg-black/20 text-slate-300/80 border-b border-white/10 text-[11px] font-mono">{heads}</tr></thead><tbody class="divide-y divide-white/[0.06]">{rows}</tbody></table></div>"#)
@@ -211,6 +214,37 @@ fn cards(preset: Option<&Value>) -> String {
     }
 }
 
+/// Top and bottom, and whether it is laid out.
+fn edges(e: &J) -> (f64, f64, bool) {
+    let r = e.call("getBoundingClientRect", &[]);
+    (r.f64("top"), r.f64("bottom"), r.f64("height") > 0.0)
+}
+
+/// The window is at rest: cards that were scrolled far away give their rows up again, for a card's are 1.2 MB with all that layout makes of
+/// them. Further away than where they would come back at once. True if any did.
+pub fn leave_far() -> bool {
+    if NEAR.with_borrow(BTreeSet::is_empty) {
+        return false;
+    }
+    let panel = id("effeTuneWorkbenchContainer");
+    let (top, bottom, seen) = edges(&panel.call("closest", args![".drawer-body"]));
+    let typing = doc().get("activeElement");
+    let mut any = false;
+    for rows in panel.all(".eq-rows").into_iter().filter(|_| seen) {
+        let place = rows.get("parentElement");
+        let (a, b, _) = edges(&place);
+        if (b >= top - 100.0 && a <= bottom + 100.0) || place.call("contains", args![&typing]).truthy() {
+            continue;
+        }
+        let Some(idx) = place.call("closest", args!["[data-stage]"]).at("dataset.stage").text().parse::<usize>().ok() else { continue };
+        NEAR.with_borrow_mut(|n| n.remove(&idx));
+        place.call("insertAdjacentHTML", args!["afterend", bare(b - a)]);
+        place.call("remove", &[]);
+        any = true;
+    }
+    any
+}
+
 /// After a layout: cards that have come near the visible part get their rows. True if any did.
 pub fn fill_near() -> bool {
     if !BARE.get() {
@@ -222,10 +256,6 @@ pub fn fill_near() -> bool {
         BARE.set(false);
         return false;
     }
-    let edges = |e: &J| {
-        let r = e.call("getBoundingClientRect", &[]);
-        (r.f64("top"), r.f64("bottom"), r.f64("height") > 0.0)
-    };
     let (top, bottom, seen) = edges(&panel.call("closest", args![".drawer-body"]));
     let mut any = false;
     for place in places.into_iter().filter(|_| seen) {

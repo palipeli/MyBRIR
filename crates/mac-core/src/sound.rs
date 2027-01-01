@@ -6,7 +6,7 @@ use crate::chain::{self, needs_rebuild, Options};
 use briq::{compiler::{compile_program, Compiled}, Engine, MAX_CHANNELS, MAX_FRAMES};
 use serde_json::{json, Value};
 
-use crate::brir::{Brir, Impulse, Reading, Window};
+use crate::brir::{Brir, Impulse, Reading, Samples, Window};
 
 /// Everything the sound depends on. Cheap to clone.
 #[derive(Clone, PartialEq, Debug)]
@@ -199,7 +199,7 @@ impl Program {
     }
 
     pub fn engine(&self) -> Result<Box<Engine>, String> {
-        let samples = self.impulse.as_ref().map_or(&[][..], |i| &i.samples);
+        let samples = self.impulse.as_ref().map_or(&[][..], |i| &*i.samples);
         let make = if self.fixed { Engine::fixed } else { Engine::new };
         make(&self.compiled.bytes, samples, self.size.1).map(Box::new).ok_or_else(|| "The core refused the chain.".into())
     }
@@ -211,7 +211,7 @@ impl Program {
                 && old.stages.len() == self.stages.len()
                 && !old.stages.iter().zip(&self.stages).any(|(a, b)| needs_rebuild(a, b))
                 && match (&old.impulse, &self.impulse) {
-                    (Some(a), Some(b)) => Arc::ptr_eq(&a.samples, &b.samples),
+                    (Some(a), Some(b)) => a.samples.is(&b.samples),
                     (a, b) => a.is_none() && b.is_none(),
                 }
                 && old.compiled.ops.len() == self.compiled.ops.len()
@@ -277,7 +277,7 @@ impl Program {
         let both_ways = paths[1].iter().chain(&paths[2]).any(|&x| x != 0.0);
         paths.iter_mut().for_each(|p| p.truncate(frames));
         let samples: Vec<f32> = if both_ways { paths.concat() } else { [&paths[0][..], &paths[3]].concat() };
-        Ok(Some(Program { fixed: true, ..Program::new(chain::folded(both_ways), Some(Impulse { samples: samples.into(), frames }), rate, step)? }))
+        Ok(Some(Program { fixed: true, ..Program::new(chain::folded(both_ways), Some(Impulse { samples: Samples::aside(samples), frames }), rate, step)? }))
     }
 
     /// Processor time for a tenth of a second of sound, the best of some tries.

@@ -572,7 +572,8 @@ async fn load_channels(snap: &Snapshot) {
             let all = Float32Array::new(&buffer.0);
             let mut at = 0;
             let channels: J = lengths.iter().map(|&n| {
-                let part = all.slice(at, at + n as u32);
+                // Where they are in the store's file, not copied.
+                let part = all.subarray(at, at + n as u32);
                 at += n as u32;
                 J::from(part)
             }).collect();

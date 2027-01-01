@@ -139,6 +139,16 @@ impl Tab {
     }
 }
 
+/// Nobody looks at the list any more: its rows go, and are made again when it is opened. True if there were any.
+pub fn leave() -> bool {
+    TAB.with_borrow_mut(|t| {
+        let Some(t) = t.as_mut().filter(|t| !t.rows.is_empty() && (!t.seen || id("headphonePanel").get("hidden").truthy())) else { return false };
+        t.seen = false;
+        t.rows.drain(..).for_each(|r| drop(r.el.call("remove", &[])));
+        true
+    })
+}
+
 /// After each layout: the rows that have come into sight. True if something has changed.
 pub fn settle() -> bool {
     let opened = TAB.with_borrow_mut(|t| {

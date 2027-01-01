@@ -65,7 +65,7 @@ impl Resources {
     /// Not while `Metal` is there, which knows its letters by the fonts' places in memory.
     pub fn rest(&self) {
         let mut s = self.get();
-        (s.fonts, s.faces) = Default::default();
+        (s.fonts, s.faces, s.images, s.shadows) = Default::default();
     }
 
     fn get(&self) -> std::sync::MutexGuard<'_, Store> {

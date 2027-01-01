@@ -269,6 +269,17 @@ pub fn seen() {
     }
 }
 
+/// The menu is closed: its list goes, and is made again when it opens. True if there was one.
+pub fn leave() -> bool {
+    let list = id("utilityPipelineList");
+    if !list.get("firstChild").some() || !id("effetunePopover").get("classList").call("contains", args!["hidden"]).truthy() {
+        return false;
+    }
+    STALE.set(true);
+    list.set("textContent", "");
+    true
+}
+
 pub fn render() {
     let pipeline = state().at("preset.pipeline");
     let any = pipeline.len() > 0;

@@ -564,7 +564,7 @@ fn built_in_listeners(human: bool) -> J {
 }
 
 /// The datasets of listeners of a kind. More than a thousand people are in them, 1.5 MB, and only who chooses among them needs the list: it
-/// is made then, and goes a minute later.
+/// is made then, and goes ten seconds later.
 pub fn listeners(human: bool) -> J {
     thread_local!(static PEOPLE: RefCell<Option<J>> = const { RefCell::new(None) });
     let held = ash().get("datasets").get(if human { "human" } else { "dummy" });
@@ -572,7 +572,7 @@ pub fn listeners(human: bool) -> J {
         return held;
     }
     PEOPLE.with_borrow_mut(|p| p.get_or_insert_with(|| {
-        after(60_000, || PEOPLE.set(None));
+        after(10_000, || PEOPLE.set(None));
         built_in_listeners(true)
     }).clone())
 }

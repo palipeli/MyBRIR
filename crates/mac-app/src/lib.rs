@@ -11,6 +11,7 @@ pub mod gauges;
 pub mod journey;
 pub mod live;
 pub mod logic;
+pub mod memory;
 pub mod menu;
 pub mod motion;
 pub mod slide;
@@ -27,3 +28,6 @@ pub mod threads;
 pub mod tiles;
 pub mod tools_check;
 pub mod window;
+
+#[global_allocator]
+static MEMORY: memory::Packed = memory::Packed;

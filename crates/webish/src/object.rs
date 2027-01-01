@@ -2,7 +2,7 @@
 
 use std::rc::Rc;
 
-use crate::{promise, value::{error, Bytes, JsValue, Kind, Ty}};
+use crate::{promise, value::{bytes, error, Bytes, JsValue, Kind, Ty}};
 
 type R = Result<JsValue, JsValue>;
 
@@ -183,11 +183,11 @@ pub fn write(ty: Ty, b: &Bytes, at: usize, x: f64) {
 }
 
 pub fn zeros(ty: Ty, len: usize) -> JsValue {
-    JsValue::new(Kind::Typed { ty, bytes: Rc::new(std::cell::RefCell::new(vec![0; len * ty.size()])), at: 0, len })
+    JsValue::new(Kind::Typed { ty, bytes: bytes(vec![0; len * ty.size()]), at: 0, len })
 }
 
 pub fn typed(ty: Ty, values: &[f64]) -> JsValue {
-    let bytes: Bytes = Rc::new(std::cell::RefCell::new(vec![0; values.len() * ty.size()]));
+    let bytes: Bytes = bytes(vec![0; values.len() * ty.size()]);
     values.iter().enumerate().for_each(|(i, v)| write(ty, &bytes, i * ty.size(), *v));
     JsValue::new(Kind::Typed { ty, bytes, at: 0, len: values.len() })
 }
@@ -217,7 +217,7 @@ pub fn copy(from: &JsValue, (ty, bytes, at): (Ty, &Bytes, usize), most: usize) -
 /// A new typed array with the numbers of another one.
 pub fn typed_from(ty: Ty, from: &JsValue) -> Option<JsValue> {
     let Some(Kind::Typed { len, .. }) = from.kind() else { return None };
-    let bytes: Bytes = Rc::new(std::cell::RefCell::new(vec![0; len * ty.size()]));
+    let bytes: Bytes = bytes(vec![0; len * ty.size()]);
     copy(from, (ty, &bytes, 0), *len)?;
     Some(JsValue::new(Kind::Typed { ty, bytes, at: 0, len: *len }))
 }
@@ -360,7 +360,7 @@ fn built_in(this: &JsValue, kind: &Kind, key: &str) -> JsValue {
                     let (from, n) = (at + i.min(j) * ty.size(), j.saturating_sub(i));
                     Ok(JsValue::new(if copy {
                         let part = bytes.borrow()[from..from + n * ty.size()].to_vec();
-                        Kind::Typed { ty: *ty, bytes: Rc::new(part.into()), at: 0, len: n }
+                        Kind::Typed { ty: *ty, bytes: crate::value::bytes(part), at: 0, len: n }
                     } else {
                         Kind::Typed { ty: *ty, bytes: bytes.clone(), at: from, len: n }
                     }))
@@ -390,7 +390,7 @@ fn built_in(this: &JsValue, kind: &Kind, key: &str) -> JsValue {
                 let Some(Kind::Buffer(b)) = t.kind() else { return Err(error("not a buffer")) };
                 let b = b.borrow();
                 let (i, j) = (place(&arg(a, 0), b.len(), 0), place(&arg(a, 1), b.len(), b.len()));
-                Ok(JsValue::new(Kind::Buffer(Rc::new(b[i.min(j)..j].to_vec().into()))))
+                Ok(JsValue::new(Kind::Buffer(bytes(b[i.min(j)..j].to_vec()))))
             }),
             _ => JsValue::Undefined,
         },

@@ -415,6 +415,11 @@ impl Tiles {
         more
     }
 
+    /// For checks: how many layers the picture consists of, or only those of the tiles that touch one of these places.
+    pub fn layers(&self, at: &[Rect]) -> usize {
+        self.tiles.iter().filter(|t| at.is_empty() || at.iter().any(|h| h.overlaps(t.area))).map(|t| t.parts.len().max(1)).sum()
+    }
+
     /// Nothing moves any more: the memory for it goes.
     pub fn rest(&mut self) {
         self.spare.keep(0);

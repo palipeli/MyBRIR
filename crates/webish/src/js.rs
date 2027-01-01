@@ -2,7 +2,7 @@
 
 use std::{cell::RefCell, rc::Rc};
 
-use crate::{bindgen::JsCast, classes, dom, object, promise, value::{error, Kind, Ty}, JsValue};
+use crate::{bindgen::JsCast, classes, dom, object, promise, value::{error, Data, Kind, Ty}, JsValue};
 
 type R = Result<JsValue, JsValue>;
 
@@ -209,10 +209,10 @@ macro_rules! numbers {
                 object::length(&self.0) as u32
             }
             /// `f` gets the numbers as they are kept.
-            fn bytes<X>(&self, f: impl FnOnce(&mut [u8]) -> X) -> X {
+            fn bytes<X>(&self, f: impl FnOnce(&[u8]) -> X) -> X {
                 match self.0.kind() {
-                    Some(Kind::Typed { ty, bytes, at, len }) => f(&mut bytes.borrow_mut()[*at..at + len * ty.size()]),
-                    _ => f(&mut []),
+                    Some(Kind::Typed { ty, bytes, at, len }) => f(&bytes.borrow()[*at..at + len * ty.size()]),
+                    _ => f(&[]),
                 }
             }
             pub fn to_vec(&self) -> Vec<$t> {
@@ -222,7 +222,10 @@ macro_rules! numbers {
                 self.bytes(|b| to.iter_mut().zip(b.chunks_exact(size_of::<$t>())).for_each(|(x, c)| *x = <$t>::from_le_bytes(c.try_into().unwrap())));
             }
             pub fn copy_from(&self, from: &[$t]) {
-                self.bytes(|b| from.iter().zip(b.chunks_exact_mut(size_of::<$t>())).for_each(|(x, c)| c.copy_from_slice(&x.to_le_bytes())));
+                if let Some(Kind::Typed { ty, bytes, at, len }) = self.0.kind() {
+                    let mut b = bytes.borrow_mut();
+                    from.iter().zip(b[*at..at + len * ty.size()].chunks_exact_mut(size_of::<$t>())).for_each(|(x, c)| c.copy_from_slice(&x.to_le_bytes()));
+                }
             }
             pub fn get_index(&self, i: u32) -> $t {
                 object::index(&self.0, i as usize).number() as $t
@@ -252,7 +255,7 @@ macro_rules! numbers {
         impl From<&[$t]> for $name {
             fn from(v: &[$t]) -> $name {
                 let bytes: Vec<u8> = v.iter().flat_map(|x| x.to_le_bytes()).collect();
-                $name(JsValue::new(Kind::Typed { ty: $ty, bytes: Rc::new(RefCell::new(bytes)), at: 0, len: v.len() }))
+                $name(JsValue::new(Kind::Typed { ty: $ty, bytes: crate::value::bytes(bytes), at: 0, len: v.len() }))
             }
         }
         impl From<Vec<$t>> for $name {
@@ -267,6 +270,23 @@ numbers! {
     Float64Array f64, Ty::F64;
     Uint8Array u8, Ty::U8;
     Uint32Array u32, Ty::U32;
+}
+
+impl Float32Array {
+    /// Its numbers for another thread, where they are: the memory, the first one's place in it in bytes, and how many. From now on they lie in a
+    /// mapped file, if they did not already and the disk has room for them.
+    pub fn shared(&self) -> Option<(crate::files::Shared, usize, usize)> {
+        let Some(Kind::Typed { bytes, at, len, .. }) = self.0.kind() else { return None };
+        let mut b = bytes.borrow_mut();
+        if let Data::Shared(s) = &*b {
+            if (b.as_ptr() as usize + at) % size_of::<f32>() == 0 {
+                return Some((s.clone(), *at, *len));
+            }
+        }
+        let shared = crate::files::aside(&b);
+        *b = Data::Shared(shared.clone());
+        Some((shared, *at, *len))
+    }
 }
 
 impl ArrayBuffer {

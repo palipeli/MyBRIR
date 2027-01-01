@@ -20,8 +20,8 @@ const MOST: usize = 512 / CELL;
 /// (`tiles::tests::server`): a layer under or beside the moving shape takes it some 5,000 instructions a frame, any other one 1,300,
 /// and that sixty times a second. So as long as nothing moves, the picture is cut small; else less, and hardly where it moves.
 pub const LAYER: u32 = 3_000;
-pub const LAYER_MOVING: u32 = 10_000;
-pub const LAYER_BELOW: u32 = 40_000;
+pub const LAYER_MOVING: u32 = 6_000;
+pub const LAYER_BELOW: u32 = 15_000;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Kind {

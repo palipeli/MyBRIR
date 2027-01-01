@@ -227,9 +227,10 @@ struct Room {
     drawn_map: RefCell<String>,
     sort: Cell<Sort>,
     dragged: Cell<Option<usize>>,
+    /// The list is there.
     opened: Cell<bool>,
-    /// Its rows have been laid out once.
-    laid: Cell<bool>,
+    /// Goes up with each list: the parts of an older one that are still to come stay away.
+    turn: Cell<u32>,
 }
 
 fn value(select: &Element) -> String {
@@ -294,39 +295,26 @@ impl Room {
             .unwrap_or_default()
     }
 
-    /// Laying out 170 rows for the first time takes four frames. So those in sight come first, the others in the next frames.
-    fn show_by_parts(self: &Rc<Self>) {
-        let rows = self.rows();
-        let late: Vec<Element> = rows.into_iter().skip(30).collect();
-        late.iter().for_each(|r| {
-            let _ = r.class_list().add_1("late");
-        });
-        let parts = late.chunks(24).map(<[Element]>::to_vec).collect::<Vec<_>>();
-        let count = parts.len();
-        for (i, part) in parts.into_iter().enumerate() {
-            let me = self.clone();
-            gloo_timers::callback::Timeout::new(20 * (i as u32 + 1), move || {
-                part.iter().for_each(|r| {
-                    let _ = r.class_list().remove_1("late");
-                });
-                if i + 1 == count {
-                    // The chosen room may be one of these.
-                    me.shown_row.replace(None);
-                    me.sync_room();
-                }
-            }).forget();
-        }
-    }
-
-    fn make_list(&self) {
+    fn make_list(self: &Rc<Self>) {
         if !self.opened.replace(true) {
             self.build_list();
         }
     }
 
-    /// The list is five elements a room, so it is made when the drawer has been open for a moment (`make_list`): by the click
-    /// on it, it would come three frames late.
-    fn build_list(&self) {
+    /// Nobody may be looking at the list any more: then it goes some seconds later, for it is a quarter of all elements of the page.
+    fn leave_list(self: &Rc<Self>) {
+        let me = self.clone();
+        gloo_timers::callback::Timeout::new(5_000, move || {
+            if me.list.client_width() == 0 && me.opened.replace(false) {
+                me.turn.set(me.turn.get() + 1);
+                me.shown_row.replace(None);
+                me.list.set_text_content(Some(""));
+            }
+        }).forget();
+    }
+
+    /// Those in sight come first, the others in the next frames: all at once would take four of them.
+    fn build_list(self: &Rc<Self>) {
         let sort = self.sort.get();
         if let Some(button) = self.id("roomSort") {
             button.set_text_content(Some(sort.label()));
@@ -335,6 +323,7 @@ impl Room {
         if !self.opened.get() {
             return;
         }
+        self.turn.set(self.turn.get() + 1);
         self.shown_row.replace(None);
         self.list.set_text_content(Some(""));
         let rooms: Vec<(String, String)> = options(&self.space)
@@ -342,9 +331,20 @@ impl Room {
             .map(|o| (value(o), text(o)))
             .collect();
         let times: Vec<Option<f64>> = rooms.iter().map(|(_, label)| parse_room(label).1).collect();
-        for i in sort_order(&times, sort) {
-            let (id, label) = &rooms[i];
-            let _ = self.add_row(id, parse_room(label).0, times[i]);
+        let rows: Vec<(String, String, Option<f64>)> = sort_order(&times, sort).into_iter().map(|i| (rooms[i].0.clone(), rooms[i].1.clone(), times[i])).collect();
+        let (first, rest) = rows.split_at(rows.len().min(30));
+        self.add_rows(first);
+        for (i, part) in rest.chunks(24).enumerate() {
+            let (me, part, turn) = (self.clone(), part.to_vec(), self.turn.get());
+            gloo_timers::callback::Timeout::new(20 * (i as u32 + 1), move || if me.turn.get() == turn {
+                me.add_rows(&part);
+            }).forget();
+        }
+    }
+
+    fn add_rows(&self, rows: &[(String, String, Option<f64>)]) {
+        for (id, label, time) in rows {
+            let _ = self.add_row(id, parse_room(label).0, *time);
         }
         self.filter_list();
         self.sync_room();
@@ -492,9 +492,8 @@ impl Room {
         let from = self.view.replace(name.to_string());
         if name == "space" {
             self.make_list();
-            if !self.laid.replace(true) {
-                self.show_by_parts();
-            }
+        } else if from == "space" {
+            self.leave_list();
         }
         set_hidden(&self.back, name == "home");
         if let Ok(list) = self.panel.query_selector_all("[data-room-panel]") {
@@ -653,9 +652,10 @@ fn wire(room: &Rc<Room>) {
     let r = room.clone();
     observe(Some(room.panel.clone()), &attributes, move || {
         r.sync();
-        if !r.opened.get() && r.map.client_width() > 0 {
-            let r = r.clone();
-            gloo_timers::callback::Timeout::new(350, move || r.make_list()).forget();
+        if r.panel.has_attribute("hidden") {
+            r.leave_list();
+        } else if *r.view.borrow() == "space" {
+            r.make_list();
         }
     });
     let r = room.clone();
@@ -705,7 +705,7 @@ pub fn init(window: &Window) {
         sort: Cell::new(Sort::from_key(saved.as_deref().unwrap_or("none"))),
         dragged: Cell::new(None),
         opened: Cell::new(false),
-        laid: Cell::new(false),
+        turn: Cell::new(0),
     });
     wire(&room);
     room.build_list();

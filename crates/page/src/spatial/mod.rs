@@ -1588,6 +1588,10 @@ impl Spatial {
         let on = self.window_tab() == "spatial" && !self.doc.hidden();
         if self.visible.replace(on) != on {
             if on {
+                // It was given up when the page was left.
+                if self.restore.get() != Restore::Waiting {
+                    self.fill_rooms();
+                }
                 self.render_time();
                 self.draw_scene();
             } else if let Some(scene) = self.scene.borrow_mut().as_mut() {
@@ -1964,6 +1968,17 @@ impl Spatial {
 }
 
 /// The workspace tab or its drawers changed.
+/// Nobody sees the page or the strips: their copies of the list of rooms go, 400 elements each. True if there were any.
+pub fn leave() -> bool {
+    let Some(player) = PLAYER.with_borrow(Clone::clone) else { return false };
+    if player.visible.get() || strips::seen() {
+        return false;
+    }
+    let full = ["spatialRoomSelect", "surroundRoomSelect"].into_iter().filter_map(|id| player.el(id)).filter(|s| s.first_child().is_some());
+    let any = full.map(|select| select.set_text_content(None)).count() > 0;
+    strips::leave() || any
+}
+
 pub fn tab_changed() {
     if let Some(player) = PLAYER.with_borrow(|p| p.clone()) {
         player.update_visible();

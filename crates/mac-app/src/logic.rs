@@ -434,6 +434,7 @@ impl Logic for Page {
     fn frame(&mut self, doc: &mut BaseDocument) {
         dom::enter(doc, || {
             dom::free_replaced();
+            dom::collect();
             dom::run_frames();
             turn();
             dom::show_menus();
@@ -445,6 +446,9 @@ impl Logic for Page {
     }
     fn laid_out(&mut self, doc: &mut BaseDocument) -> bool {
         dom::enter(doc, page::laid_out)
+    }
+    fn at_rest(&mut self, doc: &mut BaseDocument) -> bool {
+        dom::enter(doc, page::at_rest)
     }
     fn moves(&mut self, doc: &mut BaseDocument) -> page::motion::Moves {
         dom::enter(doc, page::motion::moves)

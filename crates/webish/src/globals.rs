@@ -66,7 +66,7 @@ pub fn install(assets: Vec<PathBuf>) {
         }
         Ok(o)
     }));
-    w.set("ArrayBuffer", method(|_, a| Ok(JsValue::new(Kind::Buffer(std::rc::Rc::new(vec![0; arg(a, 0).number() as usize].into()))))));
+    w.set("ArrayBuffer", method(|_, a| Ok(JsValue::new(Kind::Buffer(crate::value::bytes(vec![0; arg(a, 0).number() as usize]))))));
     w.set("ResizeObserver", method(|_, a| {
         let (o, f) = (plain(), arg(a, 0));
         o.set("observe", method(move |t, a| {

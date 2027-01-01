@@ -101,7 +101,6 @@ html, body { overflow: hidden; }
   .graph-stage>.bar { grid-template-columns: minmax(max-content, 1fr) auto minmax(max-content, 1fr); }
   .graph-stage>.bar>:last-child { flex-wrap: nowrap; }
 }
-#roomList button.late { display: none; }
 /* The Room drawer's pictures are canvases here (`page/src/picture.rs`), which take the theme's colours from these. */
 #speakerMap canvas, #roomPreview canvas, #hpPreview canvas { border: 0 none; border-color: var(--pill-border) var(--line) var(--text-primary) var(--accent-pink); color: var(--text-secondary); }
 #speakerMap canvas { display: block; width: 100%; aspect-ratio: 328 / 172; }
