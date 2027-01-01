@@ -85,7 +85,7 @@ possible, below the targets. Simulated sound only, as before.
     a swipe keeps its direction, rows do not light up while they pass under the pointer (a click looks anew)
   - Menus: open 2-7 ms after the pointer has come from another one, before 121-126, the first one after 44; all drawn after 230 ms, before 920-1,000; closed after 180, before 300
   - Found on the way: a text that scrolls by itself went twice as far as it was scrolled, so that the licence's second half could not be read (`blitz-paint`)
-- [ ] **H9. Less memory and CPU** (N1 to N5 below; the owner asked for it with 0.4). Figures: `quick` build, simulated sound, MB. With all of 0.4's features the release build is where 0.3.1b was
+- [x] **H9. Less memory and CPU** (N1 to N5 below; the owner asked for it with 0.4). Figures: `quick` build, simulated sound, MB. With all of 0.4's features the release build is where 0.3.1b was
   (live 44 for 43, all opened 49 for 46, closed 33 for 38)
   - **Peaks were pictures, not data.** Stopped at the top of a room's generation (`PEAK=MB`; in the usability run also `STEP=NAME`): 60 of 123 MB pictures of the window, 12 the GPU's, 19 the generator's
   - **What dims the page under a dialog is a layer of its own** (`veil.rs`): one colour, and the dialog in pictures of its own on it. Nothing under it is drawn when it comes or goes.
@@ -93,17 +93,30 @@ possible, below the targets. Simulated sound only, as before.
   - **A border without width was drawn**, for every element, as large as the element ("border: 0 solid"): 226 of 1,639 commands, and for a dialog's frame the whole window was new. The picture without them is the
     same bit for bit. And a layer counts only as large as what is in it: one for `isolation` or an opacity was as large as the window
 
-      | At most | 0.3.1b | Now |
+      | MB, `release`, both versions by the same test on the same day | 0.3.1b | 0.4.0b |
       |---|---|---|
-      | A room is made (`ONLY=room`) | 126 | 94 |
-      | The settings open | 160 | 110 |
-      | The effects menu closes | 122 | 99 |
-      | Speakers moved apart | 121 | 105 |
-      | Spatial's stage turned | 147 | 148 |
+      | Live, graph / all was opened once | 46 / 56 | 48 / 53 |
+      | At most: a room is made | 115 | 96 |
+      | At most: the settings, the room panel, the effects menu open | 179, 164, 149 | 118, 86, 110 |
+      | Spatial plays, its stage in view / at most while it is turned | 98 / 166 | 79 / 162 |
+      | Closed | 50 | 48 |
+      | CPU open / with a room / hidden | 1.9 / 2.8 / 0.75% | 2.0 / 2.4 / 0.53% |
+      | The same in M instructions a second | 27.2 / 35.4 / 9.9 | 26.6 / 34.9 / 10.2 |
+
+  - **After long use (N2) it is as before**: the whole usability run ends at 65 MB (0.3.1b: 64), 16 above its start. Each journey by itself ends where it began (40-46), so it is what several of them leave
+    together, not found yet. The run has a folder to store in now (`main.rs`), as the app has: without one all downloaded rooms stayed in memory and were counted
+  - **The window server keeps the last pictures of a window** that is closed or wholly covered, 6 to 20 MB, and they are ours to pay for. They are found by their numbers (`IOSurfaceLookup`) and emptied
+    (`tiles::empty_old`). Tried and taken back: to hold on to every picture until it is free. Animations need some for longer, and 25 MB stayed
+  - **macOS's list of fonts** is made when a letter comes that the page's own do not have (`blitz-dom/src/letters.rs`): up to 0.2 s of each start and 1.3 MB less. `MYBRIR_ALL_FONTS=1` compares
+  - **CPU: both targets are missed, and the code is not why.** A reading of the spectrum costs a millisecond at the lowest clock, over a dozen small things: a third is Core Animation's own commit.
+    The sound thread is the convolution and little else. Blocks of 1,024 frames bring 0.13 points in the background, not 0.5: no way to 0.4% either (`BLOCK=playback LIVE=hidden`)
+  - Spatial: 10 MB of its own, twelve speakers' responses and 1.4 s of decoded sound, which halves the time of decoding. The rest is the open window
+  - Found by random use: the remove button of an Equalizer APO filter lay outside of its card; controls of the Auto EQ row lay over each other where a drawer left it little room
+  - **Seen, not done:** the hint of an empty field (`placeholder`: "Search rooms") is not drawn, in any version. `blitz-dom` does not know it
 
 ## Next, after 0.3.1b (written down at the owner's wish, 2027-01-01; not begun)
 
-0.3.1b is published as the latest release. All four CPU and memory targets below are still missed: see "Targets". What to do next comes from the usability test
+0.4.0b is the latest release. All four CPU and memory targets below are still missed: see "Targets". What to do next comes from the usability test
 (`MYBRIR_PART=usability`, 1.11): in this order, one at a time, by the rules of "Current work". Figures: `quick` build, simulated sound, M1. What counts as done is a proposal, not the owner's.
 
 - [ ] **N1. Record only what has changed.** (Since H8 elements that are the same are taken over; the figures here are from before that.) The whole page is recorded again for each frame, also if a button of 50 x 40 pixels fades. Instructions of a frame in millions, in the Effects menu:
@@ -116,12 +129,12 @@ possible, below the targets. Simulated sound only, as before.
 
       First try: keep the commands of parts that are clean (`blitz-paint`), and fill in menus only after something was done (`promise::doings`). Then see what is drawn
       in those 53 frames. Done when a frame with one fading button is below 5 M in all, and `drawn`, `motion` and `sweep` pass
-- [ ] **N2. Memory that stays after long use**: 57 MB at the start, 95 at the end of all journeys with nothing playing. Who holds it is not known yet: hold the last step
+- [ ] **N2. Memory that stays after long use** (figures with H9): 57 MB at the start, 95 at the end of all journeys with nothing playing. Who holds it is not known yet: hold the last step
       (`MallocStackLogging=lite`, `malloc_history`), then `tools/memory.py NEW OLD`. Done when the end is within 10 MB of the start
 - [ ] **N3. Peaks while it is used**: 100-190 MB, at most 214 while Spatial's stage is turned, 211 when Settings open. Known part: two whole pictures of the window (41 MB) when a dialog dims all
       of it. The rest is not looked at yet
 - [ ] **N4. Answers within 50 ms**: undo 51-64, the theme 57-69, back to the graph's page 46-65, the window in front again 41-57 (ms, over four runs)
-- [ ] **N5. Check boxes of the filters** (`peq-en-*`) are 11 points wide: a larger area to click, without another look
+- [x] **N5. Check boxes of the filters** (`peq-en-*`) are 11 points wide: a larger area to click, without another look (a label around each, 21 points)
 - [ ] **N6. With the owner**: live input with real sound after the changes of 0.3 and 0.3.1b (guard, convolver, effects folded with the window open), `kill -9`, Bluetooth, sleep, an hour of
       playing; the menu bar item by hand; a whole real download of the datasets
 
@@ -159,6 +172,8 @@ The look may now leave the web app's: `tests/mac-page-logic.py` still guards cur
 | CPU hidden / in the background | below 0.4% | 0.9% | 0.8% | 0.8-0.9%, 10 M instructions a second | **missed** |
 | CPU open, graph with playback spectrum at 60 fps | below 1% | 7% (2.4% at 10 fps) | 2.9% | 2.6-2.8%, with the room 2.7-3.6 | **missed** |
 | A new room, high / low resolution | as fast as possible | 32 / 14.5 ms | 16 / 12 ms | the same | |
+
+**0.4.0b** (2027-01-01): see the table in H9. The targets for CPU, for a room that is made and for Spatial are missed as before; the peaks are lower.
 
 0.3 and 0.3.1b by the same test on the same day, side by side. In percent the CPU has hardly changed, for the clock is lower where there is less to do; in instructions it is a third less.
 

@@ -100,6 +100,10 @@ fn taken_of(window: &objc2_app_kit::NSWindow) -> Option<CFRetained<CGImage>> {
 /// Our own window as the window server shows it: no permission needed for that.
 /// `MYBRIR_NO_PICTURES`: none, for they add 20 MB each to what is measured.
 pub fn shot(view: &PageView, path: &str) {
+    // `ONLY_PICTURE=NAME`: no others, for each of them takes 20 MB, which the app then shows as its own.
+    if std::env::var("ONLY_PICTURE").is_ok_and(|n| !path.contains(&n)) {
+        return;
+    }
     if std::env::var_os("MYBRIR_NO_PICTURES").is_some() {
         return;
     }
@@ -1564,6 +1568,14 @@ pub fn run(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated) {
                 let field = id("liveMeterRateSelect");
                 field.set("value", fps.as_str());
                 field.call("dispatchEvent", &[webish::dom::event("change", true)])
+            }).ok();
+            view.run();
+        }
+        // `BLOCK=playback`: 1,024 frames at a time.
+        if let Ok(block) = std::env::var("BLOCK") {
+            page(view, || {
+                id("liveLatencyHintSelect").set("value", block.as_str());
+                id("liveLatencyHintSelect").call("dispatchEvent", &[webish::dom::event("change", true)])
             }).ok();
             view.run();
         }

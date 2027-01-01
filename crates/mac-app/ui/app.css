@@ -356,11 +356,9 @@ input, textarea, #settingsLicenceText, .data-credits, [contenteditable] { user-s
 @media (min-width: 901px) and (max-width: 1180px) { #settingsSound { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 /* ---- Headphones: AutoEq's measurements, the third tab beside the graph (owner, 2027-01-01) ----
    Rows are 30 high, as `ROW` in `app/headphones.rs`; only those in sight exist. */
-/* Three tabs leave no room for a title in the middle of all: it has the middle of what they leave. */
-@media (min-width: 1024px) {
-  #app[data-tab="analyze"]>#sideDrawer>.drawer-head { grid-template-columns: auto minmax(0, 1fr); }
-  #app[data-tab="analyze"]>#sideDrawer>.drawer-head>h2 { text-align: center; }
-}
+/* Beside the three tabs all titles begin at the same place (owner, 2027-01-01), in narrow windows before the button that closes the drawer. */
+#app[data-tab="analyze"]>#sideDrawer>.drawer-head { grid-template-columns: auto minmax(0, 1fr) auto; }
+#app[data-tab="analyze"]>#sideDrawer>.drawer-head>h2 { text-align: left; }
 #headphonePanel:not([hidden]) { display: flex; flex-direction: column; height: 100%; }
 .hp-find { position: relative; flex-shrink: 0; }
 #hpSearch { padding-right: 30px; }

@@ -2,7 +2,7 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-blue.svg" alt="License: AGPL-3.0"></a>
-  <img src="https://img.shields.io/badge/version-0.3.1b-pink.svg" alt="Version 0.3.1b (beta)">
+  <img src="https://img.shields.io/badge/version-0.4.0b-pink.svg" alt="Version 0.4.0b (beta)">
   <img src="https://img.shields.io/badge/build-cargo%20%2B%20release.sh-dea584.svg" alt="Build: cargo, app.sh, release.sh">
   <img src="https://img.shields.io/badge/platform-macOS%20%C2%B7%20Apple%20silicon-lightgrey.svg" alt="Platform: macOS on Apple silicon">
   <img src="https://img.shields.io/badge/core-Rust%20%28NEON%29-orange.svg" alt="Rust engine with NEON SIMD">
@@ -22,9 +22,9 @@ A native macOS app that calibrates your headphones against speaker targets, synt
 ## Why it is fast and light
 
 - **Real-time DSP on Apple silicon:** the engine uses NEON in Rust, the convolution and EQ run on the audio thread with no allocation, locks or waiting, and one hour-long session without dropouts is the bar it is tested against.
-- **Light while it plays:** with live sound, the graph and meters open, the app measured **2.6–2.8% CPU and about 45 MB** on an M1 with meters and spectrum moving at the display's full rate (factory preset, simulated sound as restless as music); with the window hidden, **0.8–0.9% CPU** and about 30 MB. Opening every panel once adds about 12 MB; while you drag, scroll or switch pages it needs more for a moment.
+- **Light while it plays:** with live sound, the graph and meters open, the app measured **2.0–2.6% CPU and about 45 MB** on an M1 with meters and spectrum moving at the display's full rate (factory preset, simulated sound as restless as music); with the window hidden, **0.5–0.9% CPU** and about 30 MB. Opening every panel once adds about 5 MB; while you drag, switch pages or make a room it needs more for a moment.
 - **Quiet when idle:** nothing plays, no audio device is held, and the GPU is released a few seconds after the last frame.
-- **Metal drawing:** the page is painted by the GPU in tiles that change only where something moved: dragging an EQ node takes 12 ms a frame instead of 46 with Core Graphics.
+- **Metal drawing:** the page is painted by the GPU in tiles that change only where something moved: dragging an EQ node takes 12 ms a frame instead of 46 with Core Graphics. Lists glide in layers of their own, so that scrolling draws only the strip that comes into view.
 - **Room synthesis in a blink:** a new BRIR from 199 measured spaces takes about **16 ms** at high resolution on an M1, using threads, NEON and the GPU together.
 - **Sound that is checked, not promised:** every number above is reproduced by the gates in the repository; generated rooms match the upstream ASH-Toolset golden files within −80 dB and the DSP within −100 dB.
 
@@ -45,22 +45,28 @@ Honest status: the CPU targets and the first hour of playback are still open; se
 
 ## Analyze & calibrate
 
-- **One window:** the rail switches **Graph / Live / Spatial / MUSHRA**; the side panel holds the files, the room and the player bar at the bottom shows the track, transport, meters, DSP and limiter.
+<p align="center">
+  <img src="media/readme/headphones.png" alt="The Headphones tab on macOS: thousands of measured models on the left, the chosen one with its measurement and the diffuse field of its rig, the graph with the equalised response, and Auto EQ with strength and range" width="100%">
+</p>
+
+- **One window:** the rail switches **Graph / Capture / Spatial / MUSHRA**; the side panel holds the files, the room and the headphones, and the player bar at the bottom shows the track, transport, meters, DSP and limiter.
+- **6,815 headphone measurements** of 4,864 models by 22 reviewers, from [AutoEq](https://github.com/jaakkopasanen/AutoEq), built in and without a network. Each has the diffuse-field response of the very rig it was measured on taken out, so that models measured on different heads can be compared and equalised to the same speaker target.
 - **Speaker targets:** Olive et al. (default), Olive trained/untrained, Floyd Toole, Harman, Toole Fig. 13(a), Raw flat, −1 dB/oct tilt, drawn dashed with a shaded **±2.5 dB bounds band**.
-- **Draw your EQ** right on the curve (drag · Shift-drag = shelf · right-click a node = filter type or delete · wheel = Q), or let **Auto EQ** steer the broad tonal balance into the bounds while keeping narrow detail.
+- **Draw your EQ** right on the curve (drag · Shift-drag = shelf · right-click a node = filter type or delete · wheel = Q), or let **Auto EQ** do it: from a few broad filters to many narrow ones, and only between the frequencies you choose.
 - **15-band PEQ workbench**, Effects menu (add, change and move any effect, in sections), Summing for BRIR channels, and undo and redo.
 - **Four independent inputs:** headphone response · `.effetune_preset` · 4ch BRIR `.wav` · Equalizer APO `.txt`.
 - **Export:** EffeTune preset, APO `.txt` and 4ch BRIR WAV, plus graph PNG and CSV.
 
-## Live audio routing
+## Capture
 
-**Route the sound of any app through the full DSP chain in real time** and listen to the processed result on your headphones or DAC. Core Audio's process tap takes the sound of the app you choose, so no virtual driver is needed for stereo.
+**Route the sound of any app through the full DSP chain in real time** and listen to the processed result on your headphones or DAC. Core Audio's process tap takes the sound of the apps you choose, so no virtual driver is needed.
 
 <p align="center">
-  <img src="media/readme/live-tab.png" alt="MyBRIR on macOS: graph with the preset and a loaded 4ch BRIR, the target band, and the stereo level meters with clip light" width="100%">
+  <img src="media/readme/capture.png" alt="The Capture page on macOS: the sound that comes in as a waveform, red while it is recorded, and below it which apps are captured, the output, the behaviour and the sound engine" width="100%">
 </p>
 
-- **Any app → processed output:** pick the system's sound as input, your headphones as output; gain, a safety limiter and live meters sit beside the graph.
+- **All apps, only some, or all but some,** to the output macOS uses or to a fixed one. Or only listen in: the apps are heard as ever, and MyBRIR shows and records them.
+- **A recorder you can watch:** what comes in goes by as a waveform, left above and right below. FLAC, WAV, MP3, Opus or Vorbis; the last recording stays there and can be played from any place.
 - **Self-healing:** if a device is unplugged, the speakers are restored, and a guard process brings the sound back after a crash (`kill -9`) within a fraction of a second.
 - **Light and quiet:** the output device is opened only while something plays.
 
@@ -94,7 +100,7 @@ Look and feel (colourways that reach buttons, sliders and the graph, a backgroun
 
 ## Install
 
-1. Download `MyBRIR-0.3.1b-arm64.dmg` from the [v0.3.1b release](https://github.com/palipeli/MyBRIR/releases/tag/v0.3.1b) and check its SHA-256 checksum.
+1. Download `MyBRIR-0.4.0b-arm64.dmg` from the [v0.4.0b release](https://github.com/palipeli/MyBRIR/releases/tag/v0.4.0b) and check its SHA-256 checksum.
 2. Drag MyBRIR into Applications. The app is ad-hoc signed and not notarised: macOS asks for **Open Anyway** in System Settings the first time.
 3. The first time sound is routed, macOS asks for permission to capture the sound of other apps. Nothing is recorded unless you press record.
 
@@ -109,12 +115,12 @@ Requirements: an Apple silicon Mac. macOS 14.4 or later is assumed, not yet conf
 
 ## Status
 
-Version **0.3.1b** is a beta, tested with simulated sound. Verified so far: the graph, EQ, presets, undo, live sound, room synthesis and downloads, the Spatial player with JOC files (simulated output), and the window's full interface in both themes.
+Version **0.4.0b** is a beta, tested with simulated sound. Verified so far: the graph, EQ, presets, undo, the headphone measurements, capture and the recorder, room synthesis and downloads, the Spatial player with JOC files (simulated output), and the window's full interface in both themes and five window sizes.
 
 Still open, measured or to be measured on real hardware:
 
-- CPU below 0.4% in the background and below 1% with the graph open: 0.8–0.9% and 2.6–2.8% so far.
-- This version with real sound: live input, and the sound coming back after a crash.
+- CPU below 0.4% in the background and below 1% with the graph open: 0.5–0.9% and 2.0–2.6% so far.
+- This version with real sound: capture with chosen apps and a fixed output, and the sound coming back after a crash.
 - One hour of playback without dropouts, unplugging, Bluetooth and sleep.
 - The blind test end to end, and the first-run guide.
 
@@ -123,6 +129,7 @@ Still open, measured or to be measured on real hardware:
 MyBRIR for macOS is licensed under the **AGPL-3.0**, like the web app whose cores it shares.
 The web app is at [palipeli/pubicBRIReq](https://github.com/palipeli/pubicBRIReq) and is the reference for look, features and sound.
 
+Headphone measurements via [AutoEq](https://github.com/jaakkopasanen/AutoEq) by Jaakko Pasanen (MIT), made by the reviewers it names; what was measured of the rigs' diffuse fields is credited in the app.
 ASH-Toolset synthesis follows upstream by Shanon Pearce; SOFA/HRTF data via [sofacoustics.org](https://sofacoustics.org) and the ASH catalog labs; DSP semantics from EffeTune; speaker targets after Olive, Toole/Floyd and Harman.
 Object-audio decoding by [OpenJOC](https://github.com/chyinan/OpenJOC) (Apache-2.0).
 Limiter after the compressor of Chromium's Blink (BSD, notice in `crates/briq`).
