@@ -126,7 +126,7 @@ fn path(p: &BezPath, at: Affine) -> CFRetained<CGMutablePath> {
 }
 
 /// A surface's rows of pixels, for as long as `f` runs.
-fn pixels(s: &IOSurfaceRef, f: impl FnOnce(&mut [u32], usize)) {
+pub fn pixels(s: &IOSurfaceRef, f: impl FnOnce(&mut [u32], usize)) {
     // SAFETY: the memory is as large as the surface says, and ours between lock and unlock; four bytes a pixel, as `tiles::surface` makes them.
     unsafe {
         s.lock(IOSurfaceLockOptions(0), std::ptr::null_mut());
@@ -141,7 +141,7 @@ fn clear(s: &IOSurfaceRef) {
 }
 
 /// How much of a pixel lies in a piece with round ends, `wide` and `long` pixels large: in sixteenths.
-fn covered(x: usize, y: usize, wide: f32, long: f32) -> f32 {
+pub fn covered(x: usize, y: usize, wide: f32, long: f32) -> f32 {
     let r = wide.min(long) / 2.0;
     let inside = |x: f32, y: f32| {
         let (dx, dy) = ((r - x).max(x - (wide - r)).max(0.0), (r - y).max(y - (long - r)).max(0.0));

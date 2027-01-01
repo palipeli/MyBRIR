@@ -1,54 +1,79 @@
-//! What the menu of the menu bar's item has besides texts: rows with a slider, and a small spectrum with the
-//! levels of both sides. All of it is made when the menu opens and goes after it has closed.
+//! What the menu of the menu bar's item has besides macOS's own entries: the stack of effects, whose lines can be switched while the menu
+//! stays open, and a small spectrum with the levels of both sides. All of it is made when the menu opens and goes after it has closed.
 
-use std::{cell::Cell, ptr::NonNull};
+use std::cell::Cell;
 
 use mac_core::scope::Analyser;
-use objc2::{define_class, msg_send, rc::{Retained, Weak}, runtime::ProtocolObject, sel, DefinedClass, MainThreadMarker, MainThreadOnly};
+use objc2::{define_class, msg_send, rc::{Retained, Weak}, DefinedClass, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::*;
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{kCGColorSpaceSRGB, CGColorSpace};
 use objc2_foundation::*;
 use objc2_metal::*;
 use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer, CATransaction};
-use page::menubar::{Control, Row};
 
 use crate::menu::Menus;
 
-/// Where macOS begins the texts of a menu, and what it leaves at the right.
+/// Where macOS begins the texts of a menu and its check marks, what it leaves at the right, how high its entries are, and by how much one
+/// that belongs to another is moved.
 pub const TEXT: f64 = 24.0;
+const MARK: f64 = 8.0;
 const RIGHT: f64 = 14.0;
-pub const WIDTH: f64 = 300.0;
-const ROW: f64 = 24.0;
-const LABEL: f64 = 72.0;
-const VALUE: f64 = 56.0;
-const GAP: f64 = 8.0;
+const LINE: f64 = 22.0;
+const INDENT: f64 = 13.0;
+/// It gets wider with the longest name.
+pub const WIDTH: f64 = 230.0;
 
 fn rect(x: f64, y: f64, w: f64, h: f64) -> CGRect {
     CGRect { origin: CGPoint { x, y }, size: CGSize { width: w, height: h } }
 }
 
+pub struct Place {
+    menus: Weak<Menus>,
+    /// Which line of the stack.
+    at: usize,
+    pressed: Cell<bool>,
+}
+
 define_class!(
-    // SAFETY: NSSlider's rules for subclasses are kept: `mouseDown:` calls the original.
-    #[unsafe(super(NSSlider))]
+    // SAFETY: NSView has no rules for a subclass that only hears the mouse.
+    #[unsafe(super(NSView))]
     #[thread_kind = MainThreadOnly]
-    #[ivars = Weak<Menus>]
-    pub struct Slider;
+    #[ivars = Place]
+    pub struct Line;
 
-    unsafe impl NSObjectProtocol for Slider {}
+    unsafe impl NSObjectProtocol for Line {}
 
-    impl Slider {
-        /// Follows the pointer until it is let go: one step to undo.
+    impl Line {
+        /// Not only when it is let go: that is a tenth of a second later.
         #[unsafe(method(mouseDown:))]
-        fn pressed(&self, e: &NSEvent) {
-            // SAFETY: the original with its own argument.
-            let _: () = unsafe { msg_send![super(self), mouseDown: e] };
-            if let Some(m) = self.ivars().load() {
-                m.held(false);
+        fn down(&self, _: &NSEvent) {
+            self.ivars().pressed.set(true);
+            self.switch();
+        }
+        /// The pointer may have been pressed on the menu bar, and let go here.
+        #[unsafe(method(mouseUp:))]
+        fn up(&self, _: &NSEvent) {
+            if !self.ivars().pressed.replace(false) {
+                self.switch();
             }
+        }
+        /// VoiceOver.
+        #[unsafe(method(accessibilityPerformPress))]
+        fn press(&self) -> bool {
+            self.switch();
+            true
         }
     }
 );
+
+impl Line {
+    fn switch(&self) {
+        if let Some(m) = self.ivars().menus.load() {
+            m.switch(self.ivars().at);
+        }
+    }
+}
 
 fn label(mtm: MainThreadMarker, text: &str, font: &NSFont, frame: CGRect) -> Retained<NSTextField> {
     let l = NSTextField::labelWithString(&NSString::from_str(text), mtm);
@@ -68,118 +93,123 @@ fn plate(mtm: MainThreadMarker, frame: CGRect, colour: &NSColor, radius: f64) ->
     b
 }
 
-pub struct SliderRow {
-    pub control: Control,
-    pub view: Retained<NSView>,
-    pub slider: Retained<Slider>,
-    /// Only the volume's: sound on or off.
-    pub mute: Option<Retained<NSButton>>,
-    /// What its button shows.
-    shown: Cell<Option<bool>>,
-    value: Retained<NSTextField>,
-    lit: Retained<NSBox>,
-    /// What an arrow key changes.
-    pub step: f64,
+/// What a line of the stack switches.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum What {
+    /// By its number in the preset.
+    Effect(usize),
+    /// All of them, on or off.
+    All(bool),
 }
 
-impl SliderRow {
-    /// `menus` has the actions `slid:` and `toggleMute:`.
-    pub fn new(row: &Row, tag: isize, menus: &Menus) -> SliderRow {
-        let mtm = menus.mtm();
-        let size = NSFont::systemFontSize();
-        let view = NSView::initWithFrame(mtm.alloc(), rect(0.0, 0.0, WIDTH, ROW));
+/// An entry as macOS draws its own, but a click does not close the menu.
+pub struct StackRow {
+    pub what: What,
+    pub view: Retained<Line>,
+    name: Retained<NSTextField>,
+    mark: Option<Retained<NSImageView>>,
+    /// It is on, and its section, too.
+    now: Cell<(bool, bool)>,
+    lit: Cell<bool>,
+}
+
+/// The check mark, one for all lines.
+pub fn check_mark() -> Option<Retained<NSImage>> {
+    let i = NSImage::imageWithSystemSymbolName_accessibilityDescription(ns_string!("checkmark"), None)?;
+    // SAFETY: a constant of the framework.
+    i.imageWithSymbolConfiguration(&NSImageSymbolConfiguration::configurationWithPointSize_weight(11.0, unsafe { NSFontWeightBold }))
+}
+
+/// Under the line where the pointer or the arrow keys are: one, which goes from line to line.
+pub fn light(mtm: MainThreadMarker) -> Retained<NSBox> {
+    let b = plate(mtm, rect(5.0, 0.0, WIDTH - 10.0, LINE), &NSColor::selectedContentBackgroundColor(), 5.0);
+    b.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
+    b
+}
+
+impl StackRow {
+    /// `at`: which line it is, for `Menus::switch`. `mark`: as `check_mark` makes it.
+    pub fn new(mtm: MainThreadMarker, title: &str, what: What, inside: bool, at: usize, menus: &Menus, mark: Option<&NSImage>) -> StackRow {
+        let left = if inside { INDENT } else { 0.0 };
+        let view = Line::alloc(mtm).set_ivars(Place { menus: Weak::from(menus), at, pressed: Cell::new(false) });
+        // SAFETY: NSView's initializer.
+        let view: Retained<Line> = unsafe { msg_send![super(view), initWithFrame: rect(0.0, 0.0, WIDTH, LINE)] };
         view.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
-        let lit = plate(mtm, rect(5.0, 0.0, WIDTH - 10.0, ROW), &NSColor::quaternaryLabelColor(), 4.0);
-        lit.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
-        lit.setHidden(true);
+        let from = TEXT + left;
         // A label's text begins 2 points into its frame.
-        let name = label(mtm, row.label, &NSFont::menuFontOfSize(size), rect(TEXT - 2.0, 4.0, LABEL + 2.0, 16.0));
-        // SAFETY: a constant of the framework.
-        let value = label(mtm, &row.text, &NSFont::monospacedDigitSystemFontOfSize_weight(size, unsafe { NSFontWeightRegular }), rect(WIDTH - RIGHT - VALUE, 4.0, VALUE + 2.0, 16.0));
-        value.setAlignment(NSTextAlignment::Right);
-        value.setTextColor(Some(&NSColor::secondaryLabelColor()));
-        value.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinXMargin);
-        let slider = Slider::alloc(mtm).set_ivars(Weak::from(menus));
-        let from = TEXT + LABEL + GAP;
-        // SAFETY: NSSlider's initializer; the target has the action.
-        let slider: Retained<Slider> = unsafe { msg_send![super(slider), initWithFrame: rect(from, 2.0, WIDTH - RIGHT - VALUE - GAP - from, 20.0)] };
-        slider.setControlSize(NSControlSize::Small);
-        slider.setMinValue(row.range[0]);
-        slider.setMaxValue(row.range[1]);
-        slider.setDoubleValue(row.value);
-        slider.setContinuous(true);
-        slider.setEnabled(row.on);
-        slider.setTag(tag);
-        slider.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
-        // SAFETY: as above.
-        unsafe {
-            slider.setTarget(Some(menus));
-            slider.setAction(Some(sel!(slid:)));
-        }
-        slider.setAccessibilityLabel(Some(&NSString::from_str(row.label)));
-        slider.setAccessibilityValueDescription(Some(&NSString::from_str(&row.text)));
-        if !row.on {
-            name.setTextColor(Some(&NSColor::disabledControlTextColor()));
-            value.setTextColor(Some(&NSColor::disabledControlTextColor()));
-        }
-        // The slider says it all to VoiceOver.
+        let name = label(mtm, title, &NSFont::menuFontOfSize(0.0), rect(from - 2.0, 3.0, WIDTH - RIGHT - from + 2.0, 16.0));
+        name.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
+        name.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
         name.setAccessibilityElement(false);
-        value.setAccessibilityElement(false);
-        let mute = (row.control == Control::Volume).then(|| {
-            // Where the other entries have their check mark.
-            let b = NSButton::initWithFrame(mtm.alloc(), rect(4.0, 2.0, TEXT - 5.0, 20.0));
-            b.setBordered(false);
-            b.setImagePosition(NSCellImagePosition::ImageOnly);
-            // SAFETY: as above.
-            unsafe {
-                b.setTarget(Some(menus));
-                b.setAction(Some(sel!(toggleMute:)));
-            }
-            b
-        });
-        view.addSubview(&lit);
         view.addSubview(&name);
-        view.addSubview(&slider);
-        view.addSubview(&value);
-        if let Some(b) = &mute {
-            view.addSubview(b);
-        }
-        SliderRow { control: row.control, view, slider, mute, shown: Cell::new(None), value, lit, step: row.range[2] }
+        let mark = mark.filter(|_| matches!(what, What::Effect(_))).map(|i| {
+            let m = NSImageView::imageViewWithImage(i, mtm);
+            m.setFrame(rect(MARK + left, 4.0, 14.0, 14.0));
+            m.setAccessibilityElement(false);
+            view.addSubview(&m);
+            m
+        });
+        view.setAccessibilityElement(true);
+        // SAFETY: constants of the framework.
+        view.setAccessibilityRole(Some(unsafe { if mark.is_some() { NSAccessibilityCheckBoxRole } else { NSAccessibilityButtonRole } }));
+        view.setAccessibilityLabel(Some(&NSString::from_str(title)));
+        StackRow { what, view, name, mark, now: Cell::new((false, true)), lit: Cell::new(false) }
     }
 
-    pub fn read(&self, text: &str) {
-        let text = NSString::from_str(text);
-        if *self.value.stringValue() == *text {
-            return;
-        }
-        self.value.setStringValue(&text);
-        self.slider.setAccessibilityValueDescription(Some(&text));
+    /// How wide the menu has to be for it.
+    pub fn wide(&self) -> f64 {
+        self.name.frame().origin.x + self.name.intrinsicContentSize().width + RIGHT
     }
 
-    pub fn light(&self, on: bool) {
-        self.lit.setHidden(!on);
+    fn paint(&self) {
+        let (on, counts) = self.now.get();
+        // Of an effect whose section is off nothing is heard, whatever its own mark says.
+        let colour = if self.lit.get() { NSColor::selectedMenuItemTextColor() } else if counts { NSColor::labelColor() } else { NSColor::tertiaryLabelColor() };
+        self.name.setTextColor(Some(&colour));
+        if let Some(m) = &self.mark {
+            m.setContentTintColor(Some(&colour));
+            m.setHidden(!on);
+        }
     }
 
-    pub fn muted(&self, on: bool) {
-        let Some(b) = &self.mute else { return };
-        if self.shown.replace(Some(on)) == Some(on) {
-            return;
+    /// Whether it is on, and its section, too.
+    pub fn set(&self, on: bool, counts: bool) {
+        if self.now.replace((on, counts)) != (on, counts) {
+            self.paint();
+            // SAFETY: a number is what a check box has.
+            unsafe { self.view.setAccessibilityValue(Some(&NSNumber::new_bool(on))) };
         }
-        let (sign, what) = if on { ("speaker.slash.fill", "Unmute") } else { ("speaker.wave.2.fill", "Mute") };
-        let what = NSString::from_str(what);
-        if let Some(i) = NSImage::imageWithSystemSymbolName_accessibilityDescription(&NSString::from_str(sign), Some(&what)) {
-            // SAFETY: a constant of the framework.
-            let small = NSImageSymbolConfiguration::configurationWithPointSize_weight(10.0, unsafe { NSFontWeightRegular });
-            b.setImage(i.imageWithSymbolConfiguration(&small).as_deref());
+    }
+
+    /// Before it is shown for the first time.
+    pub fn begin(&self, on: bool, counts: bool) {
+        self.now.set((on, counts));
+        self.paint();
+        // SAFETY: as above.
+        unsafe { self.view.setAccessibilityValue(Some(&NSNumber::new_bool(on))) };
+    }
+
+    pub fn light(&self, plate: Option<&NSBox>) {
+        if self.lit.replace(plate.is_some()) != plate.is_some() {
+            self.paint();
         }
-        let tint = if on { NSColor::systemRedColor() } else { NSColor::secondaryLabelColor() };
-        b.setContentTintColor(Some(&tint));
-        b.setAccessibilityLabel(Some(&what));
+        if let Some(p) = plate {
+            let mut f = p.frame();
+            f.size.width = self.view.bounds().size.width - 10.0;
+            p.setFrame(f);
+            self.view.addSubview_positioned_relativeTo(p, NSWindowOrderingMode::Below, None);
+        }
+    }
+
+    /// For checks: on, heard, under the pointer.
+    pub fn state(&self) -> (bool, bool, bool) {
+        (self.now.get().0, self.now.get().1, self.lit.get())
     }
 }
 
-const BARS: usize = 44;
-/// Enough for bars that wide, and a fourth of the page's.
+/// Broad ones: half an octave each. Fewer say as much in so small a picture (owner, 2027-01-01).
+const BARS: usize = 20;
+/// Enough for the lowest of them, and a fourth of the page's.
 const POINTS: usize = 2048;
 const LOW: f32 = 30.0;
 const HIGH: f32 = 18000.0;
@@ -221,7 +251,7 @@ struct Reader {
 pub struct Meter {
     pub view: Retained<NSView>,
     /// `None`: it could not be made, which was said.
-    gpu: Option<Gpu>,
+    board: Option<Board>,
     reader: Option<Reader>,
     high: [f32; BARS],
     level: [f32; 2],
@@ -252,13 +282,13 @@ impl Meter {
             track.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
             view.addSubview(&track);
         }
-        let gpu = Gpu::new(accent).map_err(|e| eprintln!("the menu's meter: {e}")).ok();
-        if let (Some(g), Some(layer)) = (&gpu, view.layer()) {
+        let board = Board::new(accent).map_err(|e| eprintln!("the menu's meter: {e}")).ok();
+        if let (Some(b), Some(layer)) = (&board, view.layer()) {
             // Over the tracks, which are views.
-            g.layer.setZPosition(1.0);
-            layer.addSublayer(&g.layer);
+            b.layer.setZPosition(1.0);
+            layer.addSublayer(&b.layer);
         }
-        let mut m = Meter { view, gpu, reader: None, high: [0.0; BARS], level: [0.0; 2], rests: true };
+        let mut m = Meter { view, board, reader: None, high: [0.0; BARS], level: [0.0; 2], rests: true };
         m.draw();
         m
     }
@@ -292,9 +322,9 @@ impl Meter {
     }
 
     fn draw(&mut self) {
-        let Some(gpu) = &mut self.gpu else { return };
+        let Some(board) = &self.board else { return };
         let wide = self.view.bounds().size.width - TEXT - RIGHT;
-        gpu.fit(rect(TEXT, LOWEST, wide, DRAWN));
+        board.fit(rect(TEXT, LOWEST, wide, DRAWN));
         let (wide, scale) = ((wide * SCALE) as f32, SCALE as f32);
         // At rest a line of dots.
         let (step, room) = ((wide + 2.0 * scale) / BARS as f32, (SPECTRUM - 1.0) as f32);
@@ -303,49 +333,41 @@ impl Meter {
             [from, ((SIDES[0] - LOWEST + 11.0) * SCALE) as f32, ((i + 1) as f32 * step).round() - from - 2.0 * scale, scale * (1.0 + room * self.high[i])]
         };
         let side = |i: usize| [0.0, ((SIDES[i] - LOWEST) * SCALE) as f32, wide * self.level[i], TRACK as f32 * scale];
-        let shapes: [[f32; 4]; BARS + 2] = std::array::from_fn(|i| if i < BARS { bar(i) } else { side(i - BARS) });
-        gpu.draw(&shapes);
+        let plates: [Plate; BARS + 2] = std::array::from_fn(|i| if i < BARS { (bar(i), false) } else { (side(i - BARS), true) });
+        if let Err(e) = board.draw(&plates) {
+            eprintln!("the menu's meter: {e}");
+            self.board = None;
+        }
     }
 }
 
-/// The meter's own small picture. With Core Animation's shapes or layers each look is a transaction that costs the window
-/// server ten times as much as it costs to show this (figures in AGENTS.md).
-struct Gpu {
+/// The meter's own small picture. With Core Animation's shapes or layers each look is a transaction that costs the window server ten times as
+/// much as it costs to show one of Metal's pictures (figures in AGENTS.md). Nothing is drawn by the GPU: some dozen rectangles are written
+/// into the picture's memory, which both share, faster than a command for them is made, and there is no shader to compile when the menu opens.
+struct Board {
     layer: Retained<CAMetalLayer>,
-    queue: Retained<ProtocolObject<dyn MTLCommandQueue>>,
-    pipeline: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
-    pass: Retained<MTLRenderPassDescriptor>,
-    colour: [f32; 4],
+    /// As the window server takes it: blue, green, red, alpha.
+    colour: [u8; 4],
 }
 
-impl Gpu {
-    fn new(accent: [u8; 3]) -> Result<Gpu, String> {
-        let device = MTLCreateSystemDefaultDevice().ok_or("there is no GPU")?;
-        // macOS keeps what it has compiled.
-        let library = device.newLibraryWithSource_options_error(&NSString::from_str(include_str!("menu.metal")), None).map_err(|e| e.localizedDescription().to_string())?;
-        let how = MTLRenderPipelineDescriptor::new();
-        how.setVertexFunction(library.newFunctionWithName(ns_string!("shape")).as_deref());
-        how.setFragmentFunction(library.newFunctionWithName(ns_string!("colour")).as_deref());
-        // SAFETY: the first of eight.
-        unsafe { how.colorAttachments().objectAtIndexedSubscript(0) }.setPixelFormat(MTLPixelFormat::BGRA8Unorm);
-        let pipeline = device.newRenderPipelineStateWithDescriptor_error(&how).map_err(|e| e.localizedDescription().to_string())?;
+/// A filled rectangle with its lower left corner, in pixels from below; `round`: at its ends.
+type Plate = ([f32; 4], bool);
+
+impl Board {
+    fn new(accent: [u8; 3]) -> Result<Board, String> {
         let layer = CAMetalLayer::new();
-        layer.setDevice(Some(&device));
+        layer.setDevice(Some(&*MTLCreateSystemDefaultDevice().ok_or("there is no GPU")?));
         layer.setPixelFormat(MTLPixelFormat::BGRA8Unorm);
+        // We write into it ourselves.
+        layer.setFramebufferOnly(false);
         // SAFETY: a constant of the framework.
         layer.setColorspace(CGColorSpace::with_name(Some(unsafe { kCGColorSpaceSRGB })).as_deref());
         layer.setOpaque(false);
         layer.setContentsScale(SCALE);
-        layer.setMaximumDrawableCount(2);
-        let pass = MTLRenderPassDescriptor::new();
-        // SAFETY: as above.
-        let to = unsafe { pass.colorAttachments().objectAtIndexedSubscript(0) };
-        to.setLoadAction(MTLLoadAction::Clear);
-        to.setStoreAction(MTLStoreAction::Store);
-        // Else it is black: Metal's own is not transparent.
-        to.setClearColor(MTLClearColor { red: 0.0, green: 0.0, blue: 0.0, alpha: 0.0 });
-        let [r, g, b] = accent.map(|x| x as f32 / 255.0);
-        Ok(Gpu { layer, queue: device.newCommandQueue().ok_or("no command queue")?, pipeline, pass, colour: [r, g, b, 1.0] })
+        // One is shown, one waits for the display, and one is free: with two the menu stood still for 2 ms at each look.
+        layer.setMaximumDrawableCount(3);
+        let [r, g, b] = accent;
+        Ok(Board { layer, colour: [b, g, r, 255] })
     }
 
     /// The menu can be wider than what we ask for.
@@ -354,35 +376,40 @@ impl Gpu {
             CATransaction::begin();
             CATransaction::setDisableActions(true);
             self.layer.setFrame(frame);
-            self.layer.setDrawableSize(CGSize { width: frame.size.width * SCALE, height: frame.size.height * SCALE });
+            self.layer.setDrawableSize(CGSize { width: (frame.size.width * SCALE).round(), height: (frame.size.height * SCALE).round() });
             CATransaction::commit();
         }
     }
 
-    fn draw(&self, shapes: &[[f32; 4]; BARS + 2]) {
+    fn draw(&self, plates: &[Plate]) -> Result<(), String> {
         // None while the last ones still wait to be shown: the next look comes soon.
-        let Some(picture) = self.layer.nextDrawable() else { return };
-        // SAFETY: as above.
-        let to = unsafe { self.pass.colorAttachments().objectAtIndexedSubscript(0) };
-        to.setTexture(Some(&picture.texture()));
-        let size = self.layer.drawableSize();
-        let size = [size.width as f32, size.height as f32, BARS as f32, 0.0];
-        if let Some(b) = self.queue.commandBuffer() {
-            if let Some(e) = b.renderCommandEncoderWithDescriptor(&self.pass) {
-                e.setRenderPipelineState(&self.pipeline);
-                // SAFETY: the shaders read just these numbers, and Metal copies them.
-                unsafe {
-                    e.setVertexBytes_length_atIndex(NonNull::from(shapes).cast(), size_of_val(shapes), 0);
-                    e.setVertexBytes_length_atIndex(NonNull::from(&size).cast(), size_of_val(&size), 1);
-                    e.setFragmentBytes_length_atIndex(NonNull::from(&self.colour).cast(), size_of_val(&self.colour), 0);
-                    e.drawPrimitives_vertexStart_vertexCount_instanceCount(MTLPrimitiveType::TriangleStrip, 0, 4, shapes.len());
-                }
-                e.endEncoding();
+        let Some(picture) = self.layer.nextDrawable() else { return Ok(()) };
+        let surface = picture.texture().iosurface().ok_or("the picture has no memory of its own")?;
+        crate::live::pixels(&surface, |to, row| {
+            to.fill(0);
+            plates.iter().for_each(|(r, round)| fill(to, row, *r, *round, self.colour));
+        });
+        picture.present();
+        Ok(())
+    }
+}
+
+/// Writes a rectangle over nothing else. Its edges lie between pixels; the ends may be round.
+fn fill(to: &mut [u32], row: usize, [x, y, w, h]: [f32; 4], round: bool, colour: [u8; 4]) {
+    let high = to.len() / row;
+    let (left, right) = ((x.round().max(0.0) as usize).min(row), ((x + w).round().max(0.0) as usize).min(row));
+    let (low, top) = (y.round().max(0.0) as usize, ((y + h).round().max(0.0) as usize).min(high));
+    let (wide, tall, whole) = (right.saturating_sub(left), top.saturating_sub(low), u32::from_le_bytes(colour));
+    for n in 0..tall {
+        let line = &mut to[(high - 1 - low - n) * row..][left..right];
+        line.fill(whole);
+        if round {
+            let ends = tall.div_ceil(2).min(wide);
+            for i in (0..ends).chain(wide - ends..wide) {
+                let share = crate::live::covered(i, n, wide as f32, tall as f32);
+                line[i] = u32::from_le_bytes(colour.map(|c| (c as f32 * share).round() as u8));
             }
-            b.presentDrawable(ProtocolObject::from_ref(&*picture));
-            b.commit();
         }
-        to.setTexture(None);
     }
 }
 

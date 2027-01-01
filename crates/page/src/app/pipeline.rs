@@ -490,18 +490,31 @@ pub(super) fn set_value(i: usize, key: &str, value: J) {
     calc::recalculate(false);
 }
 
-pub(super) fn toggle(i: usize, on: bool) {
-    let Some(stage) = stage_at(i) else { return };
-    stage.set("enabled", on);
-    let name = stage.str("name");
-    if name == "IR Reverb" && state().bool("brirLoaded") {
+fn toggle(i: usize, on: bool) {
+    set_on(Some(i), on);
+    show_switched(Some(i), false);
+}
+
+/// Switches a stage, or all of them, in the preset alone. Off, the sections stay as they are: each stage is off by itself.
+pub(super) fn set_on(which: Option<usize>, on: bool) {
+    let all = state().at("preset.pipeline");
+    for (_, stage) in all.iter().enumerate().filter(|(i, s)| which.map_or(on || s.str("name") != "Section", |w| w == *i)) {
+        stage.set("enabled", on);
+    }
+}
+
+/// The page after that. `heard`: the sound has it already.
+pub(super) fn show_switched(which: Option<usize>, heard: bool) {
+    let stage = which.and_then(stage_at);
+    let name = stage.as_ref().map(|s| s.str("name")).unwrap_or_default();
+    if (name == "IR Reverb" || which.is_none()) && state().bool("brirLoaded") {
         brir::analyze();
     }
     render();
-    if name == "Section" || is_peq(&stage) {
+    if which.is_none() || name == "Section" || stage.is_some_and(|s| is_peq(&s)) {
         keep_scroll(render_workbench);
     }
-    calc::recalculate(false);
+    calc::recalculate(heard);
 }
 
 fn add(kind: &str) {
@@ -568,16 +581,10 @@ fn add_peq() {
 }
 
 fn enable_all(on: bool) {
-    let pipeline = state().at("preset.pipeline");
-    if !pipeline.truthy() {
-        return;
+    if state().at("preset.pipeline").truthy() {
+        set_on(None, on);
+        show_switched(None, false);
     }
-    for stage in pipeline.iter().filter(|s| on || s.str("name") != "Section") {
-        stage.set("enabled", on);
-    }
-    render();
-    render_workbench();
-    calc::recalculate(false);
 }
 
 // ---- the template ----

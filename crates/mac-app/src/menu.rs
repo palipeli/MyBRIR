@@ -1,6 +1,7 @@
-//! The menu bar: the app's own menu, and an item that is there while the window is closed. Its entries press the
-//! page's buttons and move its controls. They are made when it is opened and go after it has closed: at rest it
-//! costs nothing. What is drawn in it (`menu_views.rs`) moves only while it is open and something plays.
+//! The menu bar: the app's own menu, and an item that is there while the window is closed: a small spectrum, the presets, and all effects of
+//! the stack, which are switched without closing it (owner, 2027-01-01: no sliders, and nothing that needs the window anyway). The entries
+//! are made when it is opened and go after it has closed: at rest it costs nothing. What is drawn in it (`menu_views.rs`) moves only while
+//! it is open and something plays.
 
 use std::{cell::{Cell, RefCell}, time::Instant};
 
@@ -9,23 +10,24 @@ use objc2::{define_class, msg_send, AnyThread, rc::Retained, runtime::{ProtocolO
 use objc2_app_kit::*;
 use objc2_core_foundation::{CFRetained, CFRunLoop, CFRunLoopActivity, CFRunLoopObserver};
 use objc2_foundation::*;
+use objc2_quartz_core::CATransaction;
 use page::menubar as bar;
 use webish::dom;
 
-use crate::{menu_views::{Meter, Slider, SliderRow}, window::PageView};
+use crate::{menu_views::{check_mark, light, Meter, StackRow, What, WIDTH}, window::PageView};
 
 /// Seconds between two looks at what plays, and while nothing does.
-const FAST: f64 = 1.0 / 20.0;
+const FAST: f64 = 1.0 / 15.0;
 const SLOW: f64 = 0.5;
 
 /// What exists only while the menu is open.
 struct Open {
     status: Retained<NSMenuItem>,
-    toggles: [Retained<NSMenuItem>; 4],
-    rows: Vec<(Retained<NSMenuItem>, SliderRow)>,
+    rows: Vec<(Retained<NSMenuItem>, StackRow)>,
     meter: Meter,
-    /// The row under the pointer, or where the arrow keys are.
+    /// The line under the pointer, or where the arrow keys are, and what shows that.
     lit: Option<usize>,
+    light: Retained<NSBox>,
 }
 
 pub struct State {
@@ -34,9 +36,6 @@ pub struct State {
     open: RefCell<Option<Open>>,
     timer: RefCell<Option<Retained<NSTimer>>>,
     keys: RefCell<Option<CFRetained<CFRunLoopObserver>>>,
-    /// A slider is being dragged.
-    held: Cell<bool>,
-    pretended: Cell<bool>,
     looked: Cell<Option<Instant>>,
     looks: Cell<u32>,
     /// Counts openings, so that what an older one left to do is not done to a newer one.
@@ -90,54 +89,11 @@ define_class!(
             self.show();
             self.act(bar::show_settings);
         }
-        #[unsafe(method(toggleLive:))]
-        fn toggle_live(&self, _: Option<&NSMenuItem>) {
-            self.act(bar::toggle_live);
-        }
-        #[unsafe(method(toggleDsp:))]
-        fn toggle_dsp(&self, _: Option<&NSMenuItem>) {
-            self.act(bar::toggle_dsp);
-        }
-        #[unsafe(method(toggleLimiter:))]
-        fn toggle_limiter(&self, _: Option<&NSMenuItem>) {
-            self.act(bar::toggle_limiter);
-        }
-        /// Of the entry, and of the button by the volume.
-        #[unsafe(method(toggleMute:))]
-        fn toggle_mute(&self, _: Option<&NSObject>) {
-            self.act(bar::toggle_mute);
-        }
-        #[unsafe(method(slid:))]
-        fn slid(&self, slider: &Slider) {
-            self.slide(slider.tag() as usize, slider.doubleValue());
-        }
         #[unsafe(method(choosePreset:))]
         fn choose_preset(&self, item: &NSMenuItem) {
             // SAFETY: `entries` gives strings only.
             let id = unsafe { item.representedObject() }.and_then(|o| o.downcast::<NSString>().ok()).map_or(String::new(), |s| s.to_string());
             self.act(|| bar::load_preset(&id));
-        }
-        #[unsafe(method(toggleEffect:))]
-        fn toggle_effect(&self, item: &NSMenuItem) {
-            self.act(|| bar::set_effect(item.tag() as usize, item.state() != NSControlStateValueOn));
-        }
-        #[unsafe(method(allEffects:))]
-        fn all_effects(&self, item: &NSMenuItem) {
-            self.act(|| bar::all_effects(item.tag() == 1));
-        }
-        #[unsafe(method(showRooms:))]
-        fn show_rooms(&self, _: Option<&NSMenuItem>) {
-            self.show();
-            self.act(bar::show_rooms);
-        }
-        #[unsafe(method(askForRoom:))]
-        fn ask_for_room(&self, _: Option<&NSMenuItem>) {
-            self.show();
-            self.act(bar::ask_for_room);
-        }
-        #[unsafe(method(unloadRoom:))]
-        fn unload_room(&self, _: Option<&NSMenuItem>) {
-            self.act(bar::unload_room);
         }
     }
 );
@@ -151,7 +107,7 @@ fn mark(on: bool) -> NSControlStateValue {
     if on { NSControlStateValueOn } else { NSControlStateValueOff }
 }
 
-/// macOS gives the marks a column only while there is one, and all texts would move when the last one goes.
+/// macOS gives the marks a column only if an entry of its own has one: its texts are to begin where those of the effects do.
 pub fn keep_column(i: &NSMenuItem) {
     i.setOffStateImage(Some(&NSImage::initWithSize(NSImage::alloc(), NSSize { width: 13.0, height: 13.0 })));
 }
@@ -180,39 +136,19 @@ impl Menus {
         self.sync();
     }
 
-    /// A drag begins or ends: one step to undo.
-    pub fn held(&self, on: bool) {
-        if !on && self.pressed() {
-            return;
-        }
-        if self.ivars().held.replace(on) != on {
-            self.page(if on { bar::begins } else { bar::ends });
-        }
-    }
-
-    fn pressed(&self) -> bool {
-        self.ivars().pretended.get() || NSEvent::pressedMouseButtons() & 1 != 0
-    }
-
-    /// For checks: the pointer's button is held down.
-    pub fn pretend(&self, on: bool) {
-        self.ivars().pretended.set(on);
-    }
-
-    /// The slider of row `at` has this value now.
-    pub fn slide(&self, at: usize, value: f64) {
-        let Some(control) = self.ivars().open.borrow().as_ref().and_then(|o| o.rows.get(at)).map(|r| r.1.control) else { return };
-        self.held(true);
-        let text = self.page(|| bar::set(control, value));
-        // At once by key, wheel or VoiceOver, else when the pointer lets go.
-        self.held(false);
+    /// The line `at` of the stack was clicked. First what is heard and the marks, then the page, which takes longer. The menu stays open.
+    pub fn switch(&self, at: usize) {
+        let Some((what, on)) = self.ivars().open.borrow().as_ref().and_then(|o| o.rows.get(at)).map(|r| (r.1.what, r.1.state().0)) else { return };
+        let (which, to) = match what {
+            What::Effect(i) => (Some(i), !on),
+            What::All(to) => (None, to),
+        };
+        self.page(|| bar::switch(which, to));
+        self.sync();
+        // On the screen now, not when all is done.
+        CATransaction::flush();
+        self.page(|| bar::switched(which));
         self.ivars().view.run();
-        if let Some(o) = &*self.ivars().open.borrow() {
-            o.rows[at].1.read(&text);
-        }
-        if control == bar::Control::Volume {
-            self.sync();
-        }
     }
 
     /// The marks and the first line follow the page.
@@ -221,44 +157,49 @@ impl Menus {
         if s.open.borrow().is_none() {
             return;
         }
-        let (m, volume) = self.page(|| (bar::marks(), bar::rows().into_iter().find(|r| r.control == bar::Control::Volume)));
+        let (status, effects) = self.page(|| (bar::status(), bar::effects()));
         let open = s.open.borrow();
         let Some(o) = &*open else { return };
-        let status = NSString::from_str(&short(&m.status));
+        let status = NSString::from_str(&short(&status));
         if *o.status.title() != *status {
             o.status.setTitle(&status);
         }
-        for (i, on) in o.toggles.iter().zip([m.live, m.dsp, m.limiter, m.muted]) {
-            if i.state() != mark(on) {
-                i.setState(mark(on));
+        for (_, row) in &o.rows {
+            if let What::Effect(i) = row.what {
+                if let Some(e) = effects.iter().find(|e| e.index == i) {
+                    row.set(e.on, e.counts);
+                }
             }
-        }
-        if let Some(((_, row), v)) = o.rows.iter().find(|r| r.1.control == bar::Control::Volume).zip(volume) {
-            row.read(&v.text);
-            row.muted(m.muted);
         }
     }
 
     pub fn light(&self, item: Option<&NSMenuItem>) {
         let mut open = self.ivars().open.borrow_mut();
         let Some(o) = &mut *open else { return };
-        o.lit = o.rows.iter().position(|(i, r)| r.slider.isEnabled() && item.is_some_and(|x| std::ptr::eq(x, &**i)));
-        for (n, (_, r)) in o.rows.iter().enumerate() {
-            r.light(o.lit == Some(n));
+        let lit = o.rows.iter().position(|(i, _)| item.is_some_and(|x| std::ptr::eq(x, &**i)));
+        if lit == o.lit {
+            return;
         }
+        if let Some(old) = o.lit.take() {
+            o.rows[old].1.light(None);
+        }
+        match lit {
+            Some(n) => o.rows[n].1.light(Some(&o.light)),
+            None => o.light.removeFromSuperview(),
+        }
+        o.lit = lit;
     }
 
-    /// The left and right arrows move the slider of the row they are in; in all others they are the menu's.
-    pub fn arrow(&self, code: u16) -> bool {
-        let by = match code { 123 => -1.0, 124 => 1.0, _ => return false };
-        let to = {
-            let open = self.ivars().open.borrow();
-            let Some((at, (_, r))) = open.as_ref().and_then(|o| o.lit.map(|n| (n, &o.rows[n]))) else { return false };
-            r.slider.setDoubleValue(r.slider.doubleValue() + by * r.step);
-            (at, r.slider.doubleValue())
-        };
-        self.slide(to.0, to.1);
-        true
+    /// Return, Enter and the space bar switch the line where the arrow keys are, as a click does.
+    pub fn key(&self, code: u16) -> bool {
+        let lit = self.ivars().open.borrow().as_ref().and_then(|o| o.lit);
+        match lit.filter(|_| matches!(code, 36 | 49 | 76)) {
+            Some(n) => {
+                self.switch(n);
+                true
+            }
+            None => false,
+        }
     }
 
     /// A menu gives its keys to nobody: they are taken from the queue before it looks there.
@@ -266,7 +207,7 @@ impl Menus {
         let app = NSApplication::sharedApplication(self.mtm());
         // SAFETY: a constant of the framework.
         let next = |take: bool| app.nextEventMatchingMask_untilDate_inMode_dequeue(NSEventMask::KeyDown, None, unsafe { NSEventTrackingRunLoopMode }, take);
-        while next(false).is_some_and(|e| self.arrow(e.keyCode())) {
+        while next(false).is_some_and(|e| self.key(e.keyCode())) {
             next(true);
         }
     }
@@ -275,7 +216,10 @@ impl Menus {
     pub fn begin(&self) {
         let s = self.ivars();
         s.turn.set(s.turn.get().wrapping_add(1));
-        self.page(|| page::listen(true));
+        self.page(|| {
+            page::listen(true);
+            bar::opens();
+        });
         s.looked.set(None);
         self.look();
         let (this, busy) = (objc2::rc::Weak::from(self), Cell::new(false));
@@ -301,8 +245,6 @@ impl Menus {
     /// One look at what plays, and when the next one comes.
     fn look(&self) {
         let s = self.ivars();
-        // The pointer let go of a slider.
-        self.held(false);
         // Not while the page is busy: the next look comes soon enough.
         let rate = s.view.state().doc.try_borrow_mut().ok().and_then(|mut d| dom::enter(&mut d, bar::playing));
         let since = s.looked.replace(Some(Instant::now())).map_or(0.0, |t| t.elapsed().as_secs_f32());
@@ -314,7 +256,7 @@ impl Menus {
         };
         // The first line changes by itself, too.
         s.looks.set(s.looks.get().wrapping_add(1));
-        if rests || s.looks.get() % 20 == 0 {
+        if rests || s.looks.get() % 15 == 0 {
             self.sync();
         }
         let gap = if rests { SLOW } else { FAST };
@@ -348,7 +290,6 @@ impl Menus {
         if let Some(k) = s.keys.take() {
             k.invalidate();
         }
-        self.held(false);
         self.page(|| page::listen(false));
         let (turn, this, menu) = (s.turn.get(), objc2::rc::Weak::from(self), menu.retain());
         let block = RcBlock::new(move |_: std::ptr::NonNull<NSTimer>| {
@@ -360,6 +301,11 @@ impl Menus {
         });
         // SAFETY: as above.
         unsafe { NSTimer::scheduledTimerWithTimeInterval_repeats_block(0.3, false, &block) };
+    }
+
+    /// For checks: of each line whether it is on, whether its section is, too, and whether it is lit.
+    pub fn lines(&self) -> Vec<(bool, bool, bool)> {
+        self.ivars().open.borrow().iter().flat_map(|o| &o.rows).map(|r| r.1.state()).collect()
     }
 
     /// For checks: how often it has looked at what plays.
@@ -376,9 +322,8 @@ impl Menus {
     /// The entries as the page is now.
     pub fn entries(&self, menu: &NSMenu) {
         let mtm = self.mtm();
-        let (marks, rows, accent) = self.page(|| (bar::marks(), bar::rows(), bar::accent()));
+        let (status, effects, accent) = self.page(|| (bar::status(), bar::effects(), bar::accent()));
         let (presets, preset, own) = self.page(|| (bar::presets(), bar::preset(), bar::own_preset()));
-        let (effects, room) = self.page(|| (bar::effects(), bar::room()));
         menu.removeAllItems();
         menu.setAutoenablesItems(false);
         let add = |menu: &NSMenu, title: &str, action: Option<Sel>, key: &str| {
@@ -399,23 +344,13 @@ impl Menus {
             m
         };
 
-        let status = add(menu, &short(&marks.status), None, "");
+        let status = add(menu, &short(&status), None, "");
+        keep_column(&status);
         let meter = Meter::new(mtm, accent);
         let holder = item(mtm, "Level", None, "");
         holder.setView(Some(&meter.view));
         holder.setEnabled(false);
         menu.addItem(&holder);
-        let rows = rows.iter().enumerate().map(|(n, r)| {
-            let row = SliderRow::new(r, n as isize, self);
-            let holder = item(mtm, r.label, None, "");
-            holder.setView(Some(&row.view));
-            menu.addItem(&holder);
-            (holder, row)
-        }).collect();
-        line(menu);
-        let toggles = [("Capture", sel!(toggleLive:)), ("DSP", sel!(toggleDsp:)), ("Limiter", sel!(toggleLimiter:)), ("Mute", sel!(toggleMute:))].map(|(t, a)| add(menu, t, Some(a), ""));
-        keep_column(&toggles[0]);
-        line(menu);
 
         let m = part("Presets");
         // One that is not in the library is named all the same.
@@ -435,41 +370,31 @@ impl Menus {
         line(&m);
         add(&m, &own, Some(sel!(choosePreset:)), "");
 
-        let m = part("Room");
-        match &room {
-            Some(name) => add(&m, &short(name), None, "").setState(mark(true)),
-            None => drop(add(&m, "No room loaded", None, "")),
-        }
-        line(&m);
-        add(&m, "Choose a Room…", Some(sel!(showRooms:)), "");
-        add(&m, "Load a BRIR File…", Some(sel!(askForRoom:)), "");
-        add(&m, "Unload the Room", room.is_some().then_some(sel!(unloadRoom:)), "");
+        line(menu);
 
-        let m = part("Effects");
-        for e in &effects {
-            let i = add(&m, &short(&e.name), Some(sel!(toggleEffect:)), "");
-            i.setTag(e.index as isize);
-            i.setState(match (e.on, e.counts) {
-                (true, true) => NSControlStateValueOn,
-                // On, but its section is off.
-                (true, false) => NSControlStateValueMixed,
-                _ => NSControlStateValueOff,
-            });
-            i.setIndentationLevel(e.inside as isize);
+        // The whole stack, as it is in the Effects menu of the page.
+        let (mark, all) = (check_mark(), [("Turn All On", What::All(true)), ("Turn All Off", What::All(false))]);
+        let all = all.iter().filter(|_| !effects.is_empty()).map(|a| (a.0.to_string(), a.1, false, (false, true)));
+        let lines = effects.iter().map(|e| (short(&e.name), What::Effect(e.index), e.inside, (e.on, e.counts))).chain(all);
+        let rows: Vec<_> = lines.enumerate().map(|(at, (name, what, inside, (on, counts)))| {
+            if what == What::All(true) {
+                line(menu);
+            }
+            let row = StackRow::new(mtm, &name, what, inside, at, self, mark.as_deref());
+            row.begin(on, counts);
+            let holder = item(mtm, &name, None, "");
+            holder.setView(Some(&row.view));
+            menu.addItem(&holder);
+            (holder, row)
+        }).collect();
+        if rows.is_empty() {
+            add(menu, "No effects", None, "");
         }
-        if effects.is_empty() {
-            add(&m, "No effects", None, "");
-        }
-        line(&m);
-        let some = !effects.is_empty();
-        add(&m, "Turn All On", some.then_some(sel!(allEffects:)), "").setTag(1);
-        add(&m, "Turn All Off", some.then_some(sel!(allEffects:)), "");
-
+        menu.setMinimumWidth(rows.iter().map(|r| r.1.wide()).fold(WIDTH, f64::max));
         line(menu);
         add(menu, "Open MyBRIR", Some(sel!(openWindow:)), "");
-        add(menu, "Settings…", Some(sel!(openSettings:)), ",");
         menu.addItem(&item(mtm, "Quit MyBRIR", Some(sel!(terminate:)), "q"));
-        self.ivars().open.replace(Some(Open { status, toggles, rows, meter, lit: None }));
+        self.ivars().open.replace(Some(Open { status, rows, meter, lit: None, light: light(mtm) }));
         self.sync();
     }
 
@@ -477,7 +402,7 @@ impl Menus {
     pub fn new(window: &Retained<NSWindow>, view: &Retained<PageView>) -> Retained<Menus> {
         let this = Menus::alloc(window.mtm()).set_ivars(State {
             window: window.clone(), view: view.clone(), open: RefCell::default(), timer: RefCell::default(), keys: RefCell::default(),
-            held: Cell::default(), pretended: Cell::default(), looked: Cell::default(), looks: Cell::default(), turn: Cell::default(),
+            looked: Cell::default(), looks: Cell::default(), turn: Cell::default(),
         });
         // SAFETY: NSObject's initializer.
         unsafe { msg_send![super(this), init] }

@@ -86,7 +86,7 @@ ITU-R BS.1534-style blind testing, rendered and loudness-matched (BS.1770):
 - **Snapshots:** keep everything as it is now (effects, target, room and listener, loaded BRIR, colours) and go back to it later.
 - **Backup to one file** and restore from it, checked completely before anything is replaced.
 - **A flat start:** volume, room, two main PEQs and the channel corrections are there from the first start; **Reset** in the Effects menu brings them back, and Undo your own.
-- **In the menu bar:** a small spectrum, volume and other sliders, presets, the room, and every effect with its check mark.
+- **In the menu bar:** a small spectrum with the levels of both sides, your presets, and the whole stack of effects. A click switches an effect at once, and the menu stays open.
 
 ## Settings
 

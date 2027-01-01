@@ -2,7 +2,7 @@
 //! capture or from the Spatial player, and writes the file as it goes. Here are its button, the last recording with its picture, which
 //! can be played, and the window's question where to keep it. What goes by above it: `wave.rs`.
 
-use std::{cell::{Cell, RefCell}, path::PathBuf, sync::Arc};
+use std::{cell::{Cell, RefCell}, path::PathBuf};
 
 use futures_channel::mpsc;
 use futures_util::StreamExt;

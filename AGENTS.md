@@ -64,6 +64,13 @@ possible, below the targets. Simulated sound only, as before.
     that one animation moves for 30 s (`webish::canvas::Row`, `Strip` in `live.rs`). Each bar is written once into the picture's memory before it comes into view: no transaction, no drawing. Core Graphics took 1 ms, 15 times a second
   - The sound's clock and ours differ: every 8 s the row gets the speed that puts it right again, never a jump (test `the_row_keeps_up_without_a_jump`)
   - Open page 44-50 M instructions a second, 3.4% CPU, 40-45 MB; while it records 115-120 M, of it about half FLAC (`flacenc`). What is left of the page is the whole of it being recorded once a second for its figures: N1
+- [x] **H6. Menu bar item** (owner, 2027-01-01): no sliders, no Room, Limiter, DSP, Capture, Settings or Mute, for they need the window anyway. In their place the whole stack of effects, always in sight; spectrum,
+  levels and presets stay, and Open, Quit and the line that says what is captured (`menu.rs`, `menu_views.rs`, `app/menubar.rs`; check `MYBRIR_PART=menubar`)
+  - A line of the stack is a view of ours that looks like macOS's entries, for those close the menu with every click. Mouse, drag from the menu bar, Return, space bar and VoiceOver switch it
+  - **First what is heard, then the mark, then the page** (`bar::switch`, `switched`): heard 9-23 ms after the click, the page has it after 6-15. Each click is one step to undo
+  - 20 bars for 44, 15 looks a second for 20. The picture is written by the processor into `CAMetalLayer`'s memory, 20 rectangles; by turns against the GPU drawing the same, with the menu open: +1.2 M instructions a
+    second for +4.8, +0.6% CPU for +1.3, +0.3 MB for +7.4, and the first opening takes 15-23 ms for up to 286, for there is no shader to compile. With two pictures `nextDrawable` held the main thread 1.8 ms each time; there are three
+  - **Needs the owner**: opened by a real click
 
 ## Next, after 0.3.1b (written down at the owner's wish, 2027-01-01; not begun)
 
@@ -276,7 +283,7 @@ The look may now leave the web app's: `tests/mac-page-logic.py` still guards cur
     a click never waits. `MYBRIR_PART=motion`. Slowest answer to a click 34-48 ms, as before
 - [ ] **6.6 Resizing** smooth at the display's rate: **missed**, 90% of the steps below 17-18.5 ms for 16.7, as in 0.2.1a
   - A change of the arrangement fades now. A step is laid out anew at every size: that is most of the time, and the next thing to work on
-- [x] **6.7 Menu bar item**: small spectrum, volume and other sliders, presets, effects; nothing is computed while its menu is closed
+- [x] **6.7 Menu bar item**: small spectrum, volume and other sliders, presets, effects; nothing is computed while its menu is closed. **Another one since 0.4: H6**
   - `menu.rs`, `menu_views.rs`, `menu.metal`, page side `app/menubar.rs`; test `MYBRIR_PART=menubar` (`menu_check.rs`): sliders, toggles, effects and
     presets by their own actions, page and simulated sound follow. "Choose a Room", "Load a BRIR File", "Settings" and "Open" are not pressed: they show the window
   - Spectrum (2,048 points, 44 bars) and L/R at 20 looks a second, only while open and something plays; else 2 looks at the state a second. Closed: no timer

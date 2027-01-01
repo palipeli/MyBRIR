@@ -1,7 +1,7 @@
-//! `MYBRIR_PART=menubar`: the menu of the menu bar's item, built but never opened over what the user does. Each
-//! entry and slider is driven through its own action; page and simulated sound have to follow.
+//! `MYBRIR_PART=menubar`: the menu of the menu bar's item, built but never opened over what the user does. Each line of the stack is clicked
+//! with events of the mouse; page and simulated sound have to follow, and the menu has to stay.
 
-use std::sync::atomic::Ordering::Relaxed;
+use std::{sync::atomic::Ordering::Relaxed, time::Instant};
 
 use mac_core::simulated::Simulated;
 use objc2::{rc::Retained, MainThreadOnly, Message};
@@ -9,10 +9,11 @@ use objc2_app_kit::*;
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_foundation::*;
 
-use crate::{check::{id, page, shot_of, usage, wait, window_server}, menu::Menus, menu_views::{Slider, TEXT, WIDTH}, window::PageView};
+use crate::{check::{id, page, shot_of, usage, wait, window_server}, menu::Menus, menu_views::{Line, TEXT, WIDTH}, window::PageView};
 
-fn slider(item: &NSMenuItem) -> Option<Retained<Slider>> {
-    item.view()?.subviews().iter().find_map(|v| v.downcast::<Slider>().ok())
+/// A line of the stack.
+fn line_of(menu: &NSMenu, title: &str) -> Option<Retained<Line>> {
+    find(menu, title)?.view()?.downcast::<Line>().ok()
 }
 
 fn find(menu: &NSMenu, title: &str) -> Option<Retained<NSMenuItem>> {
@@ -22,13 +23,13 @@ fn find(menu: &NSMenu, title: &str) -> Option<Retained<NSMenuItem>> {
 /// The entries in a window behind all others: rows as they are, texts as labels where macOS has them.
 fn sheet(menu: &NSMenu, dark: bool) -> Retained<NSWindow> {
     let mtm = menu.mtm();
-    let height = |i: &NSMenuItem| i.view().map_or(if i.isSeparatorItem() { 11.0 } else { 24.0 }, |v| v.frame().size.height);
-    let all = menu.itemArray();
+    let height = |i: &NSMenuItem| i.view().map_or(if i.isSeparatorItem() { 11.0 } else { 22.0 }, |v| v.frame().size.height);
+    let (all, wide) = (menu.itemArray(), menu.minimumWidth().max(WIDTH));
     let whole: f64 = all.iter().map(|i| height(&i)).sum::<f64>() + 10.0;
     let rect = |x: f64, y: f64, w: f64, h: f64| CGRect { origin: CGPoint { x, y }, size: CGSize { width: w, height: h } };
     // SAFETY: NSWindow's initializer; this one is kept by us, not by itself.
     let w = unsafe {
-        let w = NSWindow::initWithContentRect_styleMask_backing_defer(NSWindow::alloc(mtm), rect(200.0, 200.0, WIDTH, whole), NSWindowStyleMask::Borderless, NSBackingStoreType::Buffered, false);
+        let w = NSWindow::initWithContentRect_styleMask_backing_defer(NSWindow::alloc(mtm), rect(200.0, 200.0, wide, whole), NSWindowStyleMask::Borderless, NSBackingStoreType::Buffered, false);
         w.setReleasedWhenClosed(false);
         w
     };
@@ -40,21 +41,22 @@ fn sheet(menu: &NSMenu, dark: bool) -> Retained<NSWindow> {
         y -= height(&i);
         if let Some(v) = i.view() {
             // The entry keeps its view at the origin.
-            let place = NSView::initWithFrame(mtm.alloc(), rect(0.0, y, WIDTH, height(&i)));
+            let place = NSView::initWithFrame(mtm.alloc(), rect(0.0, y, wide, height(&i)));
             place.addSubview(&v);
+            v.setFrameSize(CGSize { width: wide, height: height(&i) });
             content.addSubview(&place);
         } else if i.isSeparatorItem() {
-            let b = NSBox::initWithFrame(mtm.alloc(), rect(TEXT - 10.0, y + 5.0, WIDTH - 28.0, 1.0));
+            let b = NSBox::initWithFrame(mtm.alloc(), rect(TEXT - 10.0, y + 5.0, wide - 28.0, 1.0));
             b.setBoxType(NSBoxType::Separator);
             content.addSubview(&b);
         } else {
-            for (x, text) in [(TEXT - 2.0, i.title().to_string()), (7.0, if i.state() == NSControlStateValueOn { "✓".into() } else { String::new() }), (WIDTH - 24.0, if i.hasSubmenu() { "›".into() } else { String::new() })] {
+            for (x, text) in [(TEXT - 2.0, i.title().to_string()), (7.0, if i.state() == NSControlStateValueOn { "✓".into() } else { String::new() }), (wide - 24.0, if i.hasSubmenu() { "›".into() } else { String::new() })] {
                 let l = NSTextField::labelWithString(&NSString::from_str(&text), mtm);
                 l.setFont(Some(&NSFont::menuFontOfSize(0.0)));
                 if !i.isEnabled() {
                     l.setTextColor(Some(&NSColor::disabledControlTextColor()));
                 }
-                l.setFrame(rect(x, y + 4.0, WIDTH - x, 16.0));
+                l.setFrame(rect(x, y + 3.0, wide - x, 16.0));
                 content.addSubview(&l);
             }
         }
@@ -91,13 +93,18 @@ pub fn menubar(app: &NSApplication, view: &PageView, dir: &str, other: &Simulate
         x.map(|x| x.iter().fold(0f32, |m, x| m.max(x.abs())))
     });
     let near = |a: f32, b: f32| (a - b).abs() < 0.01 * b.max(0.01);
-    let read = |title: &str| find(&menu, title).and_then(|i| slider(&i)).and_then(|s| s.accessibilityValueDescription()).map_or(String::new(), |t| t.to_string());
-    // As a key or VoiceOver does it.
-    let slide = |title: &str, to: f64| {
-        let Some(s) = find(&menu, title).and_then(|i| slider(&i)) else { return println!("FAIL no slider {title}") };
-        s.setDoubleValue(to);
-        // SAFETY: the slider's own action and target.
-        unsafe { s.sendAction_to(s.action(), s.target().as_deref()) };
+    let marked = |title: &str| line_of(&menu, title).and_then(|l| l.accessibilityValue()).and_then(|v| v.downcast::<NSNumber>().ok()).is_some_and(|n| n.boolValue());
+    let mouse = |kind: NSEventType| NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+        kind, CGPoint::default(), NSEventModifierFlags::empty(), NSProcessInfo::processInfo().systemUptime(), 0, None, 0, 1, 1.0);
+    let click = |title: &str| {
+        let (Some(l), Some(down), Some(up)) = (line_of(&menu, title), mouse(NSEventType::LeftMouseDown), mouse(NSEventType::LeftMouseUp)) else { return println!("FAIL no line {title}") };
+        l.mouseDown(&down);
+        l.mouseUp(&up);
+        wait(app, 0.3);
+    };
+    let button = |name: &str| {
+        page(view, || id(name).call("click", &[])).ok();
+        view.run();
         wait(app, 0.3);
     };
 
@@ -119,7 +126,7 @@ pub fn menubar(app: &NSApplication, view: &PageView, dir: &str, other: &Simulate
     check(widths[1] == widths[2] && widths[1] > widths[0], format!("texts keep their place with and without marks: {widths:.1?}"));
 
     page(view, || ::page::listen(true));
-    let begun = std::time::Instant::now();
+    let begun = Instant::now();
     menus.entries(&menu);
     println!("built in {:.1} ms", begun.elapsed().as_secs_f64() * 1e3);
     menus.begin();
@@ -127,29 +134,13 @@ pub fn menubar(app: &NSApplication, view: &PageView, dir: &str, other: &Simulate
     println!("{}", titles.join(" | "));
     check(menu.itemArray().iter().all(|i| i.isSeparatorItem() || i.hasSubmenu() || i.action().is_some() || i.view().is_some() || !i.isEnabled()), "each entry does something or says something".into());
 
-    // ---- sound
-    press(&menu, "DSP");
-    check(text("audioDspToggleLabel") == "DSP bypassed" && !on(&menu, "DSP"), "DSP off".into());
-    if text("audioLimiterBtn") == "Limiter on" {
-        press(&menu, "Limiter");
-    }
-    check(text("audioLimiterBtn") == "Limiter off" && !on(&menu, "Limiter"), "Limiter off".into());
-    other.plays.store(true, Relaxed);
-    press(&menu, "Capture");
-    wait(app, 2.8);
-    check(on(&menu, "Capture") && near(level()[0], 0.25), format!("the capture runs: {:?}, {}", level(), menu.itemArray().objectAtIndex(0).title()));
-    check(menu.itemArray().objectAtIndex(0).title().to_string() == text("liveRoutingStatusText"), "the first line follows the page by itself".into());
-    slide("Volume", -20.0);
-    check(near(level()[0], 0.025) && text("liveOutVolLabel") == "-20.0 dB" && read("Volume").ends_with("20.0 dB"), format!("volume -20: {:?}, page {}, menu {}", level(), text("liveOutVolLabel"), read("Volume")));
-    press(&menu, "Mute");
-    check(level()[0] == 0.0 && on(&menu, "Mute") && read("Volume") == "Muted" && text("liveMuteBtn") == "Unmute", format!("muted: {:?}", level()));
-    slide("Volume", 0.0);
-    check(near(level()[0], 0.25) && !on(&menu, "Mute"), format!("the volume unmutes, as on the page: {:?}", level()));
-    slide("Headroom", 6.0);
-    check(near(level()[0], 0.25 * 0.501), format!("headroom 6 dB: {:?}, menu {}, page {}", level(), read("Headroom"), page(view, || id("settingsHeadroom").get("value").text())));
-    slide("Headroom", 0.0);
+    let gone = ["Capture", "Live Input", "DSP", "Limiter", "Mute", "Room", "Settings…", "Effects", "Volume dB"];
+    check(!titles.iter().any(|t| gone.contains(&&**t)) && ["Presets", "Open MyBRIR", "Quit MyBRIR", "Turn All On", "Turn All Off"].iter().all(|t| titles.iter().any(|x| x == t)), "only presets, the stack, open and quit".into());
 
-    // ---- a preset with room and balance
+    // ---- a stack with sections
+    if text("audioLimiterBtn") == "Limiter on" {
+        button("audioLimiterBtn");
+    }
     let load = |json: &str| {
         let json = json.to_string();
         page(view, || {
@@ -160,53 +151,29 @@ pub fn menubar(app: &NSApplication, view: &PageView, dir: &str, other: &Simulate
         view.run();
         wait(app, 1.4);
     };
-    press(&menu, "DSP");
-    load(r#"{"name":"t","pipeline":[{"name":"Volume","enabled":true,"parameters":{"vl":-6}},{"name":"Section","enabled":true,"parameters":{"cm":"Main corrections"}},{"name":"IR Reverb","enabled":true,"parameters":{"dw":-10,"dl":0,"de":true}},{"name":"Section","enabled":true,"parameters":{"cm":"Channel corrections"}},{"name":"15Band PEQ","enabled":true,"channel":"R","parameters":{"mg":0}},{"name":"Stereo Balance","enabled":true,"parameters":{"bl":0}}]}"#);
+    load(r#"{"name":"t","pipeline":[{"name":"Volume","enabled":true,"parameters":{"vl":-6}},{"name":"Section","enabled":true,"parameters":{"cm":"Main corrections"}},{"name":"IR Reverb","enabled":true,"parameters":{"dw":-10,"dl":0,"de":true}},{"name":"Section","enabled":true,"parameters":{"cm":"Channel corrections"}},{"name":"15Band PEQ","enabled":true,"channel":"R","parameters":{"mg":0}},{"name":"Stereo Balance","enabled":true,"parameters":{"bl":0.5}}]}"#);
+    other.plays.store(true, Relaxed);
+    button("liveInputToggleBtn");
     shut();
     open();
-    let param = |i: u32, key: &str| page(view, || webish::dom::window().get("state").get("preset").get("pipeline").get(&i.to_string()).get("parameters").get(key).number());
-    check(read("Balance") == "Center" && read("Reverb wet").ends_with("10.0 dB") && read("Reverb dry").ends_with("0.0 dB"), format!("balance and room are there: {}, {}, {}", read("Balance"), read("Reverb wet"), read("Reverb dry")));
+    wait(app, 2.8);
+    let stack = || menu.itemArray().iter().filter(|i| i.view().is_some_and(|v| v.downcast::<Line>().is_ok())).map(|i| i.title().to_string()).collect::<Vec<_>>();
+    check(stack() == ["Volume", "Main corrections", "IR Reverb", "Channel corrections", "Parametric EQ, right", "Balance", "Turn All On", "Turn All Off"], format!("the whole stack, in its order: {:?}", stack()));
+    check(menu.itemArray().objectAtIndex(0).title().to_string() == text("liveRoutingStatusText") && text("liveRoutingStatusText").starts_with("Capturing all apps"), format!("the first line says what is captured: {}", menu.itemArray().objectAtIndex(0).title()));
     check(on(&part("Presets"), "Menu test"), "the loaded preset is marked".into());
-    let steps = || page(view, || id("undoBtn").get("title").text());
+    let enabled = |i: u32| page(view, || webish::dom::window().get("state").get("preset").get("pipeline").get(&i.to_string()).get("enabled").is_truthy());
     let undo = || {
         page(view, || id("undoBtn").call("click", &[])).ok();
         view.run();
         wait(app, 0.8);
     };
-    let before = level();
-    slide("Balance", 50.0);
-    let after = level();
-    check(param(5, "bl") == 0.5 && read("Balance") == "R 50 %" && after[0] < 0.8 * before[0], format!("balance to the right: {before:?} -> {after:?}, {}", read("Balance")));
-    slide("Reverb wet", -20.0);
-    slide("Reverb dry", -6.0);
-    check(param(2, "dw") == -20.0 && param(2, "dl") == -6.0, format!("wet {} and dry {}", param(2, "dw"), param(2, "dl")));
-
-    // ---- effects
-    let list = part("Effects");
-    println!("effects: {}", list.itemArray().iter().map(|i| format!("{}{}{}", "  ".repeat(i.indentationLevel() as usize), if i.state() == 1 { "✓" } else { "" }, i.title())).collect::<Vec<_>>().join(" | "));
-    let loud = level()[0];
-    // The page takes the same kind of change within a moment together.
-    wait(app, 2.0);
-    press(&list, "Volume");
-    check(near(level()[0], loud / 0.501), format!("an effect off: {loud} -> {:?}", level()));
-    undo();
-    check(near(level()[0], loud), format!("and undone: {:?}, next: {}", level(), steps()));
-    press(&part("Effects"), "Turn All Off");
-    check(near(level()[0], 0.25), format!("all effects off: {:?}", level()));
-    press(&part("Effects"), "Turn All On");
-
-    // ---- a drag is one step, however long it takes
-    shut();
-    open();
     let sheets = [false, true].map(|dark| {
         menus.end(&menu);
         wait(app, 0.4);
         other.lively.store(true, Relaxed);
         open();
         let w = sheet(&menu, dark);
-        if dark {
-            menus.light(find(&menu, "Headroom").as_deref());
-        }
+        menus.light(find(&menu, if dark { "IR Reverb" } else { "Balance" }).as_deref());
         wait(app, 1.5);
         shot_of(&w, &format!("{dir}/menubar-{}.png", if dark { "dark" } else { "light" }));
         if !dark {
@@ -214,68 +181,120 @@ pub fn menubar(app: &NSApplication, view: &PageView, dir: &str, other: &Simulate
         }
         w
     });
-    let was = param(5, "bl");
-    if let Some((s, n)) = find(&menu, "Balance").and_then(|i| slider(&i)).map(|s| (s.clone(), s.tag() as usize)) {
-        // AppKit follows a pressed button only if there is one: here a click.
-        let f = s.convertRect_toView(s.bounds(), None);
-        let at = CGPoint { x: f.origin.x + 0.2 * f.size.width, y: f.origin.y + f.size.height / 2.0 };
-        if let Some(e) = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(NSEventType::LeftMouseDown, at, NSEventModifierFlags::empty(), NSProcessInfo::processInfo().systemUptime(), sheets[1].windowNumber(), None, 0, 1, 1.0) {
-            s.mouseDown(&e);
-        }
-        wait(app, 0.3);
-        check((-0.8..-0.5).contains(&param(5, "bl")), format!("a click in the slider: {}", param(5, "bl")));
-        undo();
-        check(param(5, "bl") == was, format!("undone: {}", param(5, "bl")));
-        wait(app, 2.0);
-        // Longer than what the page takes together by itself.
-        menus.pretend(true);
-        for x in [-10.0, -20.0, -30.0, -40.0, -50.0] {
-            menus.slide(n, x);
-            wait(app, 0.9);
-        }
-        menus.pretend(false);
-        wait(app, 0.6);
-        check(param(5, "bl") == -0.5, format!("dragged for 4.5 s: {was} -> {}", param(5, "bl")));
-        undo();
-        check(param(5, "bl") == was, format!("one undo takes all of the drag back: {}", param(5, "bl")));
-    }
+    other.lively.store(false, Relaxed);
+    wait(app, 0.5);
 
-    // ---- keys
+    // ---- a click: the mark, the sound, the page
+    let loud = level();
+    let entries = menu.numberOfItems();
+    let (Some(l), Some(down), Some(up)) = (line_of(&menu, "Volume"), mouse(NSEventType::LeftMouseDown), mouse(NSEventType::LeftMouseUp)) else { return check(false, "no line for the volume".into()) };
+    // Looked at from another thread: what goes to the device.
+    let out = other.out.clone();
+    let heard = |was: f32| {
+        let (out, begun) = (out.clone(), Instant::now());
+        std::thread::spawn(move || {
+            while begun.elapsed().as_secs_f64() < 2.0 {
+                let now = f32::from_bits(out.load(Relaxed) as u32);
+                if (now / was - 1.0).abs() > 0.05 {
+                    return begun.elapsed().as_secs_f64() * 1e3;
+                }
+                std::thread::sleep(std::time::Duration::from_micros(200));
+            }
+            f64::NAN
+        })
+    };
+    let (mut done, mut until_heard) = (Vec::new(), Vec::new());
+    for _ in 0..8 {
+        let listener = heard(f32::from_bits(other.out.load(Relaxed) as u32));
+        let begun = Instant::now();
+        l.mouseDown(&down);
+        done.push(begun.elapsed().as_secs_f64() * 1e3);
+        l.mouseUp(&up);
+        until_heard.push(listener.join().unwrap_or(f64::NAN));
+        wait(app, 0.5);
+    }
+    let most = |x: &[f64]| x.iter().fold(0f64, |m, x| if x.is_nan() { f64::INFINITY } else { m.max(*x) });
+    check(enabled(0) && marked("Volume") && near(level()[0], loud[0]), format!("eight clicks are eight changes: {loud:?} and {:?}", level()));
+    check(most(&until_heard) < 60.0, format!("heard after {:.0?} ms: a block and the crossfade are in it", until_heard));
+    check(most(&done) < 50.0, format!("the page has it after {done:.1?} ms"));
+    click("Volume");
+    check(!enabled(0) && !marked("Volume") && near(level()[0], loud[0] / 0.501), format!("an effect off: {:?} -> {:?}", loud, level()));
+    check(menu.numberOfItems() == entries && menus.lines().len() == 8, "and the menu is still there".into());
+    undo();
+    check(enabled(0) && near(level()[0], loud[0]), format!("one step to undo: {:?}", level()));
     shut();
     open();
-    menus.light(find(&menu, "Volume").as_deref());
+    // Pressed on the menu bar, let go on the line.
+    if let Some(l) = line_of(&menu, "Volume") {
+        l.mouseUp(&up);
+        wait(app, 0.3);
+        check(!enabled(0) && !marked("Volume"), "let go on a line: switched once".into());
+        l.accessibilityPerformPress();
+        wait(app, 0.3);
+        check(enabled(0) && marked("Volume"), "and by VoiceOver".into());
+    }
+
+    // ---- a section: what is in it keeps its marks, and is not heard
+    click("Channel corrections");
+    let (now, lines) = (level(), menus.lines());
+    check(!enabled(3) && enabled(5) && near(now[0], now[1]), format!("a section off: {loud:?} -> {now:?}"));
+    check(lines[4].0 && !lines[4].1 && lines[5].0 && !lines[5].1 && lines[2].1, format!("its effects are marked, and pale: {lines:?}"));
+    click("Channel corrections");
+    check(near(level()[0], loud[0]) && near(level()[1], loud[1]) && menus.lines()[5] == (true, true, false), format!("and on again: {:?}", level()));
+    click("Turn All Off");
+    check(near(level()[0], 0.25) && near(level()[1], 0.25) && !marked("Balance") && !marked("Volume"), format!("all off: {:?}", level()));
+    click("Turn All On");
+    check(near(level()[0], loud[0]) && marked("Balance"), format!("all on: {:?}", level()));
+
+    // ---- keys
     let key = |code: u16| {
         let e = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(NSEventType::KeyDown, CGPoint::default(), NSEventModifierFlags::empty(), 0.0, 0, None, ns_string!(""), ns_string!(""), false, code);
         if let Some(e) = e {
             app.postEvent_atStart(&e, false);
         }
     };
-    let volume = || page(view, || webish::dom::window().get("liveRoutingState").get("outputGainDb").number());
-    let begun = volume();
-    for _ in 0..3 {
-        key(123);
-        menus.take_keys();
-    }
-    check(volume() == begun - 3.0, format!("three left arrows: {begun} -> {}", volume()));
-    // Down is the menu's own.
-    key(125);
+    menus.light(find(&menu, "Balance").as_deref());
+    check(menus.lines()[5].2 && menus.lines().iter().filter(|l| l.2).count() == 1, "the line under the pointer is lit, and no other".into());
+    key(36);
     menus.take_keys();
-    // SAFETY: a constant of the framework.
-    let left = app.nextEventMatchingMask_untilDate_inMode_dequeue(NSEventMask::KeyDown, None, unsafe { NSEventTrackingRunLoopMode }, true);
-    check(left.is_some_and(|e| e.keyCode() == 125) && volume() == begun - 3.0, "the other keys stay the menu's".into());
-    slide("Volume", 0.0);
+    check(!enabled(5) && !marked("Balance"), "Return switches it".into());
+    key(49);
+    menus.take_keys();
+    check(enabled(5) && marked("Balance"), "the space bar, too".into());
+    // Up and down are the menu's own, and so is Return on its own entries.
+    let left = |code: u16| {
+        key(code);
+        menus.take_keys();
+        // SAFETY: a constant of the framework.
+        app.nextEventMatchingMask_untilDate_inMode_dequeue(NSEventMask::KeyDown, None, unsafe { NSEventTrackingRunLoopMode }, true).is_some_and(|e| e.keyCode() == code)
+    };
+    check(left(125) && enabled(5), "the arrows stay the menu's".into());
+    menus.light(find(&menu, "Presets").as_deref());
+    check(left(36) && enabled(5) && !menus.lines().iter().any(|l| l.2), "so does Return elsewhere".into());
     // An open menu runs the loop in a mode of its own: there, too, the meter moves, keys arrive and the page works.
-    menus.light(find(&menu, "Volume").as_deref());
+    menus.light(find(&menu, "Balance").as_deref());
     let looks = menus.looks();
-    key(123);
-    let begun = std::time::Instant::now();
+    key(49);
+    let begun = Instant::now();
     while begun.elapsed().as_secs_f64() < 2.0 {
         // SAFETY: a constant of the framework.
         NSRunLoop::currentRunLoop().runMode_beforeDate(unsafe { NSEventTrackingRunLoopMode }, &NSDate::dateWithTimeIntervalSinceNow(0.1));
     }
-    check(volume() == -1.0 && text("liveOutVolLabel") == "-1.0 dB", format!("an arrow in an open menu's own mode: {}", volume()));
-    check((30..=44).contains(&(menus.looks() - looks)), format!("{} looks at the sound in 2 s of it", menus.looks() - looks));
-    slide("Volume", 0.0);
+    check(!enabled(5), "a key in an open menu's own mode".into());
+    check((22..=34).contains(&(menus.looks() - looks)), format!("{} looks at the sound in 2 s of it", menus.looks() - looks));
+    click("Balance");
+    sheets[1].close();
+
+    // ---- a long stack
+    shut();
+    let many: Vec<String> = (0..40).map(|i| format!(r#"{{"name":"{}","enabled":true,"parameters":{{"cm":"Part {i} with a name that is rather long"}}}}"#, if i % 8 == 0 { "Section" } else { "Volume" })).collect();
+    load(&format!(r#"{{"name":"t","pipeline":[{}]}}"#, many.join(",")));
+    let begun = Instant::now();
+    open();
+    let took = begun.elapsed().as_secs_f64() * 1e3;
+    let size = menu.size();
+    check(stack().len() == 42 && took < 60.0, format!("40 effects in {took:.0} ms, {:.0} x {:.0} points", size.width, size.height));
+    undo();
 
     // ---- presets
     page(view, || id("libSaveBtn").call("click", &[])).ok();
@@ -309,10 +328,11 @@ pub fn menubar(app: &NSApplication, view: &PageView, dir: &str, other: &Simulate
     wait(app, 3.0);
     let cost = |what: &str| {
         view.state().spent.take();
-        let (from, server) = (usage(), window_server());
+        let (from, server, threads) = (usage(), window_server(), crate::threads::Threads::now());
         println!("({what})");
         wait(app, 10.0);
         let to = usage();
+        println!("  {}", crate::threads::Threads::now().since(&threads));
         let (ours, server) = (10.0 * (to.0 - from.0), 10.0 * (window_server() - server));
         println!("{what}: {ours:.2}% CPU, window server {server:.1}%, {:.1} MB, {} frames", to.1, view.state().spent.take().0);
         ours
@@ -324,10 +344,10 @@ pub fn menubar(app: &NSApplication, view: &PageView, dir: &str, other: &Simulate
     let w = sheet(&menu, true);
     let with = cost("the same, menu open, meter running");
     check(with - without < 2.5, format!("the meter costs {:.2}%", with - without));
-    slide("Volume", -3.0);
-    press(&menu, "DSP");
-    press(&menu, "DSP");
-    slide("Volume", 0.0);
+    for title in stack().iter().filter(|t| !t.starts_with("Turn")).take(3) {
+        click(title);
+        click(title);
+    }
     wait(app, 0.5);
     check(view.state().spent.take().0 == 0, "changes from the menu draw nothing in a closed window".into());
     other.plays.store(false, Relaxed);

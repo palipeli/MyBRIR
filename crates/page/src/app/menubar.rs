@@ -1,41 +1,19 @@
-//! What the item in macOS's menu bar shows and changes. Nothing here runs by itself: the menu asks when it
-//! opens, and what is changed there goes the way it goes when it is changed on the page.
+//! What the item in macOS's menu bar shows and changes: presets and the whole stack of effects (owner, 2027-01-01; everything else needs the
+//! window anyway). Nothing here runs by itself: the menu asks when it opens, and what is changed there goes the way it goes when it is changed
+//! on the page.
 
 use mac_core::scope::Analyser;
 
 use super::{engine, pipeline, settings, sound, undo};
-use crate::{args, js::*, obj};
+use crate::{args, js::*};
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Control {
-    Volume,
-    Headroom,
-    Balance,
-    Wet,
-    Dry,
-}
-use Control::*;
-
-pub struct Row {
-    pub control: Control,
-    pub label: &'static str,
-    pub value: f64,
-    /// Least, most, and what an arrow key changes.
-    pub range: [f64; 3],
-    /// The value as it is read.
-    pub text: String,
-    /// The effect is on, and so are its section and its part.
-    pub on: bool,
+/// What is captured, or why nothing is: the line beside the Capture page's title.
+pub fn status() -> String {
+    id("liveRoutingStatusText").str("textContent").trim().into()
 }
 
-pub struct Marks {
-    pub status: String,
-    pub live: bool,
-    pub dsp: bool,
-    pub limiter: bool,
-    pub muted: bool,
-}
-
+/// One line of the stack.
+#[derive(Clone, PartialEq, Debug)]
 pub struct Effect {
     pub index: usize,
     pub name: String,
@@ -53,126 +31,8 @@ pub struct Preset {
     pub now: bool,
 }
 
-/// The volume is that of what plays: the tracks' and Spatial's, or else live input's.
-fn players() -> bool {
-    engine::file_playing() || engine::spatial_playing()
-}
-
-/// The first effect of this name.
-fn stage(name: &str) -> Option<(usize, J)> {
-    state().at("preset.pipeline").iter().enumerate().find(|(_, s)| s.str("name") == name)
-}
-
-fn stored(control: Control) -> Option<(usize, J, &'static str, f64)> {
-    let (name, key, default) = match control {
-        Balance => ("Stereo Balance", "bl", 0.0),
-        Wet => ("IR Reverb", "dw", -15.0),
-        Dry => ("IR Reverb", "dl", 0.0),
-        _ => return None,
-    };
-    stage(name).map(|(i, s)| (i, s, key, default))
-}
-
-fn row(control: Control) -> Option<Row> {
-    let muted = marks().muted;
-    let (label, value, range, on) = match control {
-        Volume => ("Volume", if players() { engine().f64_or("outputGainDb", 0.0) } else { win().at("liveRoutingState").f64_or("outputGainDb", 0.0) }, [-60.0, 12.0, 1.0], true),
-        Headroom => ("Headroom", settings::output().headroom_db, [0.0, 24.0, 0.5], true),
-        _ => {
-            let (_, s, key, default) = stored(control)?;
-            let v = s.get("parameters").dynamic(key).0.as_f64().filter(|v| v.is_finite()).unwrap_or(default);
-            let on = super::calc::stage_enabled(&s, &state().get("preset"));
-            match control {
-                Balance => ("Balance", 100.0 * v, [-100.0, 100.0, 5.0], on),
-                Wet => ("Reverb wet", v, [-60.0, 12.0, 1.0], on),
-                _ => ("Reverb dry", v, [-60.0, 12.0, 1.0], on),
-            }
-        }
-    };
-    let dry_off = control == Dry && stored(Dry).is_some_and(|(_, s, ..)| s.at("parameters.de").0 == false);
-    let text = match control {
-        Volume if muted => "Muted".into(),
-        Balance if value.round() == 0.0 => "Center".into(),
-        Balance => format!("{} {:.0} %", if value < 0.0 { "L" } else { "R" }, value.abs()),
-        Headroom => format!("{} dB", fix(value, 1)),
-        Dry if dry_off => "Off".into(),
-        _ => format!("{} dB", signed(value, 1)),
-    };
-    Some(Row { control, label, value, range, text, on })
-}
-
-/// Those that there is something for: the room's and the balance only if the preset has the effect.
-pub fn rows() -> Vec<Row> {
-    [Volume, Headroom, Balance, Wet, Dry].into_iter().filter_map(row).collect()
-}
-
-/// As if the page's own control was moved.
-fn by_hand(name: &str, value: f64, event: &str) {
-    let el = id(name);
-    el.set("value", num_text(value));
-    if let Ok(e) = win().get("Event").construct(args![event, obj! { "bubbles" => true }]) {
-        el.call("dispatchEvent", args![e]);
-    }
-}
-
-/// A new value, and how it is read then.
-pub fn set(control: Control, value: f64) -> String {
-    let tenth = (value * 10.0).round() / 10.0;
-    match control {
-        Volume => by_hand(if players() { "audioOutputVolSlider" } else { "liveOutVolSlider" }, (value * 2.0).round() / 2.0, "input"),
-        Headroom => by_hand("settingsHeadroom", (value * 2.0).round() / 2.0, "change"),
-        _ => {
-            let Some((i, s, key, _)) = stored(control) else { return String::new() };
-            if control == Dry && s.at("parameters.de").0 == false {
-                pipeline::set_value(i, "de", true.into());
-            }
-            pipeline::set_value(i, key, (if control == Balance { value.round() / 100.0 } else { tenth }).into());
-            // The list, if it is open.
-            pipeline::render();
-        }
-    }
-    row(control).map_or(String::new(), |r| r.text)
-}
-
-thread_local!(static HELD: std::cell::Cell<Option<undo::Paused>> = const { std::cell::Cell::new(None) });
-
-/// From here to `ends` all changes are one step to undo.
-pub fn begins() {
-    undo::step_now();
-    HELD.set(Some(undo::Paused::new()));
-}
-
-pub fn ends() {
-    HELD.set(None);
-    undo::step_now();
-}
-
-pub fn marks() -> Marks {
-    let (l, e) = (win().get("liveRoutingState"), engine());
-    Marks {
-        status: id("liveRoutingStatusText").str("textContent").trim().into(),
-        live: l.bool("wantActive"),
-        dsp: e.bool("dspActive"),
-        limiter: e.bool("limiterEnabled"),
-        muted: if players() { e.bool("muted") } else { l.bool("muted") },
-    }
-}
-
 fn click(name: &str) {
     id(name).call("click", &[]);
-}
-
-pub fn toggle_live() {
-    click("liveInputToggleBtn");
-}
-pub fn toggle_dsp() {
-    click("audioDspToggleBtn");
-}
-pub fn toggle_limiter() {
-    click("audioLimiterBtn");
-}
-pub fn toggle_mute() {
-    click(if players() { "audioMuteBtn" } else { "liveMuteBtn" });
 }
 
 /// The library, the newest first, as the page lists it.
@@ -229,42 +89,21 @@ pub fn effects() -> Vec<Effect> {
     }).collect()
 }
 
-pub fn set_effect(i: usize, on: bool) {
-    undo::step_now();
-    pipeline::toggle(i, on);
-    undo::step_now();
-}
-
-pub fn all_effects(on: bool) {
-    undo::step_now();
-    click(if on { "enableAllDspBtn" } else { "bypassAllDspBtn" });
+/// The menu is about to be used: what was changed on the page until now is a step of its own.
+pub fn opens() {
     undo::step_now();
 }
 
-/// The loaded room's name.
-pub fn room() -> Option<String> {
-    let s = state();
-    s.bool("brirLoaded").then(|| s.str("brirFileName"))
+/// Switches one effect, or all: in what is heard, and nothing else yet. Without the moment in which the page gathers the changes of a drag.
+pub fn switch(which: Option<usize>, on: bool) {
+    pipeline::set_on(which, on);
+    engine::apply();
 }
 
-pub fn unload_room() {
+/// What the page shows of it, and the step to undo. This takes longer than what is heard.
+pub fn switched(which: Option<usize>) {
+    pipeline::show_switched(which, true);
     undo::step_now();
-    click("unloadBrirBtn");
-    undo::step_now();
-}
-
-/// The file field of the page: the window asks which file.
-pub fn ask_for_room() {
-    click("brirFileInput");
-}
-
-/// The Room drawer of the Graph page.
-pub fn show_rooms() {
-    click("uiTabBtn-analyze");
-    let button = doc().find("[data-drawer=\"room\"]");
-    if button.call("getAttribute", args!["aria-expanded"]).text() != "true" {
-        button.call("click", &[]);
-    }
 }
 
 pub fn show_settings() {
