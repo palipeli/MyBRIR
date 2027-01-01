@@ -42,3 +42,20 @@ fn it_does_its_work_when_its_input_closes() {
     drop(child.stdin.take());
     assert!(child.wait().unwrap().success());
 }
+
+/// What looking for players costs, which the service does once a second or two. Only asks, opens nothing.
+#[test]
+#[ignore]
+fn cost_of_looking() {
+    extern "C" {
+        fn clock_gettime_nsec_np(clock: u32) -> u64;
+    }
+    // SAFETY: `CLOCK_PROCESS_CPUTIME_ID`.
+    let used = || unsafe { clock_gettime_nsec_np(12) } as f64 / 1e6;
+    mac_audio::hal::others_play(&[]);
+    let (cpu, begun) = (used(), Instant::now());
+    for _ in 0..50 {
+        mac_audio::hal::others_play(&[0]);
+    }
+    println!("{:.3} ms of ours, {:.3} ms in all", (used() - cpu) / 50.0, begun.elapsed().as_secs_f64() * 20.0);
+}

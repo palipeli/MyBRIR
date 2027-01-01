@@ -19,8 +19,6 @@ use crate::fft::{self, Twiddles, V};
 
 pub const DIRECT_HEAD: usize = 128;
 pub const MAX_BLOCK: usize = 4096;
-pub const RING_IN: usize = 16384;
-pub const RING_OUT: usize = 32768;
 
 /// When output is due.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -145,15 +143,15 @@ impl Stage {
     }
 
     /// Processes one block of `block` new input samples.
-    /// `hist` holds the last RING_IN input samples per input channel (ring, mask RING_IN-1),
+    /// `hist` holds at least the last n input samples per input channel (ring, a power of two),
     /// `end` is the number of samples received so far, `out` is the output ring.
     fn run(&mut self, hist: &[Vec<f32>; 2], end: u64, out: &mut [Vec<f32>; 2], latency: usize) {
         let (b, n, size) = (self.block, self.n, fft::vectors(self.n));
         let slot = (self.block_index as usize) % self.depth;
         let z = &mut self.in_spec[slot * size..][..size];
         // The last n input samples.
-        let from = (end.wrapping_sub(n as u64) as usize) & (RING_IN - 1);
-        let first = n.min(RING_IN - from);
+        let from = (end.wrapping_sub(n as u64) as usize) & (hist[0].len() - 1);
+        let first = n.min(hist[0].len() - from);
         for (to, at, len) in [(0, from, first), (first, 0, n - first)] {
             fft::load(z, to / 4, &hist[0][at..at + len], &hist[1][at..at + len]);
         }
@@ -169,8 +167,8 @@ impl Stage {
         fft::add_mirrored(a, c);
         fft::inverse(a, &self.twiddles);
 
-        let start = ((self.block_index as usize) * b + self.offset + latency) & (RING_OUT - 1);
-        let first = b.min(RING_OUT - start);
+        let start = ((self.block_index as usize) * b + self.offset + latency) & (out[0].len() - 1);
+        let first = b.min(out[0].len() - start);
         let [left, right] = out;
         for (from, at, len) in [(0, start, first), (first, 0, b - first)] {
             fft::unload(a, (b + from) / 4, &mut left[at..at + len], &mut right[at..at + len]);
@@ -186,9 +184,9 @@ pub struct Convolver {
     timing: Timing,
     paths: Vec<Path>,
     stages: Vec<Stage>,
-    /// [RING_IN] input history rings
+    /// Input history rings, as long as the largest transform
     hist: [Vec<f32>; 2],
-    /// [RING_OUT] output accumulation rings
+    /// Output accumulation rings, as long as the furthest a stage writes ahead of the reader
     ring: [Vec<f32>; 2],
     /// [ir_channels][DIRECT_HEAD] head taps (latency 0 only)
     head_taps: Vec<f32>,
@@ -211,6 +209,9 @@ impl Convolver {
     ) -> Convolver {
         let ladder = build_ladder(ir_frames, timing.slack());
         let largest = ladder.iter().map(|&(block, ..)| 2 * block).max().unwrap_or(16);
+        let ring_in = largest.max(2 * DIRECT_HEAD);
+        let ahead = ladder.iter().map(|&(_, offset, _)| offset + timing.slack()).max().unwrap_or(0);
+        let ring_out = ahead.max(ring_in / 2).next_power_of_two();
         let twiddles = Arc::new(Twiddles::new(largest));
         let stages = ladder.into_iter().map(|(b, o, p)| Stage::new(b, o, p, twiddles.clone())).collect();
         Convolver {
@@ -219,8 +220,8 @@ impl Convolver {
             timing,
             paths,
             stages,
-            hist: [vec![0.0; RING_IN], vec![0.0; RING_IN]],
-            ring: [vec![0.0; RING_OUT], vec![0.0; RING_OUT]],
+            hist: [vec![0.0; ring_in], vec![0.0; ring_in]],
+            ring: [vec![0.0; ring_out], vec![0.0; ring_out]],
             head_taps: vec![0.0; ir_channels * DIRECT_HEAD],
             head_hist: vec![0.0; 2 * 2 * DIRECT_HEAD],
             head_pos: 0,
@@ -317,8 +318,9 @@ impl Convolver {
         let frames = input[0].len();
         let mut done = 0;
         while done < frames {
-            let in_at = (self.pos as usize) & (RING_IN - 1);
-            let out_at = (self.pos as usize) & (RING_OUT - 1);
+            let (ring_in, ring_out) = (self.hist[0].len(), self.ring[0].len());
+            let in_at = (self.pos as usize) & (ring_in - 1);
+            let out_at = (self.pos as usize) & (ring_out - 1);
             let span = self
                 .stages
                 .iter()
@@ -326,8 +328,8 @@ impl Convolver {
                 .min()
                 .unwrap_or(usize::MAX)
                 .min(frames - done)
-                .min(RING_IN - in_at)
-                .min(RING_OUT - out_at);
+                .min(ring_in - in_at)
+                .min(ring_out - out_at);
             let part = [&input[0][done..done + span], &input[1][done..done + span]];
             for (hist, x) in self.hist.iter_mut().zip(part) {
                 hist[in_at..in_at + span].copy_from_slice(x);

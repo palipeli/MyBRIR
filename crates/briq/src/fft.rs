@@ -341,8 +341,12 @@ macro_rules! kernels {
         #[allow(unused_unsafe)]
         fn $products(a: &mut [V], c: &mut [V], x: &[V], h: &[[V; 4]], terms: &[(usize, usize)]) {
             const TILE: usize = 64;
+            /// Pairs side by side: a sum waits some cycles for each of its products, others go on meanwhile.
+            const SIDE: usize = 4;
+            /// Terms added in one go.
+            const TERMS: usize = 4;
             let pairs = a.len() / 2;
-            assert!(c.len() == a.len());
+            assert!(c.len() == a.len() && pairs % SIDE == 0);
             for &(xo, ho) in terms {
                 assert!(xo + 2 * pairs <= x.len() && ho + pairs <= h.len());
             }
@@ -351,58 +355,40 @@ macro_rules! kernels {
                 c.fill(zero());
                 return;
             }
-            // SAFETY: i < pairs, checked for every term above.
-            macro_rules! add {
-                ($term:expr, $i:expr, $s:expr) => {
-                    unsafe {
-                        let (xo, ho) = $term;
-                        let (re, im) = (*x.get_unchecked(xo + 2 * $i), *x.get_unchecked(xo + 2 * $i + 1));
-                        let [ar, ai, cr, ci] = *h.get_unchecked(ho + $i);
-                        $s.0 = $nmadd(im, ai, $madd(re, ar, $s.0));
-                        $s.1 = $madd(im, ar, $madd(re, ai, $s.1));
-                        $s.2 = $nmadd(im, ci, $madd(re, cr, $s.2));
-                        $s.3 = $madd(im, cr, $madd(re, ci, $s.3));
-                    }
-                };
-            }
-            let ap = a.as_mut_ptr();
-            let cp = c.as_mut_ptr();
+            let (ap, cp) = (a.as_mut_ptr(), c.as_mut_ptr());
             for start in (0..pairs).step_by(TILE) {
                 let end = (start + TILE).min(pairs);
-                let mut two = terms.chunks_exact(2);
-                if let Some(first) = two.next() {
-                    let (t0, t1) = (first[0], first[1]);
-                    for i in start..end {
-                        let (a, c) = unsafe { (ap.add(2 * i), cp.add(2 * i)) };
-                        let mut s = (zero(), zero(), zero(), zero());
-                        add!(t0, i, s);
-                        add!(t1, i, s);
-                        unsafe { (*a, *a.add(1), *c, *c.add(1)) = s };
-                    }
-                    for t in &mut two {
-                        let (t0, t1) = (t[0], t[1]);
-                        for i in start..end {
-                            let (a, c) = unsafe { (ap.add(2 * i), cp.add(2 * i)) };
-                            let mut s = unsafe { (*a, *a.add(1), *c, *c.add(1)) };
-                            add!(t0, i, s);
-                            add!(t1, i, s);
-                            unsafe { (*a, *a.add(1), *c, *c.add(1)) = s };
+                for (pass, terms) in terms.chunks(TERMS).enumerate() {
+                    for i in (start..end).step_by(SIDE) {
+                        // SAFETY: i + SIDE <= pairs, checked for every term above.
+                        unsafe {
+                            let mut s = [[zero(); 4]; SIDE];
+                            if pass > 0 {
+                                for k in 0..SIDE {
+                                    let (re, im) = (2 * (i + k), 2 * (i + k) + 1);
+                                    s[k] = [*ap.add(re), *ap.add(im), *cp.add(re), *cp.add(im)];
+                                }
+                            }
+                            for &(xo, ho) in terms {
+                                let (xp, hp) = (x.as_ptr().add(xo), h.as_ptr().add(ho + i));
+                                for k in (0..SIDE).step_by(2) {
+                                    // The first products of two pairs, then the second ones, which wait for them.
+                                    let ((rr, ri), (qr, qi)) = ((2 * (i + k), 2 * (i + k) + 1), (2 * (i + k) + 2, 2 * (i + k) + 3));
+                                    let (r, q) = ((*xp.add(rr), *xp.add(ri)), (*xp.add(qr), *xp.add(qi)));
+                                    let ([ar, ai, cr, ci], [br, bi, dr, di]) = (*hp.add(k), *hp.add(k + 1));
+                                    let [s0, s1, s2, s3] = s[k];
+                                    let [t0, t1, t2, t3] = s[k + 1];
+                                    let (s0, s1, s2, s3) = ($madd(r.0, ar, s0), $madd(r.0, ai, s1), $madd(r.0, cr, s2), $madd(r.0, ci, s3));
+                                    let (t0, t1, t2, t3) = ($madd(q.0, br, t0), $madd(q.0, bi, t1), $madd(q.0, dr, t2), $madd(q.0, di, t3));
+                                    s[k] = [$nmadd(r.1, ai, s0), $madd(r.1, ar, s1), $nmadd(r.1, ci, s2), $madd(r.1, cr, s3)];
+                                    s[k + 1] = [$nmadd(q.1, bi, t0), $madd(q.1, br, t1), $nmadd(q.1, di, t2), $madd(q.1, dr, t3)];
+                                }
+                            }
+                            for k in 0..SIDE {
+                                let (re, im) = (2 * (i + k), 2 * (i + k) + 1);
+                                [*ap.add(re), *ap.add(im), *cp.add(re), *cp.add(im)] = s[k];
+                            }
                         }
-                    }
-                    for &t in two.remainder() {
-                        for i in start..end {
-                            let (a, c) = unsafe { (ap.add(2 * i), cp.add(2 * i)) };
-                            let mut s = unsafe { (*a, *a.add(1), *c, *c.add(1)) };
-                            add!(t, i, s);
-                            unsafe { (*a, *a.add(1), *c, *c.add(1)) = s };
-                        }
-                    }
-                } else if let Some(&t0) = two.remainder().first() {
-                    for i in start..end {
-                        let (a, c) = unsafe { (ap.add(2 * i), cp.add(2 * i)) };
-                        let mut s = (zero(), zero(), zero(), zero());
-                        add!(t0, i, s);
-                        unsafe { (*a, *a.add(1), *c, *c.add(1)) = s };
                     }
                 }
             }

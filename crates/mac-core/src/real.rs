@@ -47,7 +47,9 @@ impl System for Real {
             return Permission::Asked;
         }
         if let Some((p, at)) = self.known {
-            if at.elapsed() < Duration::from_millis(900) {
+            // Taken away while it plays, only silence comes, which is told anyway.
+            let good = if p == Permission::Granted { 10_000 } else { 900 };
+            if at.elapsed() < Duration::from_millis(good) {
                 return p;
             }
         }

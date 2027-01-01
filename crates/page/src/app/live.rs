@@ -509,6 +509,7 @@ fn init_power() {
             crate::meters::on_hidden();
         } else {
             crate::graph_render::on_visible();
+            engine::wake_meters();
         }
         engine::sync_meter_tap();
         engine::sync_fft_tap();

@@ -15,7 +15,7 @@ pub const ACCENT: &str = "#ff45fc";
 /// The page's own colour, light and dark.
 const PLAIN: [&str; 2] = ["#f6f5f4", "#121212"];
 /// Its parts: the name of the tab, and the element.
-const PAGES: [(&str, &str); 4] = [("look", "settingsLook"), ("sound", "settingsSound"), ("data", "settingsData"), ("about", "settingsAbout")];
+const PAGES: [(&str, &str); 5] = [("look", "settingsLook"), ("sound", "settingsSound"), ("data", "settingsData"), ("backup", "settingsBackup"), ("about", "settingsAbout")];
 const THEMES: [(&str, &str); 2] = [("light", "Light"), ("dark", "Dark")];
 
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
@@ -334,8 +334,6 @@ fn show_sound() {
     }
     text_of("settingsEngine", &format!("Now: {} · {}", id("liveLatencyReadout").str("textContent").trim(), id("audioCtxRateBadge").str("textContent").trim()));
 }
-
-const PAGES: [(&str, &str); 4] = [("look", "settingsLook"), ("sound", "settingsSound"), ("backup", "settingsBackup"), ("about", "settingsAbout")];
 
 fn page(which: &str) {
     for (name, el) in PAGES {

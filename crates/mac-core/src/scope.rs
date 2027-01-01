@@ -14,7 +14,8 @@ pub struct Scope {
     on: AtomicBool,
     /// Frames written so far.
     at: AtomicUsize,
-    sides: [Box<[AtomicU32]>; 2],
+    /// Made with the first mixer: most scopes never see one.
+    sides: OnceLock<[Box<[AtomicU32]>; 2]>,
     input: AtomicU32,
     /// Of the open output.
     rate: AtomicU32,
@@ -24,8 +25,7 @@ pub struct Scope {
 
 impl Default for Scope {
     fn default() -> Scope {
-        let side = || (0..HELD).map(|_| AtomicU32::new(0)).collect();
-        Scope { on: AtomicBool::new(false), at: AtomicUsize::new(0), sides: [side(), side()], input: AtomicU32::new(0), rate: AtomicU32::new(0), tape: OnceLock::new() }
+        Scope { on: AtomicBool::new(false), at: AtomicUsize::new(0), sides: OnceLock::new(), input: AtomicU32::new(0), rate: AtomicU32::new(0), tape: OnceLock::new() }
     }
 }
 
@@ -39,11 +39,13 @@ impl Scope {
 
     /// Nothing plays any more.
     pub fn clear(&self) {
-        self.sides.iter().flat_map(|s| s.iter()).for_each(|x| x.store(0, Relaxed));
+        self.sides.get().into_iter().flatten().flat_map(|s| s.iter()).for_each(|x| x.store(0, Relaxed));
         self.input.store(0, Relaxed);
     }
 
+    /// Before the audio thread has it, for this takes memory.
     pub(crate) fn set_rate(&self, rate: f64) {
+        self.sides.get_or_init(|| [(); 2].map(|_| (0..HELD).map(|_| AtomicU32::new(0)).collect()));
         self.rate.store(rate.round() as u32, Relaxed);
     }
 
@@ -66,8 +68,9 @@ impl Scope {
         if !self.on.load(Relaxed) {
             return;
         }
+        let Some(sides) = self.sides.get() else { return };
         let at = self.at.load(Relaxed);
-        for (side, from) in self.sides.iter().zip([left, right]) {
+        for (side, from) in sides.iter().zip([left, right]) {
             let (first, rest) = from.split_at(from.len().min(HELD - at % HELD));
             side[at % HELD..].iter().zip(first).chain(side.iter().zip(rest)).for_each(|(to, x)| to.store(x.to_bits(), Relaxed));
         }
@@ -89,13 +92,11 @@ impl Scope {
     pub fn add_last(&self, side: usize, to: &mut [f32]) {
         let (at, n) = (self.at.load(Acquire), to.len());
         // Nothing has played here yet.
-        if at == 0 {
-            return;
-        }
+        let Some(sides) = self.sides.get().filter(|_| at != 0) else { return };
         // The ring's end lies in the middle of them, or not.
         let from = at.wrapping_sub(n) % HELD;
         let (first, rest) = to.split_at_mut(n.min(HELD - from));
-        for (to, held) in [(first, &self.sides[side][from..]), (rest, &self.sides[side][..])] {
+        for (to, held) in [(first, &sides[side][from..]), (rest, &sides[side][..])] {
             to.iter_mut().zip(held).for_each(|(x, h)| *x += f32::from_bits(h.load(Relaxed)));
         }
     }
@@ -169,6 +170,7 @@ mod tests {
     #[test]
     fn shows_the_last_samples_and_only_when_watched() {
         let s = Scope::default();
+        s.set_rate(48000.0);
         let ramp = |from: usize| (0..500).map(|i| (from + i) as f32).collect::<Vec<_>>();
         s.goes_out(&ramp(0), &ramp(0));
         let mut out = [1.0; 4];
@@ -194,6 +196,7 @@ mod tests {
     #[test]
     fn a_sine_has_the_level_of_the_web_audio_analyser() {
         let scope = Arc::new(Scope::default());
+        scope.set_rate(48000.0);
         scope.watch(true);
         let sine: Vec<f32> = (0..8192).map(|i| 0.5 * (TAU * 171.0 * (i % 8192) as f32 / 8192.0).sin()).collect();
         scope.goes_out(&sine, &sine);

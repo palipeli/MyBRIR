@@ -316,7 +316,7 @@ impl<S: System> Follow<S> {
         }
         match (&self.open, self.pending) {
             (Some(_), true) => Some(0.02),
-            (Some(_), false) => Some(1.0),
+            (Some(o), false) => Some(if fold && o.quiet.is_none() { LOOK } else { 1.0 }),
             (None, _) => Some((self.wait - now).max(0.01)),
         }
     }

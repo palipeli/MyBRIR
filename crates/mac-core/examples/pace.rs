@@ -18,9 +18,27 @@ fn used() -> [f64; 3] {
     [u[2] as f64 * s, u[3] as f64 * s, u[32] as f64]
 }
 
+/// As Core Audio's own threads: `REALTIME=1`.
+fn realtime(step: usize) {
+    extern "C" {
+        fn mach_thread_self() -> u32;
+        fn thread_policy_set(thread: u32, flavor: u32, policy: *const u32, count: u32) -> i32;
+    }
+    let ticks = |s: f64| (s * 24e6) as u32;
+    let period = step as f64 / 48000.0;
+    // Period, computation, constraint, preemptible.
+    let policy = [ticks(period), ticks(period * 0.1), ticks(period), 1];
+    // SAFETY: `THREAD_TIME_CONSTRAINT_POLICY` with its four values.
+    assert_eq!(unsafe { thread_policy_set(mach_thread_self(), 2, policy.as_ptr(), 4) }, 0);
+}
+
 fn main() {
     let mut args = std::env::args().skip(1).map(|a| a.parse::<usize>().expect("a number"));
+    let only = std::env::var("ONLY").unwrap_or_default();
     let (step, seconds) = (args.next().unwrap_or(512), args.next().unwrap_or(5));
+    if std::env::var_os("REALTIME").is_some() {
+        realtime(step);
+    }
     let read = |start: &str| std::fs::read_dir("test_suite").unwrap().map(|f| f.unwrap().path()).find(|p| p.file_name().unwrap().to_str().unwrap().starts_with(start)).unwrap();
     let preset = Arc::new(load_preset(&std::fs::read_to_string(read("Michelle")).unwrap()).unwrap());
     let room = Arc::new(Brir::from_wav("reference", &std::fs::read(read("BRIR")).unwrap()).unwrap());
@@ -41,12 +59,13 @@ fn main() {
         ("effects, room", Some(Settings { limiter: false, ..all.clone() }), true),
         ("effects, room, limiter", Some(all), true),
     ];
-    for (name, settings, fold) in cases {
+    for (name, settings, fold) in cases.into_iter().filter(|c| c.0.ends_with(&only)) {
         let mut desk = None;
         let mut mixer = settings.map(|s| {
             let (m, mut d) = mixer(&s, 48000.0, step, None).unwrap();
             if fold {
                 d.rest(true).unwrap();
+                assert!(d.folded().is_some(), "not worth folding");
             }
             desk = Some(d);
             m

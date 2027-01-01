@@ -563,10 +563,9 @@ thread_local! {
     static TICK_WIN: std::cell::RefCell<Option<Window>> = const { std::cell::RefCell::new(None) };
 }
 
-/// Pause the 1 Hz background timer while hidden and the engine meter tick is already
-/// running (at 500 ms); always run otherwise.
+/// Pauses the 1 Hz timer while hidden: it only shows things.
 pub fn sync_timer() {
-    let want = !(crate::app::quick::hidden() && crate::app::engine::is_ticking());
+    let want = !crate::app::quick::hidden();
     let Some(window) = TICK_WIN.with_borrow(Clone::clone) else { return };
     if want {
         if TICK_TIMER.get().is_some() {

@@ -237,10 +237,6 @@ fn next_tick(ms: i32) {
     });
 }
 
-pub fn is_ticking() -> bool {
-    TICKING.get()
-}
-
 pub fn wake_meters() {
     if ctx().is_some() && !TICKING.replace(true) {
         METER.set(Meter { was_playing: false, audible: now(), ..METER.get() });
@@ -270,6 +266,14 @@ fn tick() {
     }
     let mut m = METER.get();
     let (playing, hidden) = (playing(), quick::hidden());
+    // Nobody sees it: `visibilitychange` starts it again. The spatial player counts its time here.
+    if hidden && !spatial_playing() {
+        sync_fft_tap();
+        sync_meter_tap();
+        meters::turn_icon(true);
+        TICKING.set(false);
+        return;
+    }
     let repaint = at - m.text >= 190.0 || !playing;
     if repaint {
         m.text = at;
