@@ -789,6 +789,12 @@ pub(crate) fn handle_click(
                     if let Some(target_node_id) =
                         doc.label_bound_input_element(node_id).map(|n| n.id)
                     {
+                        // MyBRIR: a click on the control itself, one without an answer of its own such as a slider, has come up here
+                        // from it. Sent back, it would come up again, without an end.
+                        if doc.node_chain(target).contains(&target_node_id) {
+                            break 'matched;
+                        }
+
                         // Apply default click event action for target node
                         let target_node = doc.get_node_mut(target_node_id).unwrap();
                         let disabled = target_node

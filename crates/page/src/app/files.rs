@@ -351,6 +351,8 @@ pub fn set_smoothing(octaves: f64) {
 
 fn show_workbench(tab: &'static str) {
     state().set("activeWorkbenchTab", tab);
+    // It works on the preset.
+    id("autoEqCard").class("hidden", tab != "effetune");
     for (name, button, panel, color) in [
         ("effetune", "tabEffeTuneWorkbench", "effeTuneWorkbenchContainer", "purple"),
         ("apo", "tabApoWorkbench", "apoWorkbenchContainer", "amber"),

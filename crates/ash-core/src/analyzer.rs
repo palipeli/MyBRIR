@@ -379,7 +379,16 @@ pub struct FitEval<'a> {
     cos2_w: Vec<f64>,
     sin2_w: Vec<f64>,
     sum_dsp: Vec<f64>,
-    band_grid: Vec<f64>,
+    /// Each band's curve, and the band it was computed for: bands are tried out one at a time, so all but one of them are as they were.
+    curves: Vec<f64>,
+    known: Vec<[f64; 4]>,
+    /// What is missing at each point, in dB, as of the last evaluation.
+    missing: Vec<f64>,
+    /// A point this near (dB) is met; points are counted up to `top` Hz.
+    pub near: f64,
+    pub top: f64,
+    /// What a band costs for each dB squared of its gain.
+    pub cost: f64,
 }
 
 impl<'a> FitEval<'a> {
@@ -423,20 +432,44 @@ impl<'a> FitEval<'a> {
             cos2_w,
             sin2_w,
             sum_dsp: vec![0.0f64; n],
-            band_grid: vec![0.0f64; n],
+            curves: Vec::new(),
+            known: Vec::new(),
+            missing: vec![0.0f64; n],
+            near: 0.75,
+            top: 14000.0,
+            cost: 0.015,
         }
+    }
+
+    /// What was missing at each point when it was evaluated last, in dB.
+    pub fn missing(&self) -> &[f64] {
+        &self.missing
+    }
+
+    /// How much each point counts.
+    pub fn weights(&self) -> &[f64] {
+        self.weights
     }
 
     pub fn eval(&mut self, bands: &[f64]) -> [f64; 4] {
         let n = self.freqs.len();
         let n_bands = bands.len() / 4;
         self.sum_dsp.fill(0.0);
+        if self.known.len() < n_bands {
+            self.known.resize(n_bands, [f64::NAN; 4]);
+            self.curves.resize(n_bands * n, 0.0);
+        }
         for b in 0..n_bands {
-            let c = design_biquad_rbj(bands[4 * b + 3] as i32, bands[4 * b], bands[4 * b + 1], bands[4 * b + 2], self.fs);
-            let (cos_w, sin_w, cos2_w, sin2_w) = (&self.cos_w, &self.sin_w, &self.cos2_w, &self.sin2_w);
-            eval_biquad_grid_db_trig(&c, cos_w, sin_w, cos2_w, sin2_w, &mut self.band_grid, false);
-            for k in 0..n {
-                self.sum_dsp[k] += self.band_grid[k];
+            let band = [bands[4 * b], bands[4 * b + 1], bands[4 * b + 2], bands[4 * b + 3]];
+            let curve = &mut self.curves[b * n..(b + 1) * n];
+            if self.known[b] != band {
+                let c = design_biquad_rbj(band[3] as i32, band[0], band[1], band[2], self.fs);
+                eval_biquad_grid_db_trig(&c, &self.cos_w, &self.sin_w, &self.cos2_w, &self.sin2_w, curve, false);
+                self.known[b] = band;
+            }
+            // In the order of the bands, so that the sum is the same to the last bit, whoever was computed when.
+            for (sum, v) in self.sum_dsp.iter_mut().zip(curve) {
+                *sum += *v;
             }
         }
         let mut anchor_shift = 0.0f64;
@@ -459,7 +492,8 @@ impl<'a> FitEval<'a> {
             let y = self.locked_avg[k] + self.sum_dsp[k] + anchor_shift;
             let mid_err = self.target_mid[k] - y;
             let abs_err = mid_err.abs();
-            if abs_err > 0.75 && self.freqs[k] <= 14000.0 {
+            self.missing[k] = mid_err;
+            if abs_err > self.near && self.freqs[k] <= self.top {
                 out_count += 1.0;
             }
             loss += wt * (mid_err * mid_err);
@@ -472,7 +506,7 @@ impl<'a> FitEval<'a> {
         }
         for b in 0..n_bands {
             let g = bands[4 * b + 1];
-            loss += 0.015 * g * g;
+            loss += self.cost * g * g;
         }
         [loss, out_count, max_err_idx, max_err_signed]
     }
@@ -497,6 +531,38 @@ pub fn fit_eval_bands(
 /// order and acceptance rule (loss improvement > 1e-4), bands mutated in
 /// place ([freq, gain, q, type_code] * n). Returns the best metrics.
 pub fn fit_optimize(ev: &mut FitEval, bands: &mut [f64], passes: usize) -> [f64; 4] {
+    fit_within(ev, bands, passes, &Reach::default(), None)
+}
+
+/// How far the bands may go. The default is what `optimizeCoordinateDescent` allows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Reach {
+    /// Hz, and up to which Hz a high shelf goes.
+    pub low: f64,
+    pub high: f64,
+    pub high_shelf: f64,
+    /// Largest Q: of a band below 3.8 kHz, above it, and of a high shelf.
+    pub q: f64,
+    pub q_treble: f64,
+    pub q_shelf: f64,
+    /// dB either way.
+    pub gain: f64,
+}
+
+impl Default for Reach {
+    fn default() -> Reach {
+        Reach { low: 20.0, high: 11000.0, high_shelf: 12000.0, q: 2.5, q_treble: 1.25, q_shelf: 1.1, gain: 18.0 }
+    }
+}
+
+impl Reach {
+    fn max_q(&self, shelf: bool, f: f64) -> f64 {
+        if shelf { self.q_shelf } else if f >= 3800.0 { self.q_treble } else { self.q }
+    }
+}
+
+/// `only`: these bands move, all others stay.
+pub fn fit_within(ev: &mut FitEval, bands: &mut [f64], passes: usize, reach: &Reach, only: Option<&[usize]>) -> [f64; 4] {
     let n_bands = bands.len() / 4;
     let f_mults = [0.78f64, 0.90, 0.96, 1.04, 1.11, 1.28];
     let g_deltas = [-3.0f64, -1.4, -0.5, -0.2, 0.2, 0.5, 1.4, 3.0];
@@ -504,7 +570,7 @@ pub fn fit_optimize(ev: &mut FitEval, bands: &mut [f64], passes: usize) -> [f64;
     let mut best = ev.eval(bands);
     for _pass in 0..passes {
         let mut improved = false;
-        for b in 0..n_bands {
+        for b in (0..n_bands).filter(|b| only.is_none_or(|o| o.contains(b))) {
             let o = 4 * b;
             let is_hs = bands[o + 3] as i32 == 2;
             // Frequency candidates (JS also clamps q into the new max here
@@ -512,10 +578,10 @@ pub fn fit_optimize(ev: &mut FitEval, bands: &mut [f64], passes: usize) -> [f64;
             for &m in &f_mults {
                 let prev_f = bands[o];
                 let prev_q = bands[o + 2];
-                let max_f = if is_hs { 12000.0 } else { 11000.0 };
-                let cand_f = (prev_f * m).clamp(20.0, max_f);
+                let max_f = if is_hs { reach.high_shelf } else { reach.high };
+                let cand_f = (prev_f * m).clamp(reach.low, max_f);
                 bands[o] = cand_f;
-                let max_q_for_f = if is_hs { 1.1 } else if cand_f >= 3800.0 { 1.25 } else { 2.5 };
+                let max_q_for_f = reach.max_q(is_hs, cand_f);
                 if bands[o + 2] > max_q_for_f {
                     bands[o + 2] = max_q_for_f;
                 }
@@ -530,7 +596,7 @@ pub fn fit_optimize(ev: &mut FitEval, bands: &mut [f64], passes: usize) -> [f64;
             }
             for &d in &g_deltas {
                 let prev_g = bands[o + 1];
-                bands[o + 1] = (prev_g + d).clamp(-18.0, 18.0);
+                bands[o + 1] = (prev_g + d).clamp(-reach.gain, reach.gain);
                 let e = ev.eval(bands);
                 if e[0] < best[0] - 1e-4 {
                     best = e;
@@ -541,7 +607,7 @@ pub fn fit_optimize(ev: &mut FitEval, bands: &mut [f64], passes: usize) -> [f64;
             }
             for &m in &q_mults {
                 let prev_q = bands[o + 2];
-                let max_q = if is_hs { 1.1 } else if bands[o] >= 3800.0 { 1.25 } else { 2.5 };
+                let max_q = reach.max_q(is_hs, bands[o]);
                 bands[o + 2] = (prev_q * m).clamp(0.5, max_q);
                 let e = ev.eval(bands);
                 if e[0] < best[0] - 1e-4 {

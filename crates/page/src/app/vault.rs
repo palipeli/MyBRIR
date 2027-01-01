@@ -22,7 +22,7 @@ pub const LIVE: &str = "pubic.live.v1";
 
 /// What belongs to a configuration. Not in it: where one is in the app (page, drawers), the tracks of the players, which are
 /// media, downloads, and what can be computed again. A new setting has to be named here, and read again in `snapshots::reload`.
-pub const SETTINGS: [&str; 7] = ["pubic.settings.v1", LIVE, "mybrirLook", "mybrirOutput", "mybrirSpectrumDetail", "mybrirRecordSource", "mybrirRecordFormat"];
+pub const SETTINGS: [&str; 8] = ["pubic.settings.v1", LIVE, super::auto_eq::KEY, "mybrirLook", "mybrirOutput", "mybrirSpectrumDetail", "mybrirRecordSource", "mybrirRecordFormat"];
 pub const VALUES: [(&str, &str); 12] = [
     ("kv", HISTORY), ("kv", "spatialBrirV2"),
     ("files", "iem"), ("files", "preset"), ("files", "brir"), ("files", "apo"),

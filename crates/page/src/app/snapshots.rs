@@ -186,6 +186,7 @@ async fn reload() {
     undo::clear();
     persist::forget_uploads();
     settings::read_again();
+    super::auto_eq::read_again();
     live::read_again();
     for (i, (key, select)) in CHOICES.into_iter().enumerate() {
         id(select).set("value", setting(key).unwrap_or_else(|| FIRST.with_borrow(|f| f[i].clone())));

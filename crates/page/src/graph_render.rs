@@ -254,6 +254,13 @@ pub fn freq_range() -> (f64, f64) {
     quick::state(|s| (s.f_min(), s.f_max())).unwrap_or((20.0, 20000.0))
 }
 
+thread_local!(static RANGE: std::cell::Cell<Option<(f64, f64)>> = const { std::cell::Cell::new(None) });
+
+/// Frequencies (Hz) outside of which the graph is dimmed, while somebody sets the range of Auto EQ. True: they are others now.
+pub fn set_range(range: Option<(f64, f64)>) -> bool {
+    RANGE.replace(range) != range
+}
+
 thread_local!(static LIGHT: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) });
 
 /// The theme changed (`theme.rs`).
@@ -1066,6 +1073,22 @@ pub fn render(window: &Window) {
     }
 
     ctx.restore();
+
+    if let Some((low, high)) = RANGE.get() {
+        let (from, to) = (PAD_LEFT, PAD_LEFT + geom.plot_w);
+        let (a, b) = (geom.x_of_f(low).clamp(from, to), geom.x_of_f(high).clamp(from, to));
+        fill_style(&ctx, if is_light { "rgba(255, 255, 255, 0.62)" } else { "rgba(5, 8, 20, 0.62)" });
+        ctx.fill_rect(from, PAD_TOP, a - from, geom.plot_h);
+        ctx.fill_rect(b, PAD_TOP, to - b, geom.plot_h);
+        stroke_style(&ctx, if is_light { "#047857" } else { "#34d399" });
+        ctx.set_line_width(1.5);
+        for x in [a, b].into_iter().filter(|x| *x > from + 1.0 && *x < to - 1.0) {
+            ctx.begin_path();
+            ctx.move_to(x, PAD_TOP);
+            ctx.line_to(x, PAD_TOP + geom.plot_h);
+            ctx.stroke();
+        }
+    }
 
     // Plot border.
     stroke_style(&ctx, p.border);

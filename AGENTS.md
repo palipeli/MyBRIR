@@ -43,6 +43,14 @@ possible, below the targets. Simulated sound only, as before.
 - [x] **H2. Typing**: Backspace did nothing in **any** field of the app. `blitz-dom` leaves it to macOS's key bindings, which the window never asked for. It does now
   (`NSTextInputClient` in `window.rs`): words and lines are deleted and chosen as everywhere on a Mac, accents, Chinese and Japanese input, dictation, and there is an Edit menu. Check: `MYBRIR_PART=typing`
 
+- [x] **H3. Auto EQ: strength and range** (`page/src/app/auto_eq.rs`, `corrections.rs`; check `MYBRIR_PART=autoeq`). The middle with all frequencies is the web app's fit to the last digit. Below it less of
+  what is missing is made up for, by the same filters; above it the usual fit comes first, then more and narrower filters go where most is missing
+  - Left from the target up to 10 kHz, mean of 19 headphones, by strength 0, 25, 50, 62, 75, 88, 100: 3.5, 2.3, 1.5, 0.66, 0.43, 0.31, 0.23 dB; 1 to 14 ms, so the filters follow the slider while it is dragged.
+    `FitEval` keeps each filter's curve: only the one that is tried out is computed anew, with the same bits as before
+  - Outside of the range the response stays (0.1-0.4 dB at the edges). Auto EQ knows its own filters again (`own`) and begins each time with what was there before them (`base`):
+    the same wish gives the same filters, whatever was tried in between. One touched by hand is the user's from then on
+  - Found on the way: a click on a slider within its label went round and round in `blitz-dom` until the app ended; fixed there
+
 ## Next, after 0.3.1b (written down at the owner's wish, 2027-01-01; not begun)
 
 0.3.1b is published as the latest release. All four CPU and memory targets below are still missed: see "Targets". What to do next comes from the usability test

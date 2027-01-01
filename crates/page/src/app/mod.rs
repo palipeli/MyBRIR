@@ -5,6 +5,7 @@
 //! published on `window` in each module's `init`.
 
 pub(crate) mod ash_data;
+pub(crate) mod auto_eq;
 pub(crate) mod ash_synth;
 mod bridge;
 mod briq;
@@ -61,6 +62,7 @@ pub fn init() {
     headphones::init();
     pipeline::init();
     corrections::init();
+    auto_eq::init();
     brir::init();
     engine::init();
     graph::init();

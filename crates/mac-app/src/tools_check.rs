@@ -264,3 +264,92 @@ pub fn headphones(app: &NSApplication, view: &PageView, dir: &str, check: Check)
     wait(app, 6.0);
     println!("     memory {:.1} MB, {memory:.1} before the tab was opened", usage().1);
 }
+
+/// Auto EQ with another strength and range, by the controls in the Parametric EQ panel.
+pub fn auto_eq(app: &NSApplication, view: &PageView, dir: &str, check: Check) {
+    // Without the preset's own filters: a headphone from the list, and the flat template.
+    page(view, || { let _ = id("effectsReset").call("click", &[]); });
+    view.run();
+    wait(app, 0.4);
+    click(app, view, "[data-drawer=headphones]");
+    click(app, view, "#hpSearch");
+    write(view, "audeze lcd-2");
+    wait(app, 0.2);
+    press(view, DOWN, Flags::empty());
+    wait(app, 0.3);
+    let miss = || page(view, || window().get("state").get("computed").get("targetRmseDb").number());
+    let filters = || page(view, || {
+        let all = window().get("state").get("preset").get("pipeline");
+        let on = |s: &JsValue| (0..15).filter(|b| s.get("parameters").get(&format!("e{b}")).is_truthy()).map(|b| [s.get("parameters").get(&format!("f{b}")).number(), s.get("parameters").get(&format!("g{b}")).number(), s.get("parameters").get(&format!("q{b}")).number()]).collect::<Vec<_>>();
+        (0..webish::object::length(&all)).map(|i| all.get(&i.to_string())).filter(|s| s.get("name").text() == "15Band PEQ").flat_map(|s| on(&s)).collect::<Vec<[f64; 3]>>()
+    });
+    let place = |what: &str| page(view, || { let r = first(what).call("getBoundingClientRect", &[]).unwrap_or_default(); let n = |k: &str| r.get(k).number(); (n("left"), n("top"), n("width"), n("height")) });
+    let drag = |from: (f64, f64), to: (f64, f64)| {
+        real(view, E::MouseMoved, from);
+        real(view, E::LeftMouseDown, from);
+        for i in 1..=12 {
+            let k = i as f64 / 12.0;
+            real(view, E::LeftMouseDragged, (from.0 + k * (to.0 - from.0), from.1 + k * (to.1 - from.1)));
+            wait(app, 1.0 / 60.0);
+        }
+        real(view, E::LeftMouseUp, to);
+        wait(app, 0.4);
+    };
+    let strength = |share: f64| {
+        let (x, y, w, h) = place("#autoEqStrength");
+        let now = value(view, "autoEqStrength").parse::<f64>().unwrap_or(50.0) / 100.0;
+        let at = |k: f64| (x + 12.0 + (w - 24.0) * k, y + h / 2.0);
+        drag(at(now), at(share));
+    };
+    let plain = miss();
+    click(app, view, "#autoEqRun");
+    wait(app, 0.4);
+    let (usual, few) = (miss(), filters());
+    check(usual < 0.6 * plain && few.len() <= 8 && few.iter().all(|f| f[2] <= 2.5), format!("balanced: {plain:.2} dB from the target, then {usual:.2} with {} filters; \"{}\"", few.len(), text(view, "autoEqNote")));
+    click(app, view, "#autoEqRun");
+    wait(app, 0.3);
+    check(filters() == few, format!("once more changes nothing: {:.2} dB, {} filters", miss(), filters().len()));
+    // Dragged: the filters follow, for they are its own.
+    strength(1.0);
+    let (exact, many) = (miss(), filters());
+    shot(view, &format!("{dir}/exact.png"));
+    check(exact < 0.6 * usual && many.len() > few.len() && value(view, "autoEqStrength") == "100", format!("exact: {exact:.2} dB with {} filters, Q up to {:.1}; \"{}\", \"{}\"", many.len(), many.iter().map(|f| f[2]).fold(0.0, f64::max), text(view, "autoEqStrengthText"), text(view, "autoEqNote")));
+    strength(0.0);
+    let gentle = miss();
+    check(gentle > usual && gentle < plain, format!("gentle: {gentle:.2} dB; \"{}\"", text(view, "autoEqNote")));
+    strength(0.7);
+    // The range by its ends.
+    let (x, y, w, h) = place("#autoEqRange");
+    let at = |f: f64| (x + w * (f / 20.0).ln() / 1000f64.ln(), y + h / 2.0);
+    drag(at(20.0), at(200.0));
+    real(view, E::MouseMoved, at(1000.0));
+    wait(app, 0.1);
+    shot(view, &format!("{dir}/range.png"));
+    drag(at(20000.0), at(4000.0));
+    let within = filters();
+    let text_now = text(view, "autoEqRangeText");
+    check(!within.is_empty() && within.iter().all(|f| (150.0..=4500.0).contains(&f[0])) && text_now.starts_with('2') && text_now.contains("kHz"), format!("from {text_now}: {} filters, {:?}", within.len(), within.iter().map(|f| f[0] as i32).collect::<Vec<_>>()));
+    let kept = page(view, || window().get("localStorage").call("getItem", &["mybrirAutoEq".into()]).unwrap_or_default().text());
+    check(kept.contains("\"strength\":70") && kept.contains("\"low\":2"), format!("kept: {}", &kept[..kept.len().min(70)]));
+    // A filter of the user's own in between is left alone.
+    let begun = Instant::now();
+    press(view, RIGHT, Flags::empty());
+    wait(app, 0.3);
+    println!("     one step with a key, {:.0} ms with 300 of waiting", begun.elapsed().as_secs_f64() * 1e3);
+    click(app, view, "#autoEqReset");
+    wait(app, 0.3);
+    check(text(view, "autoEqRangeText") == "All" && value(view, "autoEqStrength") == "50" && filters() == few, format!("reset: the first filters again, {:.2} dB", miss()));
+    // Once somebody has touched one, moving the slider changes nothing by itself.
+    let by_hand = page(view, || first("#effeTuneWorkbenchContainer tr:has(input:checked) [id^=peq-gain-]").get("id").text());
+    page(view, || { let _ = id(&by_hand).get("nextElementSibling").call("click", &[]); });
+    view.run();
+    wait(app, 0.3);
+    let before = filters();
+    println!("     {by_hand} is {} dB now, {}", value(view, &by_hand), if before == few { "which the preset does not have" } else { "as in the preset" });
+    strength(0.9);
+    check(filters() == before, "a filter that was changed by hand: the slider alone moves nothing any more".into());
+    for _ in 0..3 {
+        click(app, view, "#undoBtn");
+    }
+    shot(view, &format!("{dir}/after.png"));
+}

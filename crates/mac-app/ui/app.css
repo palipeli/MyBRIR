@@ -378,3 +378,22 @@ label:has(#liveSuspendIdleCheck) { display: none; }
 #hpAbout { font-size: 11px; line-height: 1.45; color: var(--text-secondary); }
 #hpAutoEq:disabled { opacity: 0.45; }
 .pv-key-raw::before { color: var(--text-secondary); }
+/* ---- Auto EQ: its strength and range, above the cards of the Parametric EQ panel (owner, 2027-01-01) ---- */
+/* Each part has its place, whatever it says: nothing may move under the hand that drags. */
+.aeq { display: grid; grid-template-columns: auto auto minmax(0, 1fr) 236px auto; align-items: center; gap: 8px 18px; padding: 8px 12px; }
+.aeq.hidden { display: none; }
+#autoEqReset[hidden] { visibility: hidden; }
+.aeq-part { display: flex; align-items: center; gap: 10px; font-size: 12px; color: var(--text-secondary); }
+.aeq-part>b { font-weight: 600; color: var(--text-primary); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.aeq-strength>input { width: 150px; }
+.aeq-strength>b { width: 62px; }
+.aeq-freq { min-width: 0; }
+@media (max-width: 1400px) { .aeq { grid-template-columns: auto auto minmax(0, 1fr) auto; } #autoEqNote { grid-area: 2 / 2 / 3 / 4; } #autoEqReset { grid-area: 1 / 4; } }
+@media (max-width: 760px) { .aeq { grid-template-columns: auto minmax(0, 1fr) auto; } .aeq-freq { grid-area: 2 / 1 / 3 / 4; } #autoEqNote { grid-area: 3 / 1 / 4 / 4; } #autoEqReset { grid-area: 1 / 3; } .aeq-strength>input { width: 100%; min-width: 60px; } }
+.aeq-freq>b { width: 128px; }
+#autoEqRange { position: relative; flex: 1 1 0; min-width: 120px; height: 24px; margin: 0 9px; cursor: default; touch-action: none; }
+#autoEqRange::before { content: ""; position: absolute; left: -9px; right: -9px; top: 9px; height: 6px; border-radius: 3px; background: var(--trough-bg); border: 1px solid var(--line); }
+#autoEqRange>i { position: absolute; top: 10px; height: 4px; border-radius: 2px; background: #34d399; }
+#autoEqRange>button { position: absolute; top: 3px; width: 18px; height: 18px; margin-left: -9px; border-radius: 50%; background: linear-gradient(180deg, #ffffff, #dbe4ee); border: 1px solid rgba(15, 23, 42, 0.35); box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45); }
+#autoEqRange>button:focus-visible { outline: 2px solid var(--accent-pink); outline-offset: 2px; }
+#autoEqNote { font-size: 11px; color: var(--text-secondary); font-variant-numeric: tabular-nums; }

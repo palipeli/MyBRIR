@@ -101,7 +101,7 @@ BAR = {"audioPlayPauseBtn", "iconPlay", "iconPause", "audioRestartBtn", "audioLo
        "audioCurrentTime", "audioScrubFill", "audioScrubber", "audioDuration", "audioMuteBtn", "iconVolOn", "iconVolMute", "audioOutputVolSlider", "audioOutputVolLabel",
        "playerMeters", "audioClipLed", "audioDspToggleBtn", "audioDspToggleDot", "audioDspToggleLabel", "audioLimiterBtn"}
 check(not GONE & set(b["shown"]), "the player switch, the list of tracks and the proxy are gone")
-missing = [k for k in a["shown"] if k not in b["shown"] and k not in GONE]; more = [k for k in b["shown"] if k not in a["shown"] and not k.startswith(("settings", "data", "effectAdd", "effectsReset", "snapshot", "backup", "surround", "hp", "headphone"))]
+missing = [k for k in a["shown"] if k not in b["shown"] and k not in GONE]; more = [k for k in b["shown"] if k not in a["shown"] and not k.startswith(("settings", "data", "effectAdd", "effectsReset", "snapshot", "backup", "surround", "hp", "headphone", "autoEq"))]
 check(not missing, f"elements missing here: {len(missing)} {missing[:12]}"); check(not more, f"elements only here: {len(more)} {more[:12]}")
 # The display rate is smooth by default here: the window server moves the meters.
 SMOOTH = {"graphRateSelect", "liveMeterRateSelect"}

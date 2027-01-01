@@ -142,6 +142,12 @@ def headphones(html):
     return before(html, at, part("headphones-credits"))
 
 
+def auto_eq(html):
+    """Strength and range of Auto EQ (owner, 2027-01-01), above the cards of the Parametric EQ panel; `app/auto_eq.rs`."""
+    at = html.rindex("\n", 0, html.index('<div id="effeTuneWorkbenchContainer"')) + 1
+    return html[:at] + open(f"{ROOT}/tools/parts/auto-eq.html").read() + html[at:]
+
+
 def effects(html):
     """The Effects menu can add, remove, change and move (owner, 2026-12-31): its buttons are made by `app/pipeline.rs`."""
     html = html.replace('<div id="effetunePopover" class="hidden w-[380px]', '<div id="effetunePopover" class="fx-pop hidden w-[380px]', 1)
@@ -215,7 +221,7 @@ def main():
     css += "\n".join(re.findall(r"<style[^>]*>(.*?)</style>", page, re.S))
     html = re.sub(r"<script\b.*?</script>|<style\b.*?</style>|<link\b[^>]*>|<!--.*?-->|<noscript\b.*?</noscript>", "", page, flags=re.S)
     os.makedirs(f"{OUT}/media", exist_ok=True); os.makedirs(f"{OUT}/fonts", exist_ok=True)
-    open(f"{OUT}/index.html", "w").write(ours(native(version(headphones(surround(names(effects(upmix(meters(levels(direct(players(png(icons(html)))))))))))))))
+    open(f"{OUT}/index.html", "w").write(ours(native(version(auto_eq(headphones(surround(names(effects(upmix(meters(levels(direct(players(png(icons(html))))))))))))))))
     open(f"{OUT}/style.css", "w").write(styles(css))
     for name in ("bg-dark.webp", "bg-light.webp"):
         shutil.copy(f"{WEB}/media/{name}", f"{OUT}/media/")

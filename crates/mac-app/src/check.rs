@@ -1486,6 +1486,9 @@ pub fn run(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated) {
     if std::env::var("MYBRIR_PART").as_deref() == Ok("headphones") {
         return crate::tools_check::headphones(app, view, dir, &check);
     }
+    if std::env::var("MYBRIR_PART").as_deref() == Ok("autoeq") {
+        return crate::tools_check::auto_eq(app, view, dir, &check);
+    }
     if std::env::var("MYBRIR_PART").as_deref() == Ok("typing") {
         return crate::tools_check::typing(app, view, dir, &check);
     }
