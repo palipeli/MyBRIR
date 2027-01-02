@@ -211,11 +211,11 @@ impl Generator {
         self.grid.as_ref().map(|(k, _)| k.0)
     }
 
-    /// Free what only makes the next generation fast, but for the listener's grid (4 MB).
+    /// Free what only makes the next generation fast (including Metal GPU state and reference data), keeping only the listener's grid (4 MB) until `release_grid`.
     pub fn release(&mut self) {
         let grid = std::mem::take(&mut self.main.engine.grid);
         let kept = self.grid.take();
-        *self = Generator { grid: kept, reference_db: self.reference_db.take(), gpu: self.gpu.take(), average: std::mem::take(&mut self.average), ..Default::default() };
+        *self = Generator { grid: kept, ..Default::default() };
         self.main.engine.grid = grid;
     }
 

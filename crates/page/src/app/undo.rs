@@ -29,6 +29,21 @@ thread_local! {
     /// Cached serialized `{iemPointsL, iemPointsR}` keyed by JS array identity:
     /// avoids re-stringifying and duplicating ~60-100 KB of IEM points on every undo step.
     static LAST_IEM: RefCell<Option<(J, J, Rc<JsString>)>> = const { RefCell::new(None) };
+    static LAST_SETTINGS: RefCell<Option<Rc<JsString>>> = const { RefCell::new(None) };
+    static LAST_BRIR: RefCell<Option<Rc<JsString>>> = const { RefCell::new(None) };
+}
+
+fn share_text(slot: &'static std::thread::LocalKey<RefCell<Option<Rc<JsString>>>>, text: JsString) -> Rc<JsString> {
+    slot.with_borrow_mut(|s| {
+        if let Some(prev) = s.as_ref() {
+            if **prev == text {
+                return prev.clone();
+            }
+        }
+        let rc = Rc::new(text);
+        *s = Some(rc.clone());
+        rc
+    })
 }
 
 fn snapshot_iem(l: J, r: J) -> Rc<JsString> {
@@ -49,9 +64,9 @@ fn snapshot_iem(l: J, r: J) -> Rc<JsString> {
 
 #[derive(Clone)]
 struct Snapshot {
-    settings: JsString,
+    settings: Rc<JsString>,
     iem: Rc<JsString>,
-    brir: JsString,
+    brir: Rc<JsString>,
     channels: RefCell<Option<J>>,
     blob: RefCell<Option<(String, Vec<usize>)>>, // id and channel lengths in the store
 }
@@ -67,18 +82,18 @@ impl Snapshot {
             js_sys::JSON::stringify(&part.0).unwrap_or_else(|_| "{}".into())
         };
         Snapshot {
-            settings: text(&SETTINGS),
+            settings: share_text(&LAST_SETTINGS, text(&SETTINGS)),
             iem: snapshot_iem(s.get("iemPointsL"), s.get("iemPointsR")),
-            brir: text(&BRIR),
+            brir: share_text(&LAST_BRIR, text(&BRIR)),
             channels: RefCell::new(s.get("brirRawChannels").opt()),
             blob: RefCell::default(),
         }
     }
 
     fn same(&self, other: &Snapshot) -> bool {
-        self.settings == other.settings
+        (Rc::ptr_eq(&self.settings, &other.settings) || *self.settings == *other.settings)
             && (Rc::ptr_eq(&self.iem, &other.iem) || *self.iem == *other.iem)
-            && self.brir == other.brir
+            && (Rc::ptr_eq(&self.brir, &other.brir) || *self.brir == *other.brir)
             && *self.channels.borrow() == *other.channels.borrow()
     }
 
@@ -87,7 +102,7 @@ impl Snapshot {
     }
 
     fn parts(&self) -> [J; 2] {
-        let settings = js_sys::JSON::parse(&String::from(&self.settings)).map_or(UNDEF, J);
+        let settings = js_sys::JSON::parse(&String::from(&*self.settings)).map_or(UNDEF, J);
         let iem = js_sys::JSON::parse(&String::from(&*self.iem)).map_or(UNDEF, J);
         if settings.some() && iem.some() {
             for key in IEM_KEYS {
@@ -96,7 +111,7 @@ impl Snapshot {
                 }
             }
         }
-        let brir = js_sys::JSON::parse(&String::from(&self.brir)).map_or(UNDEF, J);
+        let brir = js_sys::JSON::parse(&String::from(&*self.brir)).map_or(UNDEF, J);
         [settings, brir]
     }
 }
@@ -590,6 +605,18 @@ async fn load_history() -> Option<Snapshot> {
     let stored: HashSet<String> = persist::keys("brirBlobs").await.into_iter().collect();
     let text = |v: &J| js_sys::JSON::stringify(&v.clone().or(J::object()).0).unwrap_or_else(|_| "{}".into());
     let mut prev_iem: Option<Rc<JsString>> = None;
+    let mut prev_settings: Option<Rc<JsString>> = None;
+    let mut prev_brir: Option<Rc<JsString>> = None;
+    let dedup = |slot: &mut Option<Rc<JsString>>, s: JsString| -> Rc<JsString> {
+        if let Some(p) = slot.as_ref() {
+            if **p == s {
+                return p.clone();
+            }
+        }
+        let rc = Rc::new(s);
+        *slot = Some(rc.clone());
+        rc
+    };
     let mut read = |s: &J| -> Option<Snapshot> {
         let s = s.clone().opt()?;
         let blob = match s.get("brirBlobId").0.as_string() {
@@ -604,22 +631,16 @@ async fn load_history() -> Option<Snapshot> {
                 iem_obj.set(key, j.get(key));
             }
         }
-        let iem_str = text(&iem_obj);
-        let iem = match &prev_iem {
-            Some(p) if **p == iem_str => p.clone(),
-            _ => {
-                let rc = Rc::new(iem_str);
-                prev_iem = Some(rc.clone());
-                rc
-            }
-        };
+        let iem = dedup(&mut prev_iem, text(&iem_obj));
         let settings_obj = J::object();
         for key in SETTINGS {
             if j.has(key) {
                 settings_obj.set(key, j.get(key));
             }
         }
-        Some(Snapshot { settings: text(&settings_obj), iem, brir: text(&s.get("b")), channels: RefCell::default(), blob: RefCell::new(blob) })
+        let settings = dedup(&mut prev_settings, text(&settings_obj));
+        let brir = dedup(&mut prev_brir, text(&s.get("b")));
+        Some(Snapshot { settings, iem, brir, channels: RefCell::default(), blob: RefCell::new(blob) })
     };
     let mut steps = |key: &str| saved.get(key).iter()
         .filter_map(|e| Some(Step { snap: read(&e.get("snap"))?, label: e.get("label").or("change".into()).text() }))

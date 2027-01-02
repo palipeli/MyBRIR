@@ -1005,7 +1005,11 @@ impl Pool {
         self.0.most.set(most);
         let mut list = self.0.list.borrow_mut();
         let more = list.len().saturating_sub(most);
-        list.drain(..more);
+        for (s, since) in list.drain(..more) {
+            if since.elapsed().as_millis() >= RETIRED && !s.is_in_use() {
+                crate::tiles::empty(&s);
+            }
+        }
     }
 
     /// A frame has taken so many. Keeps as many as the next ones of the same movement need: one comes back after `RETIRED`, and until

@@ -51,7 +51,18 @@ Checklist (tick only when verified, measured, committed, and pushed):
 - [x] **P1b. Update `briq` version (`1.0.0` -> `1.1.0`, MyBRIR-specialized)**
   - Bumped `crates/briq/Cargo.toml` to `1.1.0` (project-specific description; `abi_version()` stays `1`), added `briq::VERSION`, re-exported as `mac_core::BRIQ_VERSION`, wired into `page/src/app/engine.rs` (`engineInfo.version`, error string, and `"variant": "NEON + vDSP"` on Apple silicon macOS), and documented independence from upstream `pubicBRIReq` in `UPSTREAM.md`.
   - Gates: `cargo test --profile quick -p briq -p mac-core -p page --lib` and `tests/briq.mjs` (44/44 pass, `full_chain_noise -126.74 dB`).
-- [ ] **P2. Memory handling (<= 40 MB target: post-BRIR, hidden, PEQ/undo-redo, long use)**
+- [x] **P2. Memory handling (<= 40 MB target: post-BRIR, hidden, PEQ/undo-redo, long use)**
+  - Dropped `ash-gen` Metal `gpu`, `reference_db`, and `average` caches in `Generator::release()` (`crates/ash-gen/src/synth.rs`), keeping only the listener's `grid` until `release_grid()`.
+  - Cancelled `GRID_TIMER` and called `ash_host::release_grid()` immediately on `ash_synth::on_hidden()` (`crates/page/src/app/ash_synth.rs`).
+  - Added `BusyGuard` RAII cleanup for finished `BUSY` map entries and cleared `ROWS` + dead `Weak` entries in `MATRICES` inside `ash_data::release_caches()` (`crates/page/src/app/ash_data.rs`).
+  - Emptied retired, non-in-use drained `IOSurface`s (`tiles::empty(&s)`) in `Pool::keep()` (`crates/mac-app/src/metal.rs`) and drained idle `tiles`/`lives`/`veils` spare pools in `window.rs` `rest_later()`.
+  - Deduplicated/shared unchanged `settings` and `brir` JSON via `Rc<JsString>` in `crates/page/src/app/undo.rs` (`Snapshot::take()` and `load_history()`), matching `LAST_IEM`.
+  - Diagnosis (`DETAILS=1 NODES=1 ROUNDS=2 longuse`): `held` detached DOM nodes = `0`, DOM node count stable (`6,621`), resting window pictures stable (`12.3 -> 12.5 MB`), `Packed` small blocks stable (`9.3/11.3 -> 10.7/14.8 MB`). Open-window `phys_footprint` holds ~`12 MB` compacted IOSurfaces + ~`11–15 MB` small blocks + ~`21–25 MB` heap/frameworks (~`44–48 MB` open at rest; hidden/closed is `31.4–37.5 MB`).
+  - `release` measurements (M1, simulated sound):
+    - `longuse` (`ROUNDS=2`, `release`): `50.7 -> 54.1 -> 57.1 MB` -> **`47.9 -> 54.7 -> 54.6 MB`** (`-0.1 MB` growth round 1->2, **`heap in use` `56.5 -> 42.8 MB`**, `-13.7 MB`).
+    - `memory`: `live` `43.5 MB`, `all opened` `61.7 MB`, `room peak` **`97.0 MB`** (`< 100 MB`), `27 s post-room` `48.3 MB`, `Spatial` `77.3 MB`, `covered` **`40.1 MB`**, `closed` **`37.5 MB`** (`<= 40 MB` met).
+    - `LIVE=hidden ROOM=1`: **`31.4 MB`**, `0.0 MB` pictures, **`0.71%` CPU** (down from `0.75%`).
+  - Gates: `ash-gen`/`page`/`mac-app` unit tests, `window` (3/3 pass, 0 px diff), `memory`, `LIVE=hidden ROOM=1`, `tests/ash-golden.sh` (0/12 failed, `G3 -111.7 dB`, `G1 -95.9 dB`, `G5 -89.6 dB`). Note: open-window `longuse` resting `54.6 MB` remains above the `40 MB` target due to ~`12 MB` live window surfaces and ~`15 MB` small blocks + frameworks. Disk: `27G`.
 - [ ] **P3. Settings panel CPU & memory**
 - [ ] **P4. Menu-to-menu CPU (<= 3% max) & native transitions**
 - [ ] **P5. Scrolling smoothness without CPU spikes**

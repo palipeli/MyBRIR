@@ -338,9 +338,28 @@ async fn download(url: &str, cache: bool) -> R<Download> {
     download_shown(url, cache, None).await
 }
 
+/// Removes a finished `BUSY` entry once no other caller shares its lock.
+struct BusyGuard {
+    url: String,
+    lock: Rc<Mutex<()>>,
+}
+
+impl Drop for BusyGuard {
+    fn drop(&mut self) {
+        if Rc::strong_count(&self.lock) == 2 {
+            BUSY.with_borrow_mut(|b| {
+                if b.get(&self.url).is_some_and(|cur| Rc::ptr_eq(cur, &self.lock)) {
+                    b.remove(&self.url);
+                }
+            });
+        }
+    }
+}
+
 /// `what` names the file in the progress bars; one from the cache is not shown.
 async fn download_shown(url: &str, cache: bool, what: Option<String>) -> R<Download> {
     let lock = BUSY.with_borrow_mut(|b| b.entry(url.into()).or_default().clone());
+    let _busy = BusyGuard { url: url.into(), lock: lock.clone() };
     let _one = lock.lock().await;
     if let Some(file) = datasets::stored(url)? {
         // The SOFA reader takes a file in pieces, the others want it whole.
@@ -1270,6 +1289,8 @@ pub async fn rolloff_filter(on: bool) -> R {
 
 pub fn release_caches() {
     LF.set(None);
+    MATRICES.with_borrow_mut(|m| m.retain(|_, w| w.strong_count() > 0));
+    ROWS.with_borrow_mut(HashMap::clear);
 }
 
 pub fn init_state() {

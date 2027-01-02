@@ -1353,6 +1353,17 @@ fn rest_later() {
                 v.ivars().kept.borrow_mut().1.rest();
                 v.ivars().room.take();
             }
+            if still {
+                if let Ok(mut t) = v.ivars().tiles.try_borrow_mut() {
+                    t.rest();
+                }
+                if let Ok(mut l) = v.ivars().lives.try_borrow_mut() {
+                    l.rest();
+                }
+                if let Ok(mut x) = v.ivars().veils.try_borrow_mut() {
+                    x.rest();
+                }
+            }
             compact_later(20);
             give_back_soon();
         }

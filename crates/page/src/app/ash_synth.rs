@@ -95,8 +95,12 @@ fn release_now() {
 
 /// Immediately release idle workers and transient synthesis caches when the tab is hidden.
 pub fn on_hidden() {
-    if !busy() && (HOLDS.get() || cores::ash().is_some()) {
-        release_now();
+    if !busy() {
+        GRID_TIMER.set(None);
+        crate::ash_host::release_grid();
+        if HOLDS.get() || cores::ash().is_some() {
+            release_now();
+        }
     }
 }
 
