@@ -1,8 +1,8 @@
 [package]
 name = "briq"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2021"
-description = "briq DSP core (WASM): BRIR convolution, PEQ, tilt, crossfeed, stereo tools"
+description = "briq DSP core (MyBRIR native): BRIR convolution, PEQ, tilt, crossfeed, stereo tools"
 
 [lib]
 name = "briq"

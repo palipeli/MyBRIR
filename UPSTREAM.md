@@ -4,9 +4,10 @@
 `fonts/` and most of `tests/` were copied from the web app
 (`github.com/palipeli/pubicBRIReq`) at commit `a898024` (2.7.3, 2026-12-30).
 
-Changed here since then: `DelayOp::process` in `briq` (Delay and Time Alignment wrote every frame of a block to one place; the web
-app's still does), Volume and Tilt EQ for one side in `ash-core`'s `analyze_chain`, vector code through `crates/simd` (NEON), instances (`briq::Engine`,
-`ash_core::Session`), `Engine::cells_mut`, the fused multiply-adds, `tests/briq-bench.mjs --cycles`.
+Changed here since then: `crates/briq` (`1.1.0`) is specialized for MyBRIR and versioned independently from upstream `pubicBRIReq`
+(retaining ABI 1 and the `<= -100 dB` numeric compatibility gate): `DelayOp::process` fix (Delay and Time Alignment wrote every frame of a block to one place; the web
+app's still does), Volume and Tilt EQ for one side in `ash-core`'s `analyze_chain`, vector code through `crates/simd` (NEON), Accelerate `vDSP_fft_zip` convolver FFT on Apple silicon macOS,
+instances (`briq::Engine`, `ash_core::Session`), `Engine::cells_mut`, the fused multiply-adds, `tests/briq-bench.mjs --cycles`.
 
 The stereo upmix is gone (2026-12-31): of `briq-surround` only `fold.rs` and `layouts.rs` are here, so take over only changes of those.
 What `app-core` and `ash-core` still know of the upmix stays, for gates such as `tests/r2-oracle.mjs` compare them with the web app.

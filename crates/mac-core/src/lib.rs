@@ -1,5 +1,7 @@
 //! The macOS app without its window.
 
+pub use briq::VERSION as BRIQ_VERSION;
+
 #[cfg(target_os = "macos")]
 pub mod apps;
 pub mod brir;

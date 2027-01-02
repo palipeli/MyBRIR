@@ -91,6 +91,8 @@ pub const MAX_CHANNELS: usize = 2;
 const PROGRAM_CAPACITY: usize = 65536;
 const MAGIC: u32 = 0x4554_4331; // "ETC1"
 const ABI_VERSION: u32 = 1;
+/// Crate version of the MyBRIR-specialized `briq` DSP core.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 // Op kinds (shared with the host compiler).
 const OP_VOLUME: u32 = 0;

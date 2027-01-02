@@ -130,9 +130,11 @@ pub fn plays(r: &Report) {
     };
     output_is(output.zip(r.facts).map(|(rate, f)| (rate, f.block, f.delay)));
     engine().set("engineInfo", match (&r.status, &r.facts) {
-        (Status::Error(e), _) => obj! { "kind" => "error", "version" => "briq 1.0.0", "reason" => e.as_str() },
+        (Status::Error(e), _) => obj! { "kind" => "error", "version" => format!("briq {}", mac_core::BRIQ_VERSION), "reason" => e.as_str() },
         (_, Some(f)) => obj! {
-            "kind" => "worklet", "version" => "1.0.0", "variant" => "NEON", "latencyMs" => 0.0,
+            "kind" => "worklet", "version" => mac_core::BRIQ_VERSION,
+            "variant" => if cfg!(all(target_os = "macos", target_arch = "aarch64")) { "NEON + vDSP" } else { "NEON" },
+            "latencyMs" => 0.0,
             "effects" => f.effects as u32, "irFrames" => f.room as u32,
         },
         _ => NULL,

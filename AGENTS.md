@@ -32,9 +32,10 @@ Owner decisions (2027-01-02) before starting:
 6. **Downloadable contents**: better handling of downloads and failure recovery (ASH datasets, SOFA listeners, on-demand fetches).
 7. **Menu bar item**: visual polish with strong symmetry and very low resource usage; replace `"Capturing all apps..."` with live **chain CPU usage and total latency** (full status in tooltip).
 8. **Testing & release**: simulated sound only (never play/capture real sound, show permission dialogs, or change audio devices). Record measurement findings and commits in `AGENTS.md` for every step; commit and push each finished step to `github.com/palipeli/MyBRIR` (`palipeli`); bump `VERSION` (`0.4.1b` -> `0.4.2b`) once all automated gates pass.
+9. **`briq` version**: bump `crates/briq` independently (`1.0.0` -> `1.1.0`) — **not** from upstream `pubicBRIReq`, because it is specialized for this project only.
 
 Checklist (tick only when verified, measured, committed, and pushed):
-- [x] **P1. Background capture CPU (< 0.5%) & Power efficiency settings**
+- [x] **P1. Background capture CPU (< 0.5%) & Power efficiency settings** (`216cef9`)
   - Replaced `briq` handwritten FFT with Accelerate `vDSP_fft_zip` on Apple silicon macOS (`crates/briq/src/convolver.rs`, `crates/briq/src/fft.rs`: `products_split`, `add_mirrored_split`, `unload_split`, `add_scaled_split`, keeping the tiled `fp16fml` late tail and all existing WASM/non-macOS code untouched). Standalone M1 E-core FFT bench (fwd+inv): `1.52–1.67×` fewer cycles and `2.38–2.91×` fewer instructions across `n=1024..32768` (`n=4096`: `56,099 -> 33,510 cyc`, `148,127 -> 51,680 ins`).
   - NEON-vectorized `highest()` and stereo `write_out()` in `crates/mac-audio/src/route.rs` and stereo deinterleave in `crates/mac-core/src/real.rs`; removed single-writer atomic RMWs from callback `Stats`.
   - Fixed `Program::cost()` in `crates/mac-core/src/sound.rs` to copy a pre-filled seed buffer instead of rewriting `work` inside the timed loop (restored folding of `effects, limiter` at 512 frames: `204 -> 170 ins/fr`).
@@ -47,6 +48,9 @@ Checklist (tick only when verified, measured, committed, and pushed):
     - `LIVE=hidden`: **`0.74% -> 0.44%` CPU** (`-41%`, `< 0.5%` target met, `28.5 MB`).
     - `LIVE=hidden ROOM=1`: **`1.12% -> 0.75%` CPU** (`-33%`, `29.1 MB`; includes ~`0.19%` simulated device thread overhead over `pace 2048`'s `0.56%`).
   - Gates: `briq`, `mac-audio`, `mac-core` (incl. zero-alloc `sound.rs` & `follow.rs` tests), `core-gates` (`briq`, `ash-core`, `app-core`, `r2-oracle`, `briq-compiler`), `briq-edits` (`-128.6` to `-129.0 dB`), `settings`, `capture`, `backup` ALL PASS. Disk: `25G`.
+- [x] **P1b. Update `briq` version (`1.0.0` -> `1.1.0`, MyBRIR-specialized)**
+  - Bumped `crates/briq/Cargo.toml` to `1.1.0` (project-specific description; `abi_version()` stays `1`), added `briq::VERSION`, re-exported as `mac_core::BRIQ_VERSION`, wired into `page/src/app/engine.rs` (`engineInfo.version`, error string, and `"variant": "NEON + vDSP"` on Apple silicon macOS), and documented independence from upstream `pubicBRIReq` in `UPSTREAM.md`.
+  - Gates: `cargo test --profile quick -p briq -p mac-core -p page --lib` and `tests/briq.mjs` (44/44 pass, `full_chain_noise -126.74 dB`).
 - [ ] **P2. Memory handling (<= 40 MB target: post-BRIR, hidden, PEQ/undo-redo, long use)**
 - [ ] **P3. Settings panel CPU & memory**
 - [ ] **P4. Menu-to-menu CPU (<= 3% max) & native transitions**
