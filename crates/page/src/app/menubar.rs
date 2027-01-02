@@ -4,12 +4,40 @@
 
 use mac_core::scope::Analyser;
 
-use super::{engine, pipeline, settings, sound, undo};
+use super::{capture, engine, live, pipeline, settings, sound, undo};
 use crate::{args, js::*};
+
+/// Limiter lookahead latency in milliseconds (matches `capture.rs`).
+const LIMITER_MS: f32 = 6.0;
+
+/// Live DSP and latency telemetry for the menu bar header.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Telemetry {
+    pub active: bool,
+    pub listening_only: bool,
+    pub cpu_pct: Option<f32>,
+    pub latency_ms: Option<f32>,
+    /// Full capture status text for the tooltip.
+    pub detail: String,
+}
 
 /// What is captured, or why nothing is: the line beside the Capture page's title.
 pub fn status() -> String {
     id("liveRoutingStatusText").str("textContent").trim().into()
+}
+
+/// Compact live telemetry for the menu bar popover header.
+pub fn telemetry() -> Telemetry {
+    let scope = &sound::scopes()[0];
+    let (work, _) = scope.work();
+    let rate = scope.rate();
+    let facts = live::report().and_then(|r| r.facts);
+    let listening_only = capture::listens();
+    let active = rate > 0 || facts.is_some();
+    let cpu_pct = (rate > 0 && work > 0.0).then_some(100.0 * work);
+    let limiter = if engine().bool("limiterEnabled") { LIMITER_MS } else { 0.0 };
+    let latency_ms = (!listening_only).then_some(facts).flatten().map(|f| f.delay[0] + limiter + f.delay[1]);
+    Telemetry { active, listening_only, cpu_pct, latency_ms, detail: status() }
 }
 
 /// One line of the stack.

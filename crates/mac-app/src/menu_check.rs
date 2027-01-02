@@ -145,16 +145,14 @@ pub fn menubar(app: &NSApplication, view: &PageView, dir: &str, other: &Simulate
     check(inner.len() > 3 && inner.ends_with(&["".into(), "Turn All On".into(), "Turn All Off".into()]), format!("the effects are in their own: {}", inner.join(" | ")));
     let narrow = |m: &NSMenu| (m.size().width - 236.0).abs() <= 4.0;
     check(narrow(&menu), format!("{:.1} points wide, the effects {:.1}", menu.size().width, fx().size().width));
-    // A long first line: when the menu is made, and when it changes while the menu is open.
+    // A long status string stays whole in the telemetry header's tooltip without widening the menu.
     let say = |t: &str| page(view, || id("liveRoutingStatusText").set("textContent", t));
     let before = text("liveRoutingStatusText");
     for (long, made) in [("Capturing all apps · to USB-C to 3.5 mm Headphone Jack Adapter", true), ("WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW", false), ("Capturing all apps · to a device with quite a long name", false)] {
         say(long);
         if made { menus.entries(&menu) } else { point(&fx(), "Turn All On"); menus.key(36); }
         let first = menu.itemArray().objectAtIndex(0);
-        let shown = first.title().to_string();
-        let kept = shown.strip_suffix('…').is_some_and(|s| long.starts_with(s) && s.chars().count() >= 10);
-        check(narrow(&menu) && kept && first.toolTip().is_some_and(|t| t.to_string() == long), format!("{:.1} points with \"{shown}\", the whole text as its tooltip", menu.size().width));
+        check(narrow(&menu) && first.toolTip().is_some_and(|t| t.to_string() == long), format!("{:.1} points with tooltip \"{long}\"", menu.size().width));
     }
     say(&before);
 
@@ -188,7 +186,10 @@ pub fn menubar(app: &NSApplication, view: &PageView, dir: &str, other: &Simulate
         .map(|n| (n.stringValue().to_string(), n.frame().size.width, n.intrinsicContentSize().width, n.cell().map(|c| (c.cellSize().width, c.expansionFrameWithFrame_inView(n.bounds(), n).size.width)))).collect();
     check(names.len() == 8 && cut.is_empty(), format!("all {} names are whole: {cut:?}", names.len()));
     let first = menu.itemArray().objectAtIndex(0);
-    check(first.toolTip().unwrap_or_else(|| first.title()).to_string() == text("liveRoutingStatusText") && text("liveRoutingStatusText").starts_with("Capturing all apps"), format!("the first line says what is captured: {}", menu.itemArray().objectAtIndex(0).title()));
+    let header_texts = first.view().map(|v| {
+        v.subviews().iter().filter_map(|s| s.downcast::<NSTextField>().ok()).map(|l| l.stringValue().to_string()).collect::<Vec<_>>()
+    }).unwrap_or_default();
+    check(first.toolTip().is_some_and(|t| t.to_string() == text("liveRoutingStatusText")) && text("liveRoutingStatusText").starts_with("Capturing all apps") && header_texts.len() == 2 && (header_texts[0].starts_with("DSP") || header_texts[0] == "Listen" || header_texts[0] == "Idle"), format!("telemetry header shows {header_texts:?} with full capture tooltip"));
     check(on(&part("Presets"), "Menu test"), "the loaded preset is marked".into());
     let enabled = |i: u32| page(view, || webish::dom::window().get("state").get("preset").get("pipeline").get(&i.to_string()).get("enabled").is_truthy());
     let undo = || {

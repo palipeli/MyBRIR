@@ -14,7 +14,7 @@ use objc2_quartz_core::CATransaction;
 use page::menubar as bar;
 use webish::dom;
 
-use crate::{menu_views::{check_mark, cut, light, Meter, StackRow, What}, window::PageView};
+use crate::{menu_views::{check_mark, Header, light, Meter, StackRow, What}, window::PageView};
 
 /// Seconds between two looks at what plays, and while nothing does.
 const FAST: f64 = 1.0 / 15.0;
@@ -23,8 +23,7 @@ const SLOW: f64 = 0.5;
 /// What exists only while the menu is open.
 struct Open {
     status: Retained<NSMenuItem>,
-    /// What the first line says, whole.
-    said: RefCell<String>,
+    header: Header,
     rows: Vec<(Retained<NSMenuItem>, StackRow)>,
     meter: Meter,
     /// The line under the pointer, or where the arrow keys are, and what shows that.
@@ -167,19 +166,16 @@ impl Menus {
         self.ivars().view.run();
     }
 
-    /// The marks and the first line follow the page.
+    /// The marks and the telemetry header follow the page.
     fn sync(&self) {
         let s = self.ivars();
         if s.open.borrow().is_none() {
             return;
         }
-        let (status, effects) = self.page(|| (bar::status(), bar::effects()));
+        let (telemetry, effects) = self.page(|| (bar::telemetry(), bar::effects()));
         let open = s.open.borrow();
         let Some(o) = &*open else { return };
-        if *o.said.borrow() != status {
-            self.say(&o.status, &status);
-            o.said.replace(status);
-        }
+        self.say(&o.status, &o.header, &telemetry);
         for (_, row) in &o.rows {
             if let What::Effect(i) = row.what {
                 if let Some(e) = effects.iter().find(|e| e.index == i) {
@@ -189,11 +185,10 @@ impl Menus {
         }
     }
 
-    /// The first line. It does not make the menu wider: the rest is in its tooltip.
-    fn say(&self, item: &NSMenuItem, status: &str) {
-        let shown = cut(self.mtm(), status);
-        item.setTitle(&NSString::from_str(&shown));
-        item.setToolTip((shown != status).then(|| NSString::from_str(status)).as_deref());
+    /// Updates the symmetric telemetry header; full capture status lives in its tooltip.
+    fn say(&self, item: &NSMenuItem, header: &Header, t: &bar::Telemetry) {
+        header.update(t);
+        item.setToolTip((!t.detail.is_empty()).then(|| NSString::from_str(&t.detail)).as_deref());
     }
 
     fn has_stack(&self, menu: &NSMenu) -> bool {
@@ -350,7 +345,7 @@ impl Menus {
     /// The entries as the page is now.
     pub fn entries(&self, menu: &NSMenu) {
         let mtm = self.mtm();
-        let (status, effects, accent) = self.page(|| (bar::status(), bar::effects(), bar::accent()));
+        let (telemetry, effects, accent) = self.page(|| (bar::telemetry(), bar::effects(), bar::accent()));
         let (presets, preset, own) = self.page(|| (bar::presets(), bar::preset(), bar::own_preset()));
         menu.removeAllItems();
         menu.setAutoenablesItems(false);
@@ -372,9 +367,10 @@ impl Menus {
             m
         };
 
-        let first = add(menu, "", None, "");
-        self.say(&first, &status);
-        keep_column(&first);
+        let header = Header::new(mtm);
+        let first = add(menu, "Telemetry", None, "");
+        first.setView(Some(&header.view));
+        self.say(&first, &header, &telemetry);
         // Its view is what makes the menu as wide as it is.
         let meter = Meter::new(mtm, accent);
         let holder = item(mtm, "Level", None, "");
@@ -404,13 +400,13 @@ impl Menus {
         m.setDelegate(Some(ProtocolObject::from_ref(self)));
         // The whole stack, as it is in the Effects menu of the page.
         let (mark, all) = (check_mark(), [("Turn All On", What::All(true)), ("Turn All Off", What::All(false))]);
-        let all = all.iter().filter(|_| !effects.is_empty()).map(|a| (a.0.to_string(), a.1, false, (false, true)));
-        let lines = effects.iter().map(|e| (short(&e.name), What::Effect(e.index), e.inside, (e.on, e.counts))).chain(all);
-        let rows: Vec<_> = lines.enumerate().map(|(at, (name, what, inside, (on, counts)))| {
+        let all = all.iter().filter(|_| !effects.is_empty()).map(|a| (a.0.to_string(), a.1, false, false, (false, true)));
+        let lines = effects.iter().map(|e| (short(&e.name), What::Effect(e.index), e.inside, e.section, (e.on, e.counts))).chain(all);
+        let rows: Vec<_> = lines.enumerate().map(|(at, (name, what, inside, section, (on, counts)))| {
             if what == What::All(true) {
                 line(&m);
             }
-            let row = StackRow::new(mtm, &name, what, inside, at, self, mark.as_deref());
+            let row = StackRow::new(mtm, &name, what, inside, section, at, self, mark.as_deref());
             row.begin(on, counts);
             let holder = item(mtm, &name, None, "");
             holder.setView(Some(&row.view));
@@ -424,9 +420,10 @@ impl Menus {
         rows.iter().for_each(|(_, r)| r.view.setFrameSize(CGSize { width: wide, height: r.view.frame().size.height }));
 
         line(menu);
-        add(menu, "Open MyBRIR", Some(sel!(openWindow:)), "");
+        let open_item = add(menu, "Open MyBRIR", Some(sel!(openWindow:)), "");
+        keep_column(&open_item);
         menu.addItem(&item(mtm, "Quit MyBRIR", Some(sel!(terminate:)), "q"));
-        self.ivars().open.replace(Some(Open { status: first, said: RefCell::new(status), rows, meter, lit: None, light: light(mtm) }));
+        self.ivars().open.replace(Some(Open { status: first, header, rows, meter, lit: None, light: light(mtm) }));
         self.sync();
     }
 
