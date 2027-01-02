@@ -1,7 +1,7 @@
 //! A system without any sound, for checks of the page and the window: another app plays a sine of
 //! 1 kHz and amplitude 0.25 to "Simulated output", and nobody hears it. No audio device, no permission.
 
-use std::{f32::consts::TAU, sync::{atomic::{AtomicBool, AtomicU64, Ordering::Relaxed}, Arc}, thread::JoinHandle, time::{Duration, Instant}};
+use std::{f32::consts::TAU, sync::{atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed}, Arc}, thread::JoinHandle, time::{Duration, Instant}};
 
 use crate::{follow::{App, Apps, Capture, Output, Permission, Pulse, System}, mixer::Mixer};
 
@@ -46,32 +46,44 @@ impl Lively {
 pub struct Running {
     stop: Arc<AtomicBool>,
     calls: Arc<AtomicU64>,
+    frames: Arc<AtomicU64>,
     /// Nanoseconds that the calls took, and frames of one.
     busy: Arc<AtomicU64>,
-    block: usize,
+    block: Arc<AtomicUsize>,
     thread: Option<JoinHandle<()>>,
 }
 
 impl Running {
     /// Calls as a device would, and throws the sound away.
     fn new(block: usize, mut call: impl FnMut(&mut [f32], &mut [f32]) + Send + 'static) -> Running {
-        let (stop, calls, busy) = (Arc::<AtomicBool>::default(), Arc::<AtomicU64>::default(), Arc::<AtomicU64>::default());
-        let (stopped, called, worked) = (stop.clone(), calls.clone(), busy.clone());
+        let (stop, calls, frames, busy) = (Arc::<AtomicBool>::default(), Arc::<AtomicU64>::default(), Arc::<AtomicU64>::default(), Arc::<AtomicU64>::default());
+        let block_size = Arc::new(AtomicUsize::new(block.clamp(1, briq::MAX_FRAMES)));
+        let (stopped, called, counted, worked, bs) = (stop.clone(), calls.clone(), frames.clone(), busy.clone(), block_size.clone());
         let thread = std::thread::Builder::new().name("simulated device".into()).spawn(move || {
-            let (mut left, mut right, begun) = (vec![0.0; block], vec![0.0; block], Instant::now());
-            for n in 1u64.. {
+            let (mut left, mut right, begun) = (vec![0.0; briq::MAX_FRAMES], vec![0.0; briq::MAX_FRAMES], Instant::now());
+            let mut total_frames = 0u64;
+            loop {
                 if stopped.load(Relaxed) {
                     break;
                 }
+                let b = bs.load(Relaxed).clamp(1, briq::MAX_FRAMES);
                 let at = Instant::now();
-                call(&mut left, &mut right);
+                call(&mut left[..b], &mut right[..b]);
                 worked.fetch_add(at.elapsed().as_nanos() as u64, Relaxed);
                 called.fetch_add(1, Relaxed);
-                let due = Duration::from_secs_f64(n as f64 * block as f64 / RATE);
+                total_frames += b as u64;
+                counted.store(total_frames, Relaxed);
+                let due = Duration::from_secs_f64(total_frames as f64 / RATE);
                 std::thread::sleep(due.saturating_sub(begun.elapsed()));
             }
         });
-        Running { stop, calls, busy, block, thread: Some(thread.expect("a thread")) }
+        Running { stop, calls, frames, busy, block: block_size, thread: Some(thread.expect("a thread")) }
+    }
+
+    fn resize(&self, block: usize) -> usize {
+        let clamped = block.clamp(1, briq::MAX_FRAMES);
+        self.block.store(clamped, Relaxed);
+        clamped
     }
 }
 
@@ -122,9 +134,13 @@ impl System for Simulated {
             out.store(left.iter().chain(&*right).fold(0f32, |m, x| m.max(x.abs())).to_bits().into(), Relaxed);
         }))
     }
+    fn resize(&mut self, route: &mut Running, block: usize) -> Result<usize, String> {
+        Ok(route.resize(block))
+    }
     fn pulse(&mut self, route: &mut Running) -> Pulse {
         let calls = route.calls.load(Relaxed);
-        Pulse { calls, peak: LEVEL, delay: [30.0, 20.0], busy: route.busy.load(Relaxed) as f64 / 1e9, sound: (calls * route.block as u64) as f64 / RATE, gaps: 0 }
+        let frames = route.frames.load(Relaxed);
+        Pulse { calls, peak: LEVEL, delay: [30.0, 20.0], busy: route.busy.load(Relaxed) as f64 / 1e9, sound: frames as f64 / RATE, gaps: 0 }
     }
     fn guard(&mut self, _: Option<&str>) -> Result<(), String> {
         Ok(())
@@ -151,6 +167,9 @@ impl System for Tracks {
     fn open(&mut self, _: &Capture, output: &Output, block: usize, make: &mut dyn FnMut(f64, usize) -> Result<Mixer, String>) -> Result<Running, String> {
         let mut feed = self.0.feed(output.rate, make(output.rate, block)?);
         Ok(Running::new(block, move |left, right| feed.play(left, right)))
+    }
+    fn resize(&mut self, route: &mut Running, block: usize) -> Result<usize, String> {
+        Ok(route.resize(block))
     }
     fn pulse(&mut self, route: &mut Running) -> Pulse {
         Pulse { calls: route.calls.load(Relaxed), peak: 1.0, delay: [0.0, 20.0], ..Default::default() }

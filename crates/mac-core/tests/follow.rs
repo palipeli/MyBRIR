@@ -22,6 +22,7 @@ struct World {
     refuses: u32,
     stalls: bool,
     opened: Vec<(String, usize)>,
+    resized: Vec<usize>,
     open: u32,
     guarded: Option<String>,
     /// The guard's program is missing.
@@ -98,6 +99,12 @@ impl System for Fake {
         w.mixer = Some(mixer);
         Ok(Route(self.0.clone()))
     }
+    fn resize(&mut self, _: &mut Route, block: usize) -> Result<usize, String> {
+        let mut w = self.0.borrow_mut();
+        w.block = Some(block);
+        w.resized.push(block);
+        Ok(block)
+    }
     fn pulse(&mut self, _: &mut Route) -> Pulse {
         let w = self.0.borrow();
         Pulse { calls: w.calls, peak: w.level, ..Default::default() }
@@ -126,7 +133,7 @@ struct Stage {
 impl Stage {
     fn new(permission: Permission) -> Stage {
         let world = World {
-            permission, asked: 0, output: Ok(device("Speakers", 48000.0)), outputs: vec![device("Speakers", 48000.0), device("Headphones", 44100.0)], playing: false, processes: vec![], capture: None, looks: 0, block: None, refuses: 0, stalls: false, opened: vec![], open: 0, guarded: None, unguarded: false,
+            permission, asked: 0, output: Ok(device("Speakers", 48000.0)), outputs: vec![device("Speakers", 48000.0), device("Headphones", 44100.0)], playing: false, processes: vec![], capture: None, looks: 0, block: None, refuses: 0, stalls: false, opened: vec![], resized: vec![], open: 0, guarded: None, unguarded: false,
             mixer: None, calls: 0, level: 0.1, broke_the_rule: false,
         };
         let world = Rc::new(RefCell::new(world));
@@ -445,13 +452,45 @@ fn power_efficiency_switches_background_block_after_grace() {
     s.world.borrow_mut().playing = true;
     s.tell(Event::Enable(true));
     assert_eq!(s.world.borrow().opened.last().unwrap().1, 512);
-    // Background mode with 2048-frame buffer: waits 5 s grace period before reopening.
+    // Loud background mode with 2048-frame buffer: waits 5 s grace period, then resizes in place.
     s.tell(Event::Settings(Box::new(Settings { background: true, bg_block: 2048, ..Settings::default() })));
     s.pass(3.0);
-    assert_eq!(s.world.borrow().opened.last().unwrap().1, 512);
+    assert_eq!(s.world.borrow().resized, Vec::<usize>::new());
+    assert_eq!(s.world.borrow().opened.len(), 1);
     s.pass(3.0);
-    assert_eq!(s.world.borrow().opened.last().unwrap().1, 2048);
-    // Returning to foreground restores 512 immediately.
+    assert_eq!(s.world.borrow().resized, vec![2048]);
+    assert_eq!((s.world.borrow().opened.len(), s.world.borrow().open), (1, 1), "must never close/unmute route on resize");
+    // Returning to foreground shrinks back to 512 in place without reopening.
     s.tell(Event::Settings(Box::new(Settings { background: false, bg_block: 2048, ..Settings::default() })));
+    s.pass(0.2);
+    assert_eq!(s.world.borrow().resized, vec![2048, 512]);
+    assert_eq!((s.world.borrow().opened.len(), s.world.borrow().open), (1, 1), "must never close/unmute route on shrink");
+    // Quiet audio switches opportunistically after 2 s.
+    s.world.borrow_mut().level = 0.0;
+    s.tell(Event::Settings(Box::new(Settings { background: true, bg_block: 2048, ..Settings::default() })));
+    s.pass(1.5);
+    assert_eq!(s.world.borrow().resized, vec![2048, 512]);
+    s.pass(1.0);
+    assert_eq!(s.world.borrow().resized, vec![2048, 512, 2048]);
+    assert_eq!((s.world.borrow().opened.len(), s.world.borrow().open), (1, 1));
+}
+
+#[test]
+fn shrink_waits_for_effects_ring_out_before_resizing() {
+    let mut s = Stage::new(Permission::Granted);
+    s.world.borrow_mut().playing = true;
+    let apo = std::sync::Arc::new(load_apo("Preamp: -12 dB\nFilter 1: ON PK Fc 1000 Hz Gain 3 dB Q 1.0"));
+    s.tell(Event::Settings(Box::new(Settings { apo: apo.clone(), background: false, bg_block: 2048, ..Settings::default() })));
+    s.tell(Event::Enable(true));
     assert_eq!(s.world.borrow().opened.last().unwrap().1, 512);
+    // Enter background and switch to 2048 in place.
+    s.tell(Event::Settings(Box::new(Settings { apo: apo.clone(), background: true, bg_block: 2048, ..Settings::default() })));
+    s.pass(5.5);
+    assert_eq!(s.world.borrow().resized, vec![2048]);
+    assert_eq!((s.world.borrow().opened.len(), s.world.borrow().open), (1, 1));
+    // Return to foreground: route stays open and shrinks cleanly after ring-out finishes.
+    s.tell(Event::Settings(Box::new(Settings { apo, background: false, bg_block: 2048, ..Settings::default() })));
+    s.pass(0.5);
+    assert_eq!(s.world.borrow().resized, vec![2048, 512]);
+    assert_eq!((s.world.borrow().opened.len(), s.world.borrow().open), (1, 1));
 }

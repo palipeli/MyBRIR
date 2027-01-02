@@ -152,6 +152,12 @@ impl System for Real {
         Ok(Opened(route, after as f32, named))
     }
 
+    fn resize(&mut self, Opened(route, after, _): &mut Opened, block: usize) -> Result<usize, String> {
+        let actual = route.resize(block as u32).map_err(|e| e.to_string())?;
+        *after = (1e3 * (route.buffer + hal::output_latency(route.out_id())) as f64 / route.rate) as f32;
+        Ok(actual as usize)
+    }
+
     fn pulse(&mut self, Opened(route, after, _): &mut Opened) -> Pulse {
         let p = pulse(route, *after);
         self.sounds = p.peak > 0.0;
@@ -194,7 +200,7 @@ impl Tracks {
 }
 
 impl System for Tracks {
-    type Route = (Playing, f32);
+    type Route = (Playing, u32, f32);
 
     fn permission(&mut self) -> Permission {
         Permission::Granted
@@ -218,9 +224,14 @@ impl System for Tracks {
         });
         let route = route.map_err(|e| why.unwrap_or_else(|| e.to_string()))?;
         let after = 1e3 * (route.buffer + hal::output_latency(device.id)) as f64 / route.rate;
-        Ok((route, after as f32))
+        Ok((route, device.id, after as f32))
     }
-    fn pulse(&mut self, (route, after): &mut Self::Route) -> Pulse {
+    fn resize(&mut self, (route, device_id, after): &mut Self::Route, block: usize) -> Result<usize, String> {
+        let actual = route.resize(block as u32).map_err(|e| e.to_string())?;
+        *after = (1e3 * (route.buffer + hal::output_latency(*device_id)) as f64 / route.rate) as f32;
+        Ok(actual as usize)
+    }
+    fn pulse(&mut self, (route, _, after): &mut Self::Route) -> Pulse {
         // The deck's silence is no fault, so it always counts as heard.
         Pulse { calls: route.stats.calls.load(std::sync::atomic::Ordering::Relaxed), peak: 1.0, delay: [0.0, *after], ..Default::default() }
     }

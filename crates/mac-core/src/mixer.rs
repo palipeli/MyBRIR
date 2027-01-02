@@ -23,11 +23,15 @@ enum Place {
     Output,
 }
 
+fn step_of(block: usize) -> usize {
+    if block.is_power_of_two() && block <= MAX_FRAMES { block } else { 0 }
+}
+
 enum Command {
     /// It hears this many frames before anybody hears it.
-    Engine(Place, Option<Box<Engine>>, usize),
+    Engine(Place, Option<Box<Engine>>, usize, usize),
     /// It takes over at once, and what plays now rings out for this many frames.
-    Instead(Place, Option<Box<Engine>>, usize),
+    Instead(Place, Option<Box<Engine>>, usize, usize),
     Patch(Place, usize, usize, [f64; VALUES]),
     Gain(f32),
 }
@@ -60,7 +64,9 @@ impl Gain {
 #[derive(Default)]
 struct Slot {
     now: Option<Box<Engine>>,
+    now_step: usize,
     next: Option<Option<Box<Engine>>>,
+    next_step: usize,
     warm: usize,
     faded: usize,
     ringing: Option<Ringing>,
@@ -70,6 +76,7 @@ struct Slot {
 /// are what either alone would be, also for two with the same effects; and nobody waits until the new one has heard enough.
 struct Ringing {
     engine: Box<Engine>,
+    step: usize,
     /// Of the input.
     faded: usize,
     left: usize,
@@ -101,8 +108,9 @@ pub struct Mixer {
     fade: usize,
     work: Box<Buffer>,
     side: Box<Buffer>,
-    /// Frames of every call, if the convolver runs in step with them.
-    step: Option<usize>,
+    /// Required `InStep` block divisor across all live engines in the Effects slot (0 = any length).
+    /// Since all valid steps are powers of two, `max` is their exact LCM.
+    active_step: Arc<AtomicUsize>,
     /// The length of a call that broke the step.
     misfit: Arc<AtomicUsize>,
     /// What comes in is a player's pause.
@@ -124,6 +132,21 @@ impl Mixer {
         self
     }
 
+    fn required_step(&self) -> usize {
+        let fx = &self.slots[Place::Effects as usize];
+        let now = if fx.now.is_some() { fx.now_step } else { 0 };
+        let next = if fx.next.as_ref().is_some_and(Option::is_some) { fx.next_step } else { 0 };
+        let ring = fx.ringing.as_ref().map_or(0, |r| r.step);
+        now.max(next).max(ring)
+    }
+
+    fn sync_active_step(&self) {
+        let req = self.required_step();
+        if self.active_step.load(Relaxed) != req {
+            self.active_step.store(req, Relaxed);
+        }
+    }
+
     fn take_commands(&mut self) {
         while self.slots.iter().all(|s| s.next.is_none()) && self.leaving.is_none() {
             // One rings out at a time, and has to have given its input away before another change of engines.
@@ -137,13 +160,17 @@ impl Mixer {
             }
             let Ok(command) = self.commands.pop() else { return };
             match command {
-                Command::Instead(place, engine, frames) => {
+                Command::Instead(place, engine, frames, step) => {
                     let slot = &mut self.slots[place as usize];
-                    slot.ringing = std::mem::replace(&mut slot.now, engine).map(|engine| Ringing { engine, faded: 0, left: frames });
+                    let old_step = std::mem::replace(&mut slot.now_step, if engine.is_some() { step } else { 0 });
+                    slot.ringing = std::mem::replace(&mut slot.now, engine).map(|engine| Ringing { engine, step: old_step, faded: 0, left: frames });
+                    self.sync_active_step();
                 }
-                Command::Engine(place, engine, warm) => {
+                Command::Engine(place, engine, warm, step) => {
                     let slot = &mut self.slots[place as usize];
+                    slot.next_step = if engine.is_some() { step } else { 0 };
                     (slot.next, slot.warm, slot.faded) = (Some(engine), warm, 0);
+                    self.sync_active_step();
                 }
                 Command::Gain(to) => {
                     self.gain.to = to;
@@ -160,8 +187,9 @@ impl Mixer {
 
     /// Filters `left` and `right`, any length, in place.
     pub fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
-        // Another block than the one announced: silence until the desk's side has made a new mixer.
-        if self.step.is_some_and(|step| step != left.len()) {
+        // Another block incompatible with the active step: silence until the desk's side handles it.
+        let req = self.required_step();
+        if req != 0 && (left.is_empty() || left.len() % req != 0) {
             self.misfit.store(left.len(), Relaxed);
             left.fill(0.0);
             right.fill(0.0);
@@ -176,6 +204,13 @@ impl Mixer {
             }
             self.take_commands();
             let n = l.len();
+            let req = self.required_step();
+            if req != 0 && n % req != 0 {
+                self.misfit.store(n, Relaxed);
+                l.fill(0.0);
+                r.fill(0.0);
+                continue;
+            }
             self.work[..n].copy_from_slice(l);
             self.work[MAX_FRAMES..][..n].copy_from_slice(r);
             for (place, slot) in self.slots.iter_mut().enumerate() {
@@ -244,9 +279,12 @@ impl Mixer {
                 }
                 // Only one slot fades at a time; but one may have rung out just now.
                 if slot.faded >= self.fade && self.leaving.is_none() {
+                    slot.now_step = slot.next_step;
+                    slot.next_step = 0;
                     self.leaving = std::mem::replace(&mut slot.now, slot.next.take().flatten());
                 }
             }
+            self.sync_active_step();
             l.copy_from_slice(&self.work[..n]);
             r.copy_from_slice(&self.work[MAX_FRAMES..][..n]);
         }
@@ -269,6 +307,7 @@ pub struct Desk {
     output: Option<Program>,
     level: f32,
     memo: Option<Memo>,
+    active_step: Arc<AtomicUsize>,
     misfit: Arc<AtomicUsize>,
     /// The effects play as one convolution of this many frames; 0: it is not worth it for them.
     folded: Option<usize>,
@@ -280,18 +319,22 @@ pub fn mixer(settings: &Settings, rate: f64, block: usize, memo: Option<Memo>) -
     let mut memo = memo;
     let effects = Program::effects(settings, rate, block, &mut memo)?;
     let output = Program::output(settings, rate, block)?;
-    let slot = |now| Slot { now, ..Default::default() };
-    let slots = [slot(effects.as_ref().map(Program::engine).transpose()?), slot(output.as_ref().map(Program::engine).transpose()?)];
+    let fx_step = if effects.is_some() { step_of(block) } else { 0 };
+    let slot = |now, now_step| Slot { now, now_step, ..Default::default() };
+    let slots = [
+        slot(effects.as_ref().map(Program::engine).transpose()?, fx_step),
+        slot(output.as_ref().map(Program::engine).transpose()?, 0),
+    ];
     let ((commands, orders), (retired, back)) = (RingBuffer::new(QUEUE), RingBuffer::new(8));
     let empty = || Box::new([0.0; MAX_CHANNELS * MAX_FRAMES]);
     let fade = (FADE * rate) as usize;
     let level = settings.level();
     let gain = Gain { now: level, to: level, step: 0.0 };
     let misfit = Arc::<AtomicUsize>::default();
-    let step = (block.is_power_of_two() && block <= MAX_FRAMES).then_some(block);
+    let active_step = Arc::new(AtomicUsize::new(fx_step));
     Ok((
-        Mixer { slots, gain, scope: None, commands: orders, retired, leaving: None, fade, work: empty(), side: empty(), step, misfit: misfit.clone(), paused: false, unheard: false },
-        Desk { commands, retired: back, size: (rate, block), effects, output, level, memo, misfit, folded: None },
+        Mixer { slots, gain, scope: None, commands: orders, retired, leaving: None, fade, work: empty(), side: empty(), active_step: active_step.clone(), misfit: misfit.clone(), paused: false, unheard: false },
+        Desk { commands, retired: back, size: (rate, block), effects, output, level, memo, active_step, misfit, folded: None },
     ))
 }
 
@@ -309,17 +352,18 @@ impl Desk {
         let effects = Program::effects(settings, rate, block, &mut self.memo)?;
         let output = Program::output(settings, rate, block)?;
         let level = settings.level();
-        let mut all = steps(Place::Effects, effects.as_ref(), self.effects.as_ref())?;
+        let mut all = steps(Place::Effects, effects.as_ref(), self.effects.as_ref(), step_of(block))?;
         let changed = !all.is_empty();
         if changed && self.folded.is_some_and(|n| n > 0) {
             // What plays is not the old chain but its fold, and nothing in that can be turned. The change is heard at once all the same.
             let rings = self.folded.unwrap_or(0) + (FADE * rate) as usize;
-            all = vec![Command::Instead(Place::Effects, effects.as_ref().map(Program::engine).transpose()?, rings)];
+            let fx = effects.as_ref().map(Program::engine).transpose()?;
+            all = vec![Command::Instead(Place::Effects, fx, rings, step_of(block))];
         }
         if level != self.level {
             all.push(Command::Gain(level));
         }
-        all.extend(steps(Place::Output, output.as_ref(), self.output.as_ref())?);
+        all.extend(steps(Place::Output, output.as_ref(), self.output.as_ref(), 0)?);
         if self.commands.slots() < all.len() {
             return Ok(false);
         }
@@ -353,8 +397,56 @@ impl Desk {
         };
         self.folded = Some(next.as_ref().map_or(0, |n| n.1));
         if let Some((engine, frames)) = next {
-            let _ = self.commands.push(Command::Engine(Place::Effects, Some(engine), frames));
+            let _ = self.commands.push(Command::Engine(Place::Effects, Some(engine), frames, step_of(self.size.1)));
         }
+        Ok(true)
+    }
+
+    pub fn block(&self) -> usize {
+        self.size.1
+    }
+
+    /// True when every live engine in the Effects slot can safely process callbacks of `block` frames.
+    pub fn ready_for_block(&self, block: usize) -> bool {
+        let active = self.active_step.load(Relaxed);
+        active == 0 || (block > 0 && block % active == 0)
+    }
+
+    /// Crossfades the Effects engine in place to `block` frames per callback without closing the route
+    /// or touching the Output/Limiter slot (preserving limiter envelope and tap mute state).
+    pub fn reblock(&mut self, settings: &Settings, block: usize) -> Result<bool, String> {
+        self.tidy();
+        if self.size.1 == block {
+            return Ok(true);
+        }
+        if self.commands.slots() < 1 {
+            return Ok(false);
+        }
+        let rate = self.size.0;
+        let effects = Program::effects(settings, rate, block, &mut self.memo)?;
+        let output = Program::output(settings, rate, block)?;
+        let was_folded = self.folded.is_some_and(|n| n > 0);
+        let old_tail = self.folded.unwrap_or(0).max(self.effects.as_ref().map_or(0, Program::room));
+        let (engine, folded) = if was_folded {
+            if let Some(ref eff) = effects {
+                match eff.folded()?.map(|f| Ok::<_, String>((f.cost()?, eff.cost()?, f))).transpose()? {
+                    Some((after, before, f)) if after < 0.85 * before => (Some(f.engine()?), Some(f.room())),
+                    _ => (Some(eff.engine()?), None),
+                }
+            } else {
+                (None, None)
+            }
+        } else {
+            (effects.as_ref().map(Program::engine).transpose()?, None)
+        };
+        let fade = (FADE * rate) as usize;
+        let rings = if self.effects.is_some() { old_tail.max(2048) + fade } else { 0 };
+        let step = if engine.is_some() { step_of(block) } else { 0 };
+        let _ = self.commands.push(Command::Instead(Place::Effects, engine, rings, step));
+        self.size.1 = block;
+        self.effects = effects;
+        self.output = output;
+        self.folded = folded;
         Ok(true)
     }
 
@@ -380,13 +472,13 @@ impl Desk {
 }
 
 /// From one program of a place to the next. Without one the sound passes.
-fn steps(place: Place, new: Option<&Program>, old: Option<&Program>) -> Result<Vec<Command>, String> {
+fn steps(place: Place, new: Option<&Program>, old: Option<&Program>, step: usize) -> Result<Vec<Command>, String> {
     let Some(new) = new else {
-        return Ok(old.map(|_| Command::Engine(place, None, 0)).into_iter().collect());
+        return Ok(old.map(|_| Command::Engine(place, None, 0, 0)).into_iter().collect());
     };
     Ok(match new.change_from(old)? {
         Change::None => vec![],
-        Change::Engine(engine) => vec![Command::Engine(place, Some(engine), 0)],
+        Change::Engine(engine) => vec![Command::Engine(place, Some(engine), 0, step)],
         Change::Patches(all) => all.iter().map(|p| patch(place, p)).collect(),
     })
 }

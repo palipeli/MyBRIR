@@ -216,6 +216,18 @@ pub fn restart(device: AudioObjectID) -> Result<bool> {
     Ok(true)
 }
 
+/// Clamps a requested buffer frame size to the device's supported range when reported.
+pub fn clamp_buffer(id: AudioObjectID, want: u32) -> u32 {
+    // SAFETY: `kAudioDevicePropertyBufferFrameSizeRange` is documented as `AudioValueRange`.
+    let range = unsafe { get::<objc2_core_audio_types::AudioValueRange>(id, kAudioDevicePropertyBufferFrameSizeRange, GLOBAL, "buffer size range") };
+    match range {
+        Ok(r) if r.mMinimum.is_finite() && r.mMaximum.is_finite() && r.mMaximum >= r.mMinimum && r.mMinimum >= 1.0 => {
+            (want as f64).clamp(r.mMinimum, r.mMaximum).round() as u32
+        }
+        _ => want,
+    }
+}
+
 /// Frames from handing sound to a device until it is heard, as the device tells; 0 for what it does not.
 pub fn output_latency(id: AudioObjectID) -> u32 {
     // SAFETY: all three are documented as 32-bit counts of frames.

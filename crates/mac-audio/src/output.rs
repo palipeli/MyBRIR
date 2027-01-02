@@ -50,6 +50,21 @@ impl Output {
             Ok(out)
         }
     }
+
+    /// Changes the output device's buffer frame size in place without stopping the IOProc.
+    pub fn resize(&mut self, buffer: u32) -> Result<u32> {
+        let target = hal::clamp_buffer(self.device, buffer);
+        if target == self.buffer {
+            return Ok(self.buffer);
+        }
+        // SAFETY: `kAudioDevicePropertyBufferFrameSize` is a u32 global property.
+        let actual: u32 = unsafe {
+            hal::set(self.device, kAudioDevicePropertyBufferFrameSize, GLOBAL, &target, "output buffer size")?;
+            hal::get(self.device, kAudioDevicePropertyBufferFrameSize, GLOBAL, "output buffer size")?
+        };
+        self.buffer = actual;
+        Ok(actual)
+    }
 }
 
 impl Drop for Output {

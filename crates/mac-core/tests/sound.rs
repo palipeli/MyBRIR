@@ -321,6 +321,89 @@ fn an_unexpected_block_is_silent_and_reported() {
     assert!(!call(&mut m, 333) && desk.misfit().is_none());
 }
 
+/// Resizing the block size in place with a negative preamp keeps level, continuity and zero allocs
+/// across `512 -> 2048 -> 512`, both unfolded and folded.
+#[test]
+fn reblock_preserves_gain_and_smoothness() {
+    let rate = 48000.0;
+    let total = 2048 * 80; // ~3.4 s
+    let input = noise(total);
+    let apo = Arc::new(load_apo("Preamp: -12 dB"));
+    let settings = Settings { apo, limiter: false, ..factory() };
+
+    for fold in [false, true] {
+        let (mut plain, _) = mixer(&settings, rate, 512, None).unwrap();
+        let (mut m, mut desk) = mixer(&settings, rate, 512, None).unwrap();
+        let mut ref_out = input.clone();
+        let mut dut_out = input.clone();
+
+        let mut at = 0;
+        let mut block = 512;
+        let mut ref_peak = 0.0f32;
+        let mut dut_peak = 0.0f32;
+        while at + block <= total {
+            if fold && at == 512 * 12 {
+                assert!(desk.rest().unwrap() && desk.folded().is_some());
+            }
+            if at == 2048 * 20 {
+                // Grow: Core Audio switches to 2048 first (still compatible with 512-step engine), then desk reblocks.
+                block = 2048;
+                assert!(desk.ready_for_block(block));
+                assert!(desk.reblock(&settings, block).unwrap());
+                assert_eq!(desk.block(), 2048);
+            }
+            if at == 2048 * 45 {
+                // Shrink: desk reblocks to 512 first while callbacks stay at 2048 until ready_for_block(512).
+                assert!(desk.reblock(&settings, 512).unwrap());
+                assert_eq!(desk.block(), 512);
+            }
+            if at > 2048 * 45 && block == 2048 && desk.ready_for_block(512) {
+                block = 512;
+            }
+            // Reference always runs at 512.
+            for r_at in (at..at + block).step_by(512) {
+                let [l, r] = &mut ref_out;
+                plain.process(&mut l[r_at..r_at + 512], &mut r[r_at..r_at + 512]);
+            }
+            {
+                let [l, r] = &mut dut_out;
+                COUNTED.set(Some(0));
+                m.process(&mut l[at..at + block], &mut r[at..at + block]);
+                assert_eq!(COUNTED.replace(None), Some(0), "the audio thread allocated or freed");
+                assert!(desk.misfit().is_none(), "unexpected misfit during reblock at {at} (block {block})");
+            }
+            if at >= 2048 * 18 {
+                for s in ref_out[0][at..at + block].iter().chain(&ref_out[1][at..at + block]) {
+                    ref_peak = ref_peak.max(s.abs());
+                }
+                for s in dut_out[0][at..at + block].iter().chain(&dut_out[1][at..at + block]) {
+                    dut_peak = dut_peak.max(s.abs());
+                }
+            }
+            at += block;
+        }
+        desk.tidy();
+        assert_eq!(block, 512, "fold={fold}: did not shrink back to 512 after ring-out");
+        assert!(dut_peak <= ref_peak * 1.01 + 1e-5, "fold={fold}: volume spike! dut_peak={dut_peak} ref_peak={ref_peak}");
+        // Every 0.1 s window matches the uninterrupted 512-frame reference within -100 dB.
+        for (i, ((rl, dl), (rr, dr))) in ref_out[0][..at]
+            .chunks(4800)
+            .zip(dut_out[0][..at].chunks(4800))
+            .zip(ref_out[1][..at].chunks(4800).zip(dut_out[1][..at].chunks(4800)))
+            .enumerate()
+        {
+            let mut err = 0.0f64;
+            let mut pwr = 0.0f64;
+            for (x, y) in rl.iter().zip(dl).chain(rr.iter().zip(dr)) {
+                err += ((*x - *y) as f64).powi(2);
+                pwr += (*x as f64).powi(2);
+            }
+            let db = 10.0 * (err / pwr).max(1e-30).log10();
+            assert!(db < -100.0, "fold={fold} part {i}: {db:.1} dB");
+        }
+    }
+}
+
 /// Volume and mute glide, and a mute is silence. Eight blocks: a fade of the engine, then one of the gain.
 #[test]
 fn volume_and_mute() {

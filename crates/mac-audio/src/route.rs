@@ -66,6 +66,10 @@ pub struct Stats {
 pub(crate) const MAX_FRAMES: usize = 4096;
 /// Frames that stay in the queue for a callback that comes late.
 const RESERVE: usize = 64;
+/// Fade-in / fade-out length on ring-buffer refill (4 ms @ 48 kHz).
+const FADE_FRAMES: usize = 192;
+/// Crossfade length when trimming excess queued latency (2.7 ms @ 48 kHz).
+const TRIM_FADE: usize = 128;
 
 struct Feed {
     queue: Producer<f32>,
@@ -87,6 +91,13 @@ struct Client {
     /// Least that was left in the queue after a read, and the reads counted for it.
     least: usize,
     reads: u32,
+    /// Last callback frame count (resets latency-trim window on live buffer resize).
+    last_frames: usize,
+    /// Apply a smooth fade-in on the next normal read from the queue.
+    fade_in: bool,
+    /// Pre-allocated tail buffer for crossfaded queue trims (zero audio-thread alloc).
+    trim_tail: Vec<f32>,
+    trim_len: usize,
 }
 
 /// Runs from `start` until it is dropped.
@@ -228,6 +239,10 @@ impl Route {
             flowing: false,
             least: usize::MAX,
             reads: 0,
+            last_frames: 0,
+            fade_in: false,
+            trim_tail: vec![0.0; if split { TRIM_FADE * wide } else { 0 }],
+            trim_len: 0,
         }));
         unsafe {
             if split {
@@ -259,6 +274,44 @@ impl Route {
             unsafe { AudioObjectSetPropertyData(self.aggregate, NonNull::from(&at), 0, std::ptr::null(), size, NonNull::new_unchecked(words.as_mut_ptr()).cast()) },
             "switch the device's inputs off",
         )
+    }
+
+    pub fn out_id(&self) -> AudioObjectID {
+        self.out_id
+    }
+
+    /// Resizes the active Core Audio buffer frame size in place without stopping IOProcs or
+    /// destroying the process tap, keeping `CATapMuteBehavior::MutedWhenTapped` continuously active.
+    pub fn resize(&mut self, buffer: u32) -> Result<u32> {
+        let split = self.out_proc.is_some();
+        let target = hal::clamp_buffer(if split { self.out_id } else { self.aggregate }, buffer);
+        if target == self.buffer {
+            return Ok(self.buffer);
+        }
+        // SAFETY: `kAudioDevicePropertyBufferFrameSize` is a u32 global property.
+        let actual: u32 = unsafe {
+            if split {
+                if target > self.buffer {
+                    hal::set(self.out_id, kAudioDevicePropertyBufferFrameSize, GLOBAL, &target, "output buffer size")?;
+                    let actual: u32 = hal::get(self.out_id, kAudioDevicePropertyBufferFrameSize, GLOBAL, "output buffer size")?;
+                    let _ = hal::set(self.aggregate, kAudioDevicePropertyBufferFrameSize, GLOBAL, &actual, "buffer size");
+                    actual
+                } else {
+                    let _ = hal::set(self.aggregate, kAudioDevicePropertyBufferFrameSize, GLOBAL, &target, "buffer size");
+                    hal::set(self.out_id, kAudioDevicePropertyBufferFrameSize, GLOBAL, &target, "output buffer size")?;
+                    let actual: u32 = hal::get(self.out_id, kAudioDevicePropertyBufferFrameSize, GLOBAL, "output buffer size")?;
+                    if actual != target {
+                        let _ = hal::set(self.aggregate, kAudioDevicePropertyBufferFrameSize, GLOBAL, &actual, "buffer size");
+                    }
+                    actual
+                }
+            } else {
+                hal::set(self.aggregate, kAudioDevicePropertyBufferFrameSize, GLOBAL, &target, "buffer size")?;
+                hal::get(self.aggregate, kAudioDevicePropertyBufferFrameSize, GLOBAL, "buffer size")?
+            }
+        };
+        self.buffer = actual;
+        Ok(actual)
     }
 
     /// What Core Audio reports for the aggregate and for a device in it, in frames.
@@ -412,6 +465,57 @@ unsafe extern "C-unwind" fn tapped(
     0
 }
 
+#[inline(always)]
+fn cosine_ramp(i: usize, len: usize) -> f32 {
+    0.5 - 0.5 * (std::f32::consts::PI * (i as f32 + 0.5) / len as f32).cos()
+}
+
+/// Raised-cosine fade-in from 0 to 1 over the first `max_frames` frames of interleaved `buf`.
+fn fade_in_interleaved(buf: &mut [f32], channels: usize, max_frames: usize) {
+    if channels == 0 {
+        return;
+    }
+    let frames = (buf.len() / channels).min(max_frames);
+    for f in 0..frames {
+        let g = cosine_ramp(f, frames);
+        for s in &mut buf[f * channels..(f + 1) * channels] {
+            *s *= g;
+        }
+    }
+}
+
+/// Raised-cosine fade-out from 1 to 0 over the last `max_frames` frames of interleaved `buf`.
+fn fade_out_interleaved(buf: &mut [f32], channels: usize, max_frames: usize) {
+    if channels == 0 {
+        return;
+    }
+    let total = buf.len() / channels;
+    let frames = total.min(max_frames);
+    let start = total - frames;
+    for f in 0..frames {
+        let g = 1.0 - cosine_ramp(f, frames);
+        for s in &mut buf[(start + f) * channels..(start + f + 1) * channels] {
+            *s *= g;
+        }
+    }
+}
+
+/// Crossfades pre-discard `tail` (1 -> 0) into the start of `held` (0 -> 1).
+fn crossfade_trim_interleaved(tail: &[f32], held: &mut [f32], channels: usize) {
+    if channels == 0 {
+        return;
+    }
+    let frames = (tail.len().min(held.len())) / channels;
+    for f in 0..frames {
+        let k = cosine_ramp(f, frames);
+        let inv = 1.0 - k;
+        let base = f * channels;
+        for c in 0..channels {
+            held[base + c] = tail[base + c] * inv + held[base + c] * k;
+        }
+    }
+}
+
 unsafe extern "C-unwind" fn callback(
     _: AudioObjectID,
     _: NonNull<AudioTimeStamp>,
@@ -422,7 +526,7 @@ unsafe extern "C-unwind" fn callback(
     client: *mut c_void,
 ) -> i32 {
     let began = mach_absolute_time();
-    let Client { process, stats, left, right, next, queue, held, channels, flowing, least, reads } = &mut *(client as *mut Client);
+    let Client { process, stats, left, right, next, queue, held, channels, flowing, least, reads, last_frames, fade_in, trim_tail, trim_len } = &mut *(client as *mut Client);
     let outs = buffers(output);
     let Some(first) = outs.first().filter(|b| b.mNumberChannels > 0) else { return 0 };
     let frames = first.mDataByteSize as usize / 4 / first.mNumberChannels as usize;
@@ -431,24 +535,45 @@ unsafe extern "C-unwind" fn callback(
         None
     } else if let Some(queue) = queue {
         let want = frames * *channels;
-        let ready = queue.slots();
+        if frames != *last_frames {
+            *last_frames = frames;
+            (*least, *reads) = (usize::MAX, 0);
+        }
+        let mut ready = queue.slots();
         let wait_frames = (ready / *channels) as u64;
         stats.waiting.store(stats.waiting.load(Relaxed) + wait_frames, Relaxed);
         if wait_frames > stats.waiting_most.load(Relaxed) {
             stats.waiting_most.store(wait_frames, Relaxed);
         }
-        if !*flowing && ready >= 2 * want {
+        let need = if stats.calls.load(Relaxed) == 0 { 2 * want } else { want + RESERVE * *channels };
+        if !*flowing && ready >= need {
             (*flowing, *least, *reads) = (true, usize::MAX, 0);
         }
-        // What is never needed within a second is only delay: it goes, but for a small reserve.
-        if *flowing {
+        // What is never needed within a second is only delay: it goes, with a short crossfade.
+        if *flowing && ready >= want {
             *least = (*least).min(ready.saturating_sub(want));
             *reads += 1;
             if *reads as usize * frames >= 48000 {
-                let spare = least.saturating_sub(RESERVE * *channels);
+                let spare = least.saturating_sub(RESERVE * *channels).min(ready.saturating_sub(want));
+                let spare = (spare / *channels) * *channels;
                 if spare > 0 {
-                    if let Ok(chunk) = queue.read_chunk(spare) {
-                        chunk.commit_all();
+                    let fade = (TRIM_FADE * *channels).min(spare).min(want).min(trim_tail.len());
+                    if fade > 0 {
+                        if let Ok(chunk) = queue.read_chunk(fade) {
+                            let (a, b) = chunk.as_slices();
+                            trim_tail[..a.len()].copy_from_slice(a);
+                            trim_tail[a.len()..fade].copy_from_slice(b);
+                            chunk.commit_all();
+                            *trim_len = fade;
+                            ready = ready.saturating_sub(fade);
+                        }
+                    }
+                    let drop_n = spare.saturating_sub(*trim_len);
+                    if drop_n > 0 {
+                        if let Ok(chunk) = queue.read_chunk(drop_n) {
+                            chunk.commit_all();
+                            ready = ready.saturating_sub(drop_n);
+                        }
                     }
                     stats.trims.store(stats.trims.load(Relaxed) + 1, Relaxed);
                 }
@@ -456,19 +581,54 @@ unsafe extern "C-unwind" fn callback(
             }
         }
         let held = &mut held[..want];
-        match queue.read_chunk(want) {
-            Ok(chunk) if *flowing => {
-                let (a, b) = chunk.as_slices();
-                held[..a.len()].copy_from_slice(a);
-                held[a.len()..].copy_from_slice(b);
-                chunk.commit_all();
-            }
-            _ => {
-                held.fill(0.0);
-                if std::mem::take(flowing) {
+        if *flowing {
+            if ready >= want {
+                if let Ok(chunk) = queue.read_chunk(want) {
+                    let (a, b) = chunk.as_slices();
+                    held[..a.len()].copy_from_slice(a);
+                    held[a.len()..].copy_from_slice(b);
+                    chunk.commit_all();
+                    if *trim_len > 0 {
+                        crossfade_trim_interleaved(&trim_tail[..*trim_len], held, *channels);
+                        *trim_len = 0;
+                    }
+                    if *fade_in {
+                        fade_in_interleaved(held, *channels, FADE_FRAMES);
+                        *fade_in = false;
+                    }
+                } else {
+                    held.fill(0.0);
+                    *flowing = false;
+                    *fade_in = true;
+                    *trim_len = 0;
                     stats.gaps.store(stats.gaps.load(Relaxed) + 1, Relaxed);
                 }
+            } else {
+                // Underrun / refill during live resize: fade out available samples and keep RESERVE
+                // frames in the queue so the very next tap resumes promptly.
+                let avail = (ready.saturating_sub(RESERVE * *channels) / *channels) * *channels;
+                let avail = avail.min(want);
+                if avail > 0 {
+                    if let Ok(chunk) = queue.read_chunk(avail) {
+                        let (a, b) = chunk.as_slices();
+                        held[..a.len()].copy_from_slice(a);
+                        held[a.len()..avail].copy_from_slice(b);
+                        chunk.commit_all();
+                        fade_out_interleaved(&mut held[..avail], *channels, FADE_FRAMES);
+                    } else {
+                        held[..avail].fill(0.0);
+                    }
+                }
+                held[avail..want].fill(0.0);
+                *flowing = false;
+                *fade_in = true;
+                *trim_len = 0;
+                stats.gaps.store(stats.gaps.load(Relaxed) + 1, Relaxed);
             }
+        } else {
+            held.fill(0.0);
+            *fade_in = true;
+            *trim_len = 0;
         }
         Some((&*held, *channels))
     } else {
@@ -544,6 +704,33 @@ mod tests {
                 }
                 (2..channels as usize * buffers).for_each(|c| assert_eq!(of(c, f), 0.0));
             }
+        }
+    }
+
+    #[test]
+    fn ring_buffer_fades_and_trim_crossfade_avoid_step_jumps() {
+        let mut buf = vec![0.5f32; 512 * 2];
+        fade_out_interleaved(&mut buf, 2, FADE_FRAMES);
+        assert!(buf[0] == 0.5 && buf[buf.len() - 1].abs() < 0.001);
+        for f in 1..512 {
+            assert!((buf[2 * f] - buf[2 * (f - 1)]).abs() < 0.01);
+        }
+
+        let mut buf_in = vec![0.5f32; 512 * 2];
+        fade_in_interleaved(&mut buf_in, 2, FADE_FRAMES);
+        assert!(buf_in[0].abs() < 0.001 && buf_in[buf_in.len() - 1] == 0.5);
+        for f in 1..512 {
+            assert!((buf_in[2 * f] - buf_in[2 * (f - 1)]).abs() < 0.01);
+        }
+
+        // Crossfading a 1.0 tail into a -1.0 continuation stays smooth with no discontinuity.
+        let tail = vec![1.0f32; TRIM_FADE * 2];
+        let mut held = vec![-1.0f32; 512 * 2];
+        crossfade_trim_interleaved(&tail, &mut held, 2);
+        assert!((held[0] - 1.0).abs() < 0.01);
+        assert!((held[TRIM_FADE * 2 - 2] + 1.0).abs() < 0.01);
+        for f in 1..TRIM_FADE {
+            assert!((held[2 * f] - held[2 * (f - 1)]).abs() < 0.03);
         }
     }
 }

@@ -128,6 +128,10 @@ pub trait System {
     fn others_play(&mut self, apps: &Apps) -> bool;
     /// Taps the others and plays to `output`. `make` gets the rate and the frames of a call.
     fn open(&mut self, capture: &Capture, output: &Output, block: usize, make: &mut dyn FnMut(f64, usize) -> Result<Mixer, String>) -> Result<Self::Route, String>;
+    /// Resizes an open route's buffer frame size in place without closing or unmuting it.
+    fn resize(&mut self, _route: &mut Self::Route, _block: usize) -> Result<usize, String> {
+        Err("in-place buffer resize is not supported".into())
+    }
     /// A process that the route would have to name has come since it was opened, and plays.
     fn outdated(&mut self, _route: &Self::Route, _apps: &Apps) -> bool {
         false
@@ -200,6 +204,8 @@ struct Open<R> {
     heard: f64,
     /// Since when nobody plays.
     quiet: Option<f64>,
+    /// Most recent input peak reported by `pulse`.
+    last_peak: f32,
     /// `busy`, `sound` and `gaps` as they were told last.
     work: (f64, f64, u64),
 }
@@ -243,8 +249,12 @@ const IDLE: f64 = 3.0;
 /// Without a change until the effects are folded: in the background, and with the window in front, where the next one is likely.
 const CALM: f64 = 2.0;
 const CALM_IN_FRONT: f64 = 4.0;
-/// Grace period in background before reopening the route with the power-efficiency block size.
+/// Grace period in background before switching to the power-efficiency block size.
 const BG_WAIT: f64 = 5.0;
+/// Earlier opportunistic switch when audio has gone quiet.
+const BG_QUIET_WAIT: f64 = 2.0;
+/// Roughly -54 dBFS.
+const QUIET_PEAK: f32 = 0.002;
 /// Without a callback until the route is opened anew.
 const STALLED: f64 = 2.0;
 /// Of silence until it is reported.
@@ -359,7 +369,9 @@ impl<S: System> Follow<S> {
             }
             Event::Block(n) => {
                 (self.block, self.forced, self.misfits) = (n, None, 0);
-                self.close();
+                if !(n.is_power_of_two() && n <= briq::MAX_FRAMES) {
+                    self.close();
+                }
             }
             Event::Capture(c) => {
                 let c = *c;
@@ -428,24 +440,6 @@ impl<S: System> Follow<S> {
             return (self.enabled && !self.asleep && self.system.permission() == Permission::Asked).then_some(0.5);
         }
         self.watch(now);
-        // Power efficiency: switch open route between foreground and background block size.
-        if let Some(o) = &self.open {
-            let want = self.desired_block();
-            if o.requested_block != want {
-                if want > o.requested_block {
-                    let due = *self.bg_due.get_or_insert(now + BG_WAIT);
-                    if now >= due {
-                        self.bg_due = None;
-                        self.close();
-                    }
-                } else {
-                    self.bg_due = None;
-                    self.close();
-                }
-            } else {
-                self.bg_due = None;
-            }
-        }
         if self.open.is_none() {
             if !self.system.others_play(&self.capture.apps) {
                 self.error = None;
@@ -465,11 +459,73 @@ impl<S: System> Follow<S> {
                 }
             }
         }
+        // Power efficiency: resize open route in place between foreground and background block sizes
+        // without dropping the tap or unmuting tapped apps.
+        let mut shrink_wait = None;
+        let want = self.desired_block();
+        if let Some(o) = &mut self.open {
+            if o.requested_block != want {
+                if want > o.requested_block {
+                    let due = *self.bg_due.get_or_insert(now + BG_WAIT);
+                    let quiet_due = due - (BG_WAIT - BG_QUIET_WAIT);
+                    let ready = now >= due || (now >= quiet_due && o.last_peak < QUIET_PEAK);
+                    if ready && o.desk.ready_for_block(want) {
+                        self.bg_due = None;
+                        match self.system.resize(&mut o.route, want) {
+                            Ok(actual) => {
+                                o.block = actual;
+                                o.requested_block = want;
+                            }
+                            Err(_) => {
+                                o.requested_block = want;
+                            }
+                        }
+                    }
+                } else {
+                    self.bg_due = None;
+                    if o.desk.block() != want {
+                        match o.desk.reblock(&self.settings, want) {
+                            Ok(true) => {}
+                            Ok(false) => return Some(0.02),
+                            Err(e) => self.chain_error = Some(e),
+                        }
+                    }
+                    if o.desk.ready_for_block(want) {
+                        match self.system.resize(&mut o.route, want) {
+                            Ok(actual) => {
+                                o.block = actual;
+                                o.requested_block = want;
+                            }
+                            Err(_) => {
+                                o.requested_block = want;
+                            }
+                        }
+                    } else {
+                        shrink_wait = Some(0.05);
+                    }
+                }
+            } else {
+                self.bg_due = None;
+            }
+            if o.requested_block == want && o.desk.block() != o.block && self.forced.is_none() {
+                match o.desk.reblock(&self.settings, o.block) {
+                    Ok(true) => {}
+                    Ok(false) => return Some(0.02),
+                    Err(e) => self.chain_error = Some(e),
+                }
+            }
+        }
+        let bg_wait = self.bg_due.map(|d| {
+            let quiet_due = d - (BG_WAIT - BG_QUIET_WAIT);
+            let next = if now < quiet_due { quiet_due } else { d };
+            (next - now).max(0.01)
+        }).or(shrink_wait);
         // Folded until the next change, which unfolds them by itself.
         if let Some(o) = self.open.as_mut().filter(|o| !self.pending && o.desk.restless()) {
             if now < self.calm {
-                // Not longer than the usual look at what plays.
-                return Some((self.calm - now).clamp(0.01, 1.0));
+                // Not longer than the usual look at what plays, nor past a pending block switch.
+                let wait = (self.calm - now).clamp(0.01, 1.0);
+                return Some(bg_wait.map_or(wait, |w| wait.min(w)));
             }
             match o.desk.rest() {
                 Ok(true) => {}
@@ -477,7 +533,6 @@ impl<S: System> Follow<S> {
                 Err(e) => self.chain_error = Some(e),
             }
         }
-        let bg_wait = self.bg_due.map(|d| (d - now).max(0.01));
         match (&self.open, self.pending) {
             (Some(_), true) => Some(0.02),
             (Some(o), false) => {
@@ -500,6 +555,7 @@ impl<S: System> Follow<S> {
         if pulse.delay.iter().zip(&o.delay).any(|(a, b)| (a - b).abs() > 3.0) {
             o.delay = pulse.delay;
         }
+        o.last_peak = pulse.peak;
         if pulse.peak > 0.0 {
             o.heard = now;
         }
@@ -563,7 +619,7 @@ impl<S: System> Follow<S> {
         });
         match (route, made) {
             (Ok(route), Some(desk)) => {
-                self.open = Some(Open { route, desk, output, calls: 0, block: frames, requested_block: open_block, delay: [0.0; 2], alive: now, heard: now, quiet: None, work: (0.0, 0.0, 0) });
+                self.open = Some(Open { route, desk, output, calls: 0, block: frames, requested_block: open_block, delay: [0.0; 2], alive: now, heard: now, quiet: None, last_peak: 0.0, work: (0.0, 0.0, 0) });
                 (self.error, self.pending, self.chain_error) = (None, false, chain_error);
                 self.calm = now + self.calm();
                 self.failures = 0;
