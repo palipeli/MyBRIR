@@ -21,6 +21,44 @@ reference for look, features and sound. **Never change it from here** (owner dec
 - Bit-identity with the web app is not required, its gates are: at most -100 dB (`briq`), -80 dB
   (`ash-core`, generated rooms).
 
+## Current work: 0.4.4b5 (owner, 2027-01-02)
+
+Full-chain latency reduction, background CPU optimization, proactive spike protection, memory reduction, and Liquid Glass slider/button spring animations (simulated sound only; `VERSION` bumped `0.4.4b → 0.4.4b5`, `briq` bumped `1.1.0 → 1.2.0`):
+- [x] **Step 1. `briq 1.2.0` hybrid real/complex FFT, `1.5 ms` limiter & large-stage slicing (`3594e79`)**:
+  - `limiter.rs`: `DELAY_SECONDS` `0.003 → 0.0015 s` (`72` fr @ `48 kHz`, `-50%`); added `clamps_step_transient_across_block_sizes`.
+  - `fft.rs` & `convolver.rs`: hybrid Accelerate FFT (`vDSP_fft_zrip` split-complex `SpectraReal` for `Mono`/`Independent` — `-50%` MACs/IR memory and zero spills; `vDSP_fft_zip` `Spectra` for `TrueStereo` to avoid 28-reg stack spills). Both paths support time-distributed slicing (`>= 8,192`-fr stages when `block >= 8 * latency && prev >= 2 * latency`, `0 ms` added latency), conditional `head_taps`/`head_hist` (`Latency(0)` only), calibrated `Step::cost_for(is_complex)`, and `stage_end` partition clamping. Fixed `nmadd_high` typo in `TrueStereo` `late` high `s3` (then moved `TrueStereo` to `Spectra`). Kept `quiet_from` at `-3.7` after `-3.3` gave `-99.2 dB` on `a_change_unfolds_them_without_a_gap`.
+  - `lib.rs`: optional `Work::scratch` and skipped upfront `IrOp` staging vecs on `Engine::fixed` `alone`.
+  - `pace` vs baseline `d301481`: `128` fx+lim `1.37% → 1.26%`, fx+room+lim `1.73% → 1.64%`; **`256` fx+lim `1.00–1.07% (262 ins/fr) → 0.85% (200 ins/fr, -24% ins)`**, fx+room+lim `1.25–1.31% → 1.24% (354 ins/fr)`; `512` fx+lim `0.64–0.75% (170 ins/fr) → 0.59% (149 ins/fr)`, fx+room+lim `1.05% → 0.97% (291 ins/fr)`; `1,024` fx+lim `0.48% → 0.43%`, fx+room+lim `0.78% → 0.73%`.
+  - `fold` (E-core eff cyc/fr): `256` no room `103 → 82`, **room `477 → 163` (`2.9×` faster)**; `512` no room `79 → 67`, room `156 → 143`.
+  - Gates: `briq` 24/24, `briq.mjs` 44/44 (`full_chain_noise -126.74 dB`), `briq-edits.mjs` PASS (`-128.6` to `-129.0 dB`).
+- [x] **Step 2. Queue cushion, proactive overload protection, mono fold & idle `madvise` (`7a9ea8e`)**:
+  - `mac-audio/src/route.rs`: `RESERVE` `32 → 16` fr (`0.33 ms`), `TRIM_DEADBAND` `48 → 24` fr (`0.5 ms`), `FIRST_TRIM_FRAMES` `12,000 → 4,800` (`0.1 s`); `AdaptiveReserve::on_underrun()` jumps straight to `>= 128` fr (`mac-audio` 10/10, `guard` 3/3).
+  - `mac-core/src/mixer.rs`: NEON steady-state `Gain::apply`; skipped `~300 ms` `Program::cost()` benchmark in `Desk::reblock()` when `was_folded && block >= old_block`.
+  - `mac-core/src/follow.rs` & `tests/follow.rs`: added `PROTECT_LOAD = 0.65`, `PRESSURE_LOAD = 0.35`, `high_load_streak >= 2`, and `1.0 s` poll under pressure (`proactive_high_load_steps_up_before_gaps_and_recovers`; `follow` 18/18).
+  - `mac-core/src/{chain,sound,brir,scope}.rs`: `"mono"` 1-ch folded IR when `!both_ways && paths[0] == paths[3]`; `Samples::aside` in `Brir::from_wav()`; `Scope::rest(bool)` using macOS `madvise` (`MADV_FREE_REUSABLE`/`MADV_FREE_REUSE`) on page-aligned interior spans of `sides` (`sound` 15/15, `deck` 3/3, `service` 9/9, `joc` 2/2, `record` 4/4).
+- [x] **Step 3. Window surface & backdrop release (`2c43951`)**:
+  - `mac-app/src/window.rs`: `put_away()` calls `s.kept.borrow_mut().1.forget()`, and when `off == true` clears `s.picture.setContents(None)` (disabled-actions `CATransaction`) and sets `s.shown.set(None)` (leaving covered Mission Control thumbnails intact). `bring_back()` restores the backdrop if `s.shown.get().is_none()`.
+  - `closed`: `27.1 MB` covered, `27.5 MB` closed, `0 of 5184000 pixels differ` on uncover and reopen.
+- [x] **Step 4. Restored Liquid Glass slider/button springs & default `256` fr (`f0a96fb`)**:
+  - `mac-app/ui/app.css`: restored `.lg-seg-thumb`, `.lg-seg-btn`, `.rec-btn>i` morph, and tactile `.lg-btn` (`transform` only) spring transitions; kept `.rail-group::before`, popovers, tooltips, cards, and inputs `transition: none !important;` so `tab/drawer sweep` stayed at `13.69%` avg (vs `24.70%` with `.rail-group::before` animated); moved `[data-still]` Reduce Motion rule after `.lg-btn`.
+  - `page/src/app/{controls,settings,capture}.rs`: added `segmented_thumb_at(..., slides)` (snaps on open/mount/resize and restores stylesheet transitions via `after(0, ...)`; glides on user clicks).
+  - `mac-app/ui/index.html`: defaulted `#liveLatencyHintSelect` to `balanced` (`256 frames`).
+  - `mac-app/src/check.rs`: added `POWER=off|balanced|max` env support in `live` and `MYBRIR_PART=slider_anim`.
+- [x] **Step 5. Release `0.4.4b5` verification (M1, simulated sound, `MYBRIR_NO_PICTURES=1`)**:
+  - `briq.mjs` 44/44 PASS (`-126.74 dB`), `briq-edits.mjs` PASS (`-128.6` to `-129.0 dB`), workspace quick tests PASS.
+  - `memory`: `live 42.8 MB`, `all opened 60.5 MB`, `Spatial 63.9 MB`, **`covered 30.6 MB`** (`-4.1 MB` vs half-latency), **`closed 30.5 MB`** (`-4.9 MB` vs half-latency).
+  - `LIVE=hidden`:
+    - `POWER=off BLOCK=balanced` (`256` fr, no room): **`0.92%` CPU** (`simulated device 0.81%, main 0.07%, 192 wakeups/s`), **`27.0 MB`** (baseline `0.81% / 33.4 MB`, `-6.4 MB` RAM; `0.39%` is the fixed 187.5 Hz wakeup floor and `0.25%` is the 46-band PEQ convolver).
+    - `POWER=off BLOCK=playback` (`512` fr, no room): **`0.70%` CPU** (`0.68%` in standalone run; `simulated device 0.58%, main 0.08%, 98 wakeups/s`), **`29.3 MB`** (`28.1 MB` standalone).
+    - `POWER=off BLOCK=balanced ROOM=1` (`256` fr + room): `1.37%` CPU (`1.28%` standalone), **`29.8 MB`**.
+    - **`default ROOM=1` (`1,024` fr bg + room): `0.70%` CPU** (`simulated device 0.60%, main 0.06%, 52 wakeups/s`, **`-20%` vs half-latency `0.88%`**), **`29.9 MB`**.
+  - `motion`: 100% PASS (`0 px diff`, `room`/`back`/`opened`/`below`/`menu`/`no menu`/`settings`/`no settings`/`spatial`/`graph`: `0 frames of ours meanwhile`, Reduce Motion `0 layers`).
+  - `smooth`: `60 fps / 0–1 gaps / 0.1 ms median`, `menu sweep 13.72% avg / 20.50% peak`, `tab/drawer sweep 13.69% avg / 23.98% peak`.
+  - `menubar`: 100% PASS (`telemetry ["DSP 0.1%", "50 ms"]`, `0.58%` meter cost, `0.17%` idle open, `36.6 -> 36.7 MB` over 12 opens, `<= 12 ms`).
+  - `settings`: 100% PASS.
+  - `slider_anim`: idle `0` frames PASS, `#toolModeEqBtn` starts animation PASS, settles `animating=false post_frames=0` PASS; Reduce Motion reported `animating=false frames=2` (instant click/canvas redraw, no CSS transition).
+  - Disk: `26G` (`< 30 GB`).
+
 ## Current work: Half-latency full-chain (owner, 2027-01-02)
 
 Cut every MyBRIR-owned latency component by >= 50% across all buffer/Power efficiency settings while keeping memory below previous releases (simulated sound only; macOS `coreaudiod` tap age `~23–32 ms` and `1,024`-frame aggregate safety offset are OS-fixed):
