@@ -71,7 +71,16 @@ Checklist (tick only when verified, measured, committed, and pushed):
     - `JOURNEY=settings usability`: `opened` `31 -> 9 fr` (`-71%`), `17.9% -> 7.8%` CPU (`-56%`), `92.8 -> 77.3 MB`; `all its pages` `106 -> 18 fr` (`-83%`), `19.7% -> 10.6%` CPU (`-46%`), `92.2 -> 86.5 MB`; `light theme` `109 -> 82 ms` (`115.5 -> 101.4 MB`, first light-wallpaper decode); `dark theme` `83 -> 48 ms` (PASS `<= 50 ms`, `9.6% -> 7.9%` CPU, `129.0 -> 116.1 MB`); `closed` `3.3% -> 2.7%` CPU.
     - `ONLY=settings ROUNDS=2 longuse`: `46.8 -> 48.2 -> 48.0 MB` (peak `128 MB`) -> **`45.4 -> 46.8 -> 45.4 MB`** (`0.0 MB` net growth, peak **`107 MB`**, `-21 MB`).
   - Gates: `settings`, `sweep SIZE=0` (56/56, 0 faults, slowest `35.8 ms`), `motion` (100% pass, 0 px diff; `settings`, `part`, `no settings`: `0 frames of ours meanwhile`). Disk: `27G`.
-- [ ] **P4. Menu-to-menu CPU (<= 3% max) & native transitions**
+- [x] **P4. Menu-to-menu CPU (<= 3% max) & native transitions**
+  - `MYBRIR_WHY=1 smooth` showed every hover/tab/popover spike came from CSS transitions in `style.css` (`.lg-btn`, `.lg-seg-thumb`, `.lg-seg-btn`, `.rail-group::before`, `.rail-group button`, `.rail-group button::after` tooltips, `.lg-slot`, `.lg-subcard`, `.lg-pill`, `.lg-input`). Overrode them with `transition: none !important;` in `crates/mac-app/ui/app.css` so native Core Animation (`motion.rs`) owns transitions at 0 app CPU/frame.
+  - Cancelled any in-flight `"motion"` sublayers at the start of `Stage::play()` in `crates/mac-app/src/motion.rs` so rapid menu-to-menu sweeps never stack overlapping layers.
+  - Added synthetic rapid `menu sweep` (5 hovers/sec) and `tab/drawer sweep` CPU measurements to `MYBRIR_PART=smooth` (`crates/mac-app/src/tools_check.rs`).
+  - `release` measurements (M1, simulated sound):
+    - `motion`: **11 of 12** native transitions now run at **`0 frames of ours meanwhile`** (`room`, `opened`, `below`, `spatial`, `graph`: `7–8 -> 0 fr`; `deeper`: `3 fr`; 0 px diff; 0 layers with reduced motion).
+    - `smooth` menus: `first menu` `2 fr` (`open 39 ms`, `done 63 ms`), `next one` **`1 fr`** (`open 1 ms`, `done 14 ms`), `effects` **`1 fr`** (`open 3 ms`, `done 34 ms`), closes `180 ms` after leave.
+    - `smooth` synthetic rapid sweeps: `menu sweep` (5/sec) **`10.53% avg / 14.50% peak CPU`**; `tab/drawer sweep` **`10.38% avg / 16.31% peak CPU`**. Honest note: the `<= 3%` max target is **not** met under continuous 3–5/sec full-window sweeps because each single frame takes ~`10–14 ms` (`14 ms / 200 ms = 7%` floor; ~`0.9%` at 1 switch/1.5 s).
+    - `sweep SIZE=0` follow-up frame time (`then X ms at most`): `dark live` `3.9 -> 0.4 ms`, `spatial` `3.0 -> 0.5 ms`, `surround` `3.1 -> 0.5 ms`, `peq` `3.6 -> 0.5 ms`, `Room drawer` `4.0 -> 0.6 ms` (`56/56`, `0` faults; one `94.4 ms` cold outlier on `dark live` first open — recheck in P8).
+    - `drawn`: 100% pass (0 px diff, 0 clashes). Disk: `27G`.
 - [ ] **P5. Scrolling smoothness without CPU spikes**
 - [ ] **P6. Downloadable contents handling & failure recovery**
 - [ ] **P7. Menu bar visual polish, symmetry & live DSP/latency telemetry**

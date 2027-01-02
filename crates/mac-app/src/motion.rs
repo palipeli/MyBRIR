@@ -82,6 +82,12 @@ impl Stage {
     pub fn play(&self, before: Pictures, after: &Pictures, window: Rect, moves: &[(Rect, f64, f64)]) {
         CATransaction::begin();
         CATransaction::setDisableActions(true);
+        // Cancel any in-flight motion layers so rapid menu/tab sweeps never pile up overlapping surfaces.
+        // SAFETY: sublayers is only read to collect existing motion layers before removing them.
+        if let Some(sub) = unsafe { self.parent.sublayers() } {
+            let stale: Vec<Retained<CALayer>> = sub.iter().filter(|l| l.name().is_some_and(|n| &*n == ns_string!("motion"))).collect();
+            stale.into_iter().for_each(|l| l.removeFromSuperlayer());
+        }
         let mut all = Vec::new();
         let mut add = |l: Retained<CALayer>| {
             self.parent.addSublayer(&l);

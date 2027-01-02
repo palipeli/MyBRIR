@@ -851,7 +851,39 @@ pub fn smooth(app: &NSApplication, view: &PageView, _: &str, check: Check) {
         wait(app, 0.001);
     }
     println!("     it closes {:.0} ms after the pointer has gone", begun.elapsed().as_secs_f64() * 1e3);
-    wait(app, 1.0);
+    // Rapid menu-to-menu / tab-to-tab / drawer-to-drawer sweep CPU measurement.
+    let (u0, t0) = (usage().0, Instant::now());
+    let mut peak_cpu = 0.0f64;
+    let seq = [
+        ("displayPopoverBtn", true), ("sumPopoverBtn", true), ("effetunePopoverBtn", true),
+        ("displayPopoverBtn", true), ("sumPopoverBtn", true), ("effetunePopoverBtn", true),
+    ];
+    for (btn, is_hover) in seq {
+        let (su0, st0) = (usage().0, Instant::now());
+        if is_hover {
+            real(view, E::MouseMoved, page(view, || centre(&id(btn))));
+        } else {
+            click(app, view, &format!("#{btn}"));
+        }
+        wait(app, 0.2);
+        let dt = st0.elapsed().as_secs_f64().max(1e-3);
+        peak_cpu = peak_cpu.max(100.0 * (usage().0 - su0) / dt);
+    }
+    away();
+    wait(app, 0.35);
+    let menu_cpu = 100.0 * (usage().0 - u0) / t0.elapsed().as_secs_f64().max(1e-3);
+    println!("     menu sweep: {menu_cpu:.2}% avg CPU, {peak_cpu:.2}% peak CPU");
+    let (u0, t0) = (usage().0, Instant::now());
+    let mut nav_peak = 0.0f64;
+    for sel in ["[data-drawer=room]", "[data-drawer=headphones]", "[data-drawer=files]", "#uiTabBtn-live", "#uiTabBtn-spatial", "#uiTabBtn-analyze"] {
+        let (su0, st0) = (usage().0, Instant::now());
+        click(app, view, sel);
+        let dt = st0.elapsed().as_secs_f64().max(1e-3);
+        nav_peak = nav_peak.max(100.0 * (usage().0 - su0) / dt);
+    }
+    let nav_cpu = 100.0 * (usage().0 - u0) / t0.elapsed().as_secs_f64().max(1e-3);
+    println!("     tab/drawer sweep: {nav_cpu:.2}% avg CPU, {nav_peak:.2}% peak CPU");
+    wait(app, 0.5);
 }
 
 /// A list on its way, as it is on the screen: `MYBRIR_PART=filmed`. It goes at an even pace, and a narrow column of it is looked at again and
