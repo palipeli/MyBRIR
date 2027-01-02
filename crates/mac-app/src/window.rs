@@ -106,6 +106,8 @@ pub struct State {
     /// The view behind the page, and its pictures for the light and the dark theme.
     behind: Retained<NSView>,
     backdrops: RefCell<[Backdrop; 2]>,
+    /// Cached fitted/greyscaled backdrop images keyed by source picture to avoid 16 MB re-decodes on theme toggles.
+    backdrop_images: RefCell<[Option<(Picture, Option<CFRetained<objc2_core_graphics::CGImage>>)>; 2]>,
     /// Shows the picture, below the page.
     picture: Retained<objc2_quartz_core::CALayer>,
     /// Time spent on frames, for measurements.
@@ -1203,24 +1205,40 @@ impl State {
 
     /// Another one for a theme.
     pub fn set_backdrop(&self, dark: bool, b: Backdrop) {
-        self.backdrops.borrow_mut()[dark as usize] = b;
-        if self.shown.get() == Some(dark) {
-            self.backdrop(dark);
+        let same = self.backdrops.borrow()[dark as usize] == b;
+        if !same {
+            let clear_cache = self.backdrops.borrow()[dark as usize].picture != b.picture;
+            if clear_cache {
+                self.backdrop_images.borrow_mut()[dark as usize] = None;
+            }
+            self.backdrops.borrow_mut()[dark as usize] = b;
+            if self.shown.get() == Some(dark) {
+                self.backdrop(dark);
+            }
         }
     }
 
     fn put_backdrop(&self, layer: &objc2_quartz_core::CALayer, dark: bool) {
-        let b = &self.backdrops.borrow()[dark as usize];
-        let picture = match &b.picture {
-            Picture::File(path) => NSImage::initWithContentsOfFile(NSImage::alloc(), &NSString::from_str(path)),
-            Picture::Bytes(bytes) => NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(bytes)),
-            Picture::None => None,
+        let b = self.backdrops.borrow();
+        let b = &b[dark as usize];
+        let cached = self.backdrop_images.borrow()[dark as usize].as_ref().filter(|(p, _)| *p == b.picture).map(|(_, img)| img.clone());
+        let image = match cached {
+            Some(img) => img,
+            None => {
+                let picture = match &b.picture {
+                    Picture::File(path) => NSImage::initWithContentsOfFile(NSImage::alloc(), &NSString::from_str(path)),
+                    Picture::Bytes(bytes) => NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(bytes)),
+                    Picture::None => None,
+                };
+                // SAFETY: no proposed area, context or hints are given; a layer takes an image as its contents.
+                let decoded = picture.and_then(|p| unsafe { p.CGImageForProposedRect_context_hints(std::ptr::null_mut(), None, None) });
+                let small = decoded.as_deref().and_then(fitted);
+                let plain = small.as_deref().and_then(grey);
+                let img = plain.or(small);
+                self.backdrop_images.borrow_mut()[dark as usize] = Some((b.picture.clone(), img.clone()));
+                img
+            }
         };
-        // SAFETY: no proposed area, context or hints are given; a layer takes an image as its contents.
-        let image = picture.and_then(|p| unsafe { p.CGImageForProposedRect_context_hints(std::ptr::null_mut(), None, None) });
-        let small = image.as_deref().and_then(fitted);
-        let plain = small.as_deref().and_then(grey);
-        let image = plain.as_deref().or(small.as_deref());
         let [r, g, bl] = b.colour;
         CATransaction::begin();
         CATransaction::setDisableActions(true);
@@ -1228,7 +1246,7 @@ impl State {
         layer.setMasksToBounds(true);
         let layer = &self.picture;
         layer.setOpacity(b.strength as f32);
-        unsafe { layer.setContents(image.map(|i| &*(i as *const objc2_core_graphics::CGImage as *const AnyObject))) };
+        unsafe { layer.setContents(image.as_deref().map(|i| &*(i as *const objc2_core_graphics::CGImage as *const AnyObject))) };
         // SAFETY: a constant of the framework.
         layer.setContentsGravity(unsafe { objc2_quartz_core::kCAGravityResizeAspectFill });
         layer.setMasksToBounds(true);
@@ -1237,6 +1255,7 @@ impl State {
 }
 
 /// What lies behind the page in one theme.
+#[derive(PartialEq)]
 pub struct Backdrop {
     pub picture: Picture,
     /// Of the picture over the colour.
@@ -1244,6 +1263,7 @@ pub struct Backdrop {
     pub colour: [f64; 3],
 }
 
+#[derive(Clone, PartialEq)]
 pub enum Picture {
     File(String),
     Bytes(Vec<u8>),
@@ -1459,7 +1479,7 @@ pub fn open(mtm: MainThreadMarker, doc: BaseDocument, logic: Box<dyn Logic>, tit
     let [light, dark] = pictures.map(Picture::File);
     let backdrops = RefCell::new([Backdrop { picture: light, strength: 1.0, colour: [0.965, 0.961, 0.957] }, Backdrop { picture: dark, strength: 1.0, colour: [0.071; 3] }]);
     let state = State {
-        behind: behind.clone(), picture: picture.clone(), backdrops, shown: Cell::new(None),
+        behind: behind.clone(), picture: picture.clone(), backdrops, backdrop_images: RefCell::default(), shown: Cell::new(None),
         doc: RefCell::new(doc), logic: RefCell::new(logic), frame: RefCell::default(), res: RefCell::default(), tiles: RefCell::default(), lives: RefCell::default(), slides: RefCell::default(), veils: RefCell::default(), kept: RefCell::default(), room: RefCell::default(), painter: RefCell::default(),
         sized: Cell::new(Instant::now()), size: Cell::new(Size { width: 0.0, height: 0.0, scale: 2.0, dark: true }), buttons: Cell::new(MouseEventButtons::None), begun: Instant::now(), link: RefCell::default(), due: Cell::new(false), changed: Cell::new(true), last: Cell::default(), until: Cell::new(Instant::now()), spent: Cell::default(), away: Cell::new(false), covered: Cell::default(), small: RefCell::default(), looked: Cell::new(Instant::now()), hint: RefCell::default(), said: RefCell::default(), marked: RefCell::default(),
     };

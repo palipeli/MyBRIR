@@ -418,8 +418,14 @@ pub fn show() {
 }
 
 pub fn hide() {
-    id("snapshotList").set("textContent", "");
-    text_of("backupStatus", "");
+    let list = id("snapshotList");
+    if !list.str("textContent").is_empty() {
+        list.set("textContent", "");
+    }
+    let status = id("backupStatus");
+    if !status.str("textContent").is_empty() {
+        status.set("textContent", "");
+    }
 }
 
 pub fn init() {

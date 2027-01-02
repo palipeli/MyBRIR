@@ -351,6 +351,9 @@ input, textarea, #settingsLicenceText, .data-credits, [contenteditable] { user-s
 /* What comes into view is moved by the window, in Core Animation (`motion.rs`). With the page's own movement as well, all of it was drawn 55
    times for each menu that opened. */
 .lg-reveal, .lg-modal-card { animation: none; }
+/* Theme changes and Settings switches snap cleanly instead of running 0.4s per-frame CSS transitions. */
+:root { --theme-transition-duration: 0s; }
+#settingsPanel *, #settingsPanel *::before, #settingsPanel *::after { transition: none !important; }
 @media (max-width: 900px) { .set-grid, #settingsSound, #settingsData, #settingsBackup { grid-template-columns: minmax(0, 1fr); } }
 @media (min-width: 901px) and (max-width: 1180px) { #settingsSound { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 /* ---- Headphones: AutoEq's measurements, the third tab beside the graph (owner, 2027-01-01) ----

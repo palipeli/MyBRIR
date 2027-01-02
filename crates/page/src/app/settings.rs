@@ -82,6 +82,8 @@ thread_local! {
     static SOUND: RefCell<Saved> = RefCell::default();
     /// The user's pictures, light and dark.
     static FILES: RefCell<[Option<J>; 2]> = const { RefCell::new([None, None]) };
+    static LAST_THEME: RefCell<String> = const { RefCell::new(String::new()) };
+    static LAST_BACKDROPS: RefCell<[Option<(String, Option<J>, f64, [f64; 3])>; 2]> = const { RefCell::new([None, None]) };
 }
 
 /// `#rrggbb`, in small letters; `None`: it is none.
@@ -191,16 +193,31 @@ fn apply(look: &Look, pictures: bool) {
     graph_render::set_colours(ways);
     win().call("renderCanvas", &[]);
     if pictures {
-        win().call("setNativeTheme", args![look.theme.as_str()]);
+        if LAST_THEME.with_borrow(|t| *t != look.theme) {
+            LAST_THEME.set(look.theme.clone());
+            win().call("setNativeTheme", args![look.theme.as_str()]);
+        }
         for (i, (theme, _)) in THEMES.into_iter().enumerate() {
             let file = FILES.with_borrow(|f| f[i].clone());
-            let kind: J = match (look.picture[i].as_str(), file) {
-                ("own", _) => "own".into(),
-                ("file", Some(f)) => f,
-                _ => "none".into(),
+            let (kind_tag, file_key, kind): (&str, Option<J>, J) = match (look.picture[i].as_str(), file) {
+                ("own", _) => ("own", None, "own".into()),
+                ("file", Some(f)) => ("file", Some(f.clone()), f),
+                _ => ("none", None, "none".into()),
             };
             let [r, g, b] = rgb(&look.colour[i]).map(|x| x as f64 / 255.0);
-            win().call("setBackdrop", args![theme, kind, look.strength[i] / 100.0, r, g, b]);
+            let strength = look.strength[i] / 100.0;
+            let key = (kind_tag.to_string(), file_key, strength, [r, g, b]);
+            let changed = LAST_BACKDROPS.with_borrow_mut(|slots| {
+                if slots[i].as_ref() == Some(&key) {
+                    false
+                } else {
+                    slots[i] = Some(key);
+                    true
+                }
+            });
+            if changed {
+                win().call("setBackdrop", args![theme, kind, strength, r, g, b]);
+            }
         }
     }
 }
@@ -234,8 +251,11 @@ fn edit(change: impl FnOnce(&mut Look)) {
 fn pressed(kind: &str, value: &str) {
     for b in doc().all(&format!("#settingsPanel [data-set=\"{kind}\"]")) {
         let on = b.at("dataset.value").text() == value;
-        b.call("setAttribute", args!["aria-pressed", if on { "true" } else { "false" }]);
-        b.class("text-white", on);
+        let want = if on { "true" } else { "false" };
+        if b.call("getAttribute", args!["aria-pressed"]).text() != want {
+            b.call("setAttribute", args!["aria-pressed", want]);
+            b.class("text-white", on);
+        }
         if on && b.at("className").text().contains("lg-seg-btn") {
             let holder = b.get("parentElement").str("id");
             super::controls::segmented_thumb(&holder, &b, "purple");
@@ -245,15 +265,26 @@ fn pressed(kind: &str, value: &str) {
 
 fn colour_field(name: &str, colour: &str) {
     let field = id(name);
-    if doc().get("activeElement").str("id") != name {
+    if doc().get("activeElement").str("id") != name && field.str("value") != colour {
         field.set("value", colour);
     }
-    id(&format!("{name}Dot")).get("style").set("backgroundColor", colour);
+    let dot = id(&format!("{name}Dot")).get("style");
+    if dot.str("backgroundColor") != colour {
+        dot.set("backgroundColor", colour);
+    }
 }
 
 fn percent(name: &str, value: f64) {
-    id(name).set("value", value);
-    text_of(&format!("{name}Val"), &format!("{value:.0} %"));
+    let field = id(name);
+    let num = num_text(value);
+    if field.str("value") != num {
+        field.set("value", value);
+    }
+    let text = format!("{value:.0} %");
+    let out = id(&format!("{name}Val"));
+    if out.str("textContent") != text {
+        out.set("textContent", text);
+    }
 }
 
 fn show_look() {
@@ -374,26 +405,53 @@ fn show_sound() {
     let power_mode = s.power_mode.clone();
     for (name, value) in numbers(&mut s) {
         if doc().get("activeElement").str("id") != name {
-            id(name).set("value", num_text(*value));
+            let text = num_text(*value);
+            let el = id(name);
+            if el.str("value") != text {
+                el.set("value", text);
+            }
         }
     }
     for (name, value) in checks(&mut s) {
-        id(name).set("checked", *value);
+        let el = id(name);
+        if el.bool("checked") != *value {
+            el.set("checked", *value);
+        }
     }
     let pm = id("settingsPowerMode");
     if pm.truthy() && pm.str("value") != power_mode {
         pm.set("value", power_mode.as_str());
     }
-    id("settingsLimiter").set("checked", engine().bool("limiterEnabled"));
+    let lim = id("settingsLimiter");
+    let lim_on = engine().bool("limiterEnabled");
+    if lim.bool("checked") != lim_on {
+        lim.set("checked", lim_on);
+    }
     for (ours, theirs) in MIRRORS {
         mirror(ours, theirs);
     }
-    text_of("settingsEngine", &format!("Now: {} · {}", id("liveLatencyReadout").str("textContent").trim(), id("audioCtxRateBadge").str("textContent").trim()));
+    let summary = format!("Now: {} · {}", id("liveLatencyReadout").str("textContent").trim(), id("audioCtxRateBadge").str("textContent").trim());
+    let eng = id("settingsEngine");
+    if eng.str("textContent") != summary {
+        eng.set("textContent", summary);
+    }
+}
+
+fn sync_page(which: &str) {
+    match which {
+        "look" => show_look(),
+        "sound" => show_sound(),
+        _ => {}
+    }
 }
 
 fn page(which: &str) {
     for (name, el) in PAGES {
-        id(el).set("hidden", name != which);
+        let hide = name != which;
+        let node = id(el);
+        if node.bool("hidden") != hide {
+            node.set("hidden", hide);
+        }
     }
     datasets::shown(which == "data");
     if which == "backup" { snapshots::show() } else { snapshots::hide() }
@@ -412,28 +470,32 @@ fn open(on: bool) {
         shown();
     } else {
         datasets::shown(false);
+        snapshots::hide();
+        // Release expanded licence text DOM when closing Settings.
+        let (button, text) = (id("settingsLicence"), id("settingsLicenceText"));
+        if button.call("getAttribute", args!["aria-expanded"]).text() == "true" {
+            button.call("setAttribute", args!["aria-expanded", "false"]);
+            button.set("textContent", "Read the licence");
+            text.class("hidden", true);
+            text.set("textContent", "");
+        }
         // A number that is still being written counts.
         doc().get("activeElement").call("blur", &[]);
     }
 }
 
-/// Its marks have a size now, and choices made elsewhere are to be seen.
+/// Sync only the active Settings tab right away (no 60 ms double-layout timer).
 fn shown() {
-    // After its first layout.
-    after(60, || {
-        show_look();
-        show_sound();
-        let open = PAGES.into_iter().find(|(_, el)| !id(el).bool("hidden"));
-        page(open.map_or("look", |o| o.0));
-    });
+    let active = PAGES.into_iter().find(|(_, el)| !id(el).bool("hidden")).map_or("look", |o| o.0);
+    page(active);
+    sync_page(active);
 }
 
 fn chosen(kind: &str, value: &str) {
     match kind {
         "page" => {
             page(value);
-            show_look();
-            show_sound();
+            sync_page(value);
         }
         "theme" => edit(|l| l.theme = value.into()),
         "accent" => edit(|l| l.accent = value.into()),
@@ -487,6 +549,8 @@ pub fn begin() {
 /// The store has other settings now.
 pub fn read_again() {
     FILES.set([None, None]);
+    LAST_THEME.set(String::new());
+    LAST_BACKDROPS.set([None, None]);
     take(true);
     show_look();
     show_sound();

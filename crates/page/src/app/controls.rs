@@ -496,11 +496,21 @@ pub fn segmented_thumb(container: &str, active: &J, tint: &str) {
     if !thumb.some() || !(width > 0.0) {
         return;
     }
-    thumb.call("setAttribute", args!["data-tint", tint]);
+    if thumb.call("getAttribute", args!["data-tint"]).text() != tint {
+        thumb.call("setAttribute", args!["data-tint", tint]);
+    }
     let style = thumb.get("style");
-    style.set("width", format!("{width}px"));
-    style.set("transform", format!("translate3d({}px, 0, 0)", active.f64("offsetLeft")));
-    style.set("opacity", "1");
+    let w = format!("{width}px");
+    let tf = format!("translate3d({}px, 0, 0)", active.f64("offsetLeft"));
+    if style.str("width") != w {
+        style.set("width", w);
+    }
+    if style.str("transform") != tf {
+        style.set("transform", tf);
+    }
+    if style.str("opacity") != "1" {
+        style.set("opacity", "1");
+    }
 }
 
 pub fn all_segmented_thumbs() {

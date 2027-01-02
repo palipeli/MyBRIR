@@ -63,7 +63,14 @@ Checklist (tick only when verified, measured, committed, and pushed):
     - `memory`: `live` `43.5 MB`, `all opened` `61.7 MB`, `room peak` **`97.0 MB`** (`< 100 MB`), `27 s post-room` `48.3 MB`, `Spatial` `77.3 MB`, `covered` **`40.1 MB`**, `closed` **`37.5 MB`** (`<= 40 MB` met).
     - `LIVE=hidden ROOM=1`: **`31.4 MB`**, `0.0 MB` pictures, **`0.71%` CPU** (down from `0.75%`).
   - Gates: `ash-gen`/`page`/`mac-app` unit tests, `window` (3/3 pass, 0 px diff), `memory`, `LIVE=hidden ROOM=1`, `tests/ash-golden.sh` (0/12 failed, `G3 -111.7 dB`, `G1 -95.9 dB`, `G5 -89.6 dB`). Note: open-window `longuse` resting `54.6 MB` remains above the `40 MB` target due to ~`12 MB` live window surfaces and ~`15 MB` small blocks + frameworks. Disk: `27G`.
-- [ ] **P3. Settings panel CPU & memory**
+- [x] **P3. Settings panel CPU & memory**
+  - Cached fitted/greyscaled backdrop `CGImage`s per theme in `crates/mac-app/src/window.rs` (`backdrop_images`, `PartialEq` on `Backdrop`/`Picture`), skipping redundant `set_backdrop` decodes and `NSImage` -> `fitted` -> `grey` spikes on theme toggles.
+  - Removed the `60 ms` double-layout timer in `crates/page/src/app/settings.rs`, synced only the active tab on open/switch (`sync_page`), skipped unchanged `setNativeTheme`/`setBackdrop`, collapsed expanded `#settingsLicenceText` on close, and guarded no-op DOM writes in `settings.rs`, `controls.rs` (`segmented_thumb`), and `datasets/mod.rs` / `snapshots.rs` (`hide`). Kept `datasets::shown`/`snapshots::show`/`hide` unconditional in `page()` so reopening Settings on Data/Backup always refreshes.
+  - Overrode `--theme-transition-duration: 0s` and disabled per-frame CSS transitions inside `#settingsPanel` in `crates/mac-app/ui/app.css` while keeping native Core Animation transitions (`motion.rs`).
+  - `release` measurements (M1, simulated sound):
+    - `JOURNEY=settings usability`: `opened` `31 -> 9 fr` (`-71%`), `17.9% -> 7.8%` CPU (`-56%`), `92.8 -> 77.3 MB`; `all its pages` `106 -> 18 fr` (`-83%`), `19.7% -> 10.6%` CPU (`-46%`), `92.2 -> 86.5 MB`; `light theme` `109 -> 82 ms` (`115.5 -> 101.4 MB`, first light-wallpaper decode); `dark theme` `83 -> 48 ms` (PASS `<= 50 ms`, `9.6% -> 7.9%` CPU, `129.0 -> 116.1 MB`); `closed` `3.3% -> 2.7%` CPU.
+    - `ONLY=settings ROUNDS=2 longuse`: `46.8 -> 48.2 -> 48.0 MB` (peak `128 MB`) -> **`45.4 -> 46.8 -> 45.4 MB`** (`0.0 MB` net growth, peak **`107 MB`**, `-21 MB`).
+  - Gates: `settings`, `sweep SIZE=0` (56/56, 0 faults, slowest `35.8 ms`), `motion` (100% pass, 0 px diff; `settings`, `part`, `no settings`: `0 frames of ours meanwhile`). Disk: `27G`.
 - [ ] **P4. Menu-to-menu CPU (<= 3% max) & native transitions**
 - [ ] **P5. Scrolling smoothness without CPU spikes**
 - [ ] **P6. Downloadable contents handling & failure recovery**

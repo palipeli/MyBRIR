@@ -589,6 +589,10 @@ fn row(key: &str) -> String {
 
 /// The page is opened or left; its rows are only there while it is seen.
 pub fn shown(on: bool) {
+    let was = OPEN.with_borrow(|o| o.shown);
+    if !on && !was {
+        return;
+    }
     OPEN.with_borrow_mut(|o| {
         o.shown = on;
         o.credits = None;
