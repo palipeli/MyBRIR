@@ -489,17 +489,27 @@ fn sync_volume_inner(notify_spatial: bool) {
     }
 }
 
-/// Move the highlight of a segmented control behind its active button.
+/// Move the highlight of a segmented control behind its active button, sliding smoothly.
 pub fn segmented_thumb(container: &str, active: &J, tint: &str) {
+    segmented_thumb_at(container, active, tint, true);
+}
+
+/// Move the highlight of a segmented control behind its active button.
+/// When `slides` is `false`, snaps into place without a transition (for initial open/mount/resize).
+pub fn segmented_thumb_at(container: &str, active: &J, tint: &str, slides: bool) {
     let thumb = id(container).find(".lg-seg-thumb");
     let width = active.f64("offsetWidth");
     if !thumb.some() || !(width > 0.0) {
         return;
     }
+    let style = thumb.get("style");
+    let want_tr = if slides { "" } else { "none" };
+    if style.str("transition") != want_tr {
+        style.set("transition", want_tr);
+    }
     if thumb.call("getAttribute", args!["data-tint"]).text() != tint {
         thumb.call("setAttribute", args!["data-tint", tint]);
     }
-    let style = thumb.get("style");
     let w = format!("{width}px");
     let tf = format!("translate3d({}px, 0, 0)", active.f64("offsetLeft"));
     if style.str("width") != w {
@@ -511,16 +521,26 @@ pub fn segmented_thumb(container: &str, active: &J, tint: &str) {
     if style.str("opacity") != "1" {
         style.set("opacity", "1");
     }
+    if !slides {
+        // Restore stylesheet transitions after the snapped frame so subsequent clicks glide smoothly.
+        let name = container.to_owned();
+        after(0, move || {
+            let t = id(&name).find(".lg-seg-thumb");
+            if t.some() {
+                t.get("style").set("transition", "");
+            }
+        });
+    }
 }
 
 pub fn all_segmented_thumbs() {
     let s = state();
     let anchor = match s.str("anchorMode").as_str() { "linked" => "btnNormLinked", "independent" => "btnNormIndep", _ => "btnRawSpl" };
-    segmented_thumb("anchorModeSeg", &id(anchor), "emerald");
+    segmented_thumb_at("anchorModeSeg", &id(anchor), "emerald", false);
     let (tab, tint) = if s.str("activeWorkbenchTab") == "effetune" { ("tabEffeTuneWorkbench", "purple") } else { ("tabApoWorkbench", "amber") };
-    segmented_thumb("workbenchTabSeg", &id(tab), tint);
+    segmented_thumb_at("workbenchTabSeg", &id(tab), tint, false);
     let (tool, tint) = if s.str("graphToolMode") == "eq" { ("toolModeEqBtn", "purple") } else { ("toolModePanBtn", "sky") };
-    segmented_thumb("toolModeSeg", &id(tool), tint);
+    segmented_thumb_at("toolModeSeg", &id(tool), tint, false);
 }
 
 /// Whether typing goes into the focused element.

@@ -1997,8 +1997,8 @@
             <label class="set-row"><span>Play to</span><select id="liveOutputSelect" class="lg-input px-2 py-1 text-xs"><option value="">The output chosen in macOS</option></select></label>
             <div class="set-row"><span>Volume</span><span class="cap-slide"><button id="liveMuteBtn" type="button" class="lg-btn px-2.5 py-1 text-xs font-semibold" title="Silence on the output; recordings are not touched by it">Mute</button><input id="liveOutVolSlider" type="range" min="-60" max="12" step="0.5" value="0" class="lg-range" aria-label="Volume of what is captured" /><b id="liveOutVolLabel">+0.0 dB</b></span></div>
             <label class="set-row"><span title="How much sound is handed over at once. A longer one costs less">Buffer</span><select id="liveLatencyHintSelect" class="lg-input px-2 py-1 text-xs">
-              <option value="interactive" selected>Short: 128 frames</option>
-              <option value="balanced">256 frames</option>
+              <option value="interactive">Short: 128 frames</option>
+              <option value="balanced" selected>256 frames</option>
               <option value="playback">512 frames</option>
             </select></label>
             <label class="set-row"><span title="Blocks of the room's convolution">Room block</span><select id="liveIrLatencySelect" class="lg-input px-2 py-1 text-xs">

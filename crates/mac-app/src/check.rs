@@ -1624,6 +1624,9 @@ pub fn run(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated) {
     if std::env::var("MYBRIR_PART").as_deref() == Ok("preset_brir") {
         return preset_brir(app, view, &check);
     }
+    if std::env::var("MYBRIR_PART").as_deref() == Ok("slider_anim") {
+        return slider_anim(app, view, &check);
+    }
     // The target's own case and nothing before it: live sound, graph and meters shown.
     // `LIVE=open`, `hidden` or `capture`: only that, and for 6 seconds; `ROOM=1`: with the reference room.
     if std::env::var("MYBRIR_PART").as_deref() == Ok("live") {
@@ -1646,11 +1649,19 @@ pub fn run(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated) {
             }).ok();
             view.run();
         }
-        // `BLOCK=playback`: 1,024 frames at a time.
+        // `BLOCK=playback`: 512 frames at a time.
         if let Ok(block) = std::env::var("BLOCK") {
             page(view, || {
                 id("liveLatencyHintSelect").set("value", block.as_str());
                 id("liveLatencyHintSelect").call("dispatchEvent", &[webish::dom::event("change", true)])
+            }).ok();
+            view.run();
+        }
+        // `POWER=off|balanced|max`: background buffer power efficiency mode.
+        if let Ok(power) = std::env::var("POWER") {
+            page(view, || {
+                id("settingsPowerMode").set("value", power.as_str());
+                id("settingsPowerMode").call("dispatchEvent", &[webish::dom::event("change", true)])
             }).ok();
             view.run();
         }
@@ -3308,4 +3319,48 @@ fn preset_brir(app: &NSApplication, view: &PageView, check: &dyn Fn(bool, String
     check(wait_for(5.0, &|| done.borrow().is_some()), "IndexedDB read completed".into());
     let (blob_size, tw) = done.borrow().clone().unwrap_or((-1.0, String::new()));
     check(blob_size > 1000.0 && tw == "20ms", format!("IndexedDB persisted Profile A brirBlob ({blob_size} bytes) and roomConfig (tw={tw})"));
+}
+
+/// Verifies segmented-slider spring animation triggers on click, settles to 0 frames, and respects Reduce Motion.
+fn slider_anim(app: &NSApplication, view: &PageView, check: &dyn Fn(bool, String)) {
+    let click = |name: &str| {
+        page(view, || id(name).call("click", &[])).ok();
+        view.run();
+    };
+    let is_anim = || view.state().doc.borrow().is_animating();
+
+    // Ensure settled at rest first.
+    wait(app, 0.5);
+    click("toolModePanBtn");
+    wait(app, 0.5);
+    let settled_before = view.state().spent.get().0;
+    wait(app, 0.3);
+    let idle_frames = view.state().spent.get().0 - settled_before;
+    check(idle_frames == 0, format!("idle before click draws 0 frames (got {idle_frames})"));
+
+    // Click to toggle EQ tool mode: spring transition must animate, then settle to 0 frames after 0.5 s.
+    click("toolModeEqBtn");
+    view.refresh();
+    let started = is_anim();
+    check(started, "clicking #toolModeEqBtn starts segmented thumb animation".into());
+    wait(app, 0.6);
+    let ended = !is_anim();
+    let settled_after = view.state().spent.get().0;
+    wait(app, 0.3);
+    let post_frames = view.state().spent.get().0 - settled_after;
+    check(ended && post_frames == 0, format!("segmented thumb settled cleanly: animating={} post_frames={post_frames}", !ended));
+
+    // Toggle back with Reduce Motion enabled: must not start an animation or draw extra frames after the click.
+    page(view, || webish::globals::set_still(true));
+    view.run();
+    wait(app, 0.2);
+    click("toolModePanBtn");
+    view.refresh();
+    let still_anim = is_anim();
+    let before_still = view.state().spent.get().0;
+    wait(app, 0.3);
+    let still_frames = view.state().spent.get().0 - before_still;
+    page(view, || webish::globals::set_still(false));
+    view.run();
+    check(!still_anim && still_frames == 0, format!("Reduce Motion skips slider animation: animating={still_anim} frames={still_frames}"));
 }

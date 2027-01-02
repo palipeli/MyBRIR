@@ -89,23 +89,23 @@ fn wishes(patch: &J) {
     live::save_prefs(patch);
     sound::send(Event::Capture(Box::new(wish())));
     wave::begins();
-    show_choice();
+    show_choice_at(true);
 }
 
-fn press(host: &str, key: &str, value: &str) {
+fn press(host: &str, key: &str, value: &str, slides: bool) {
     for b in id(host).all(&format!("[data-{key}]")) {
         let on = b.get("dataset").str(key) == value;
         b.call("setAttribute", args!["aria-pressed", if on { "true" } else { "false" }]);
         if on {
-            super::controls::segmented_thumb(host, &b, "purple");
+            super::controls::segmented_thumb_at(host, &b, "purple", slides);
         }
     }
 }
 
-fn show_choice() {
+fn show_choice_at(slides: bool) {
     let c = choice();
-    press("capWhich", "which", &c.which);
-    press("capHeard", "heard", if c.listens { "listen" } else { "through" });
+    press("capWhich", "which", &c.which, slides);
+    press("capHeard", "heard", if c.listens { "listen" } else { "through" }, slides);
     text_of("capAppsNote", match (c.which.as_str(), c.apps.is_empty()) {
         ("only", true) => "Choose an app: nothing is captured yet.",
         ("only", false) => "All other apps are heard as ever.",
@@ -312,7 +312,7 @@ pub fn seen() {
     if looks {
         // It tells what there is to choose from. No device is opened for it, and nothing asked of the user.
         sound::begin();
-        show_choice();
+        show_choice_at(false);
         hint();
         refresh();
         recorder::seen();
@@ -331,15 +331,15 @@ pub fn laid_out() -> bool {
         return false;
     }
     let c = choice();
-    press("capWhich", "which", &c.which);
-    press("capHeard", "heard", if c.listens { "listen" } else { "through" });
+    press("capWhich", "which", &c.which, false);
+    press("capHeard", "heard", if c.listens { "listen" } else { "through" }, false);
     true
 }
 
 /// Other saved settings.
 pub fn read_again() {
     sound::send(Event::Capture(Box::new(wish())));
-    show_choice();
+    show_choice_at(false);
     refresh();
 }
 
@@ -399,7 +399,7 @@ pub fn init() {
     id("capMidiBtn").on("click", |_| {
         win().call("openLink", args!["mac:midi"]);
     });
-    show_choice();
+    show_choice_at(false);
     hint();
 }
 

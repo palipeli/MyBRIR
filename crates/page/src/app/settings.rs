@@ -249,6 +249,10 @@ fn edit(change: impl FnOnce(&mut Look)) {
 }
 
 fn pressed(kind: &str, value: &str) {
+    pressed_at(kind, value, true);
+}
+
+fn pressed_at(kind: &str, value: &str, slides: bool) {
     for b in doc().all(&format!("#settingsPanel [data-set=\"{kind}\"]")) {
         let on = b.at("dataset.value").text() == value;
         let want = if on { "true" } else { "false" };
@@ -258,7 +262,7 @@ fn pressed(kind: &str, value: &str) {
         }
         if on && b.at("className").text().contains("lg-seg-btn") {
             let holder = b.get("parentElement").str("id");
-            super::controls::segmented_thumb(&holder, &b, "purple");
+            super::controls::segmented_thumb_at(&holder, &b, "purple", slides);
         }
     }
 }
@@ -288,10 +292,14 @@ fn percent(name: &str, value: f64) {
 }
 
 fn show_look() {
+    show_look_at(true);
+}
+
+fn show_look_at(slides: bool) {
     let look = NOW.with_borrow(Clone::clone);
-    pressed("theme", &look.theme);
-    pressed("accent", &look.accent);
-    pressed("graph", &look.graph);
+    pressed_at("theme", &look.theme, slides);
+    pressed_at("accent", &look.accent, slides);
+    pressed_at("graph", &look.graph, slides);
     colour_field("settingsAccent", &look.accent);
     percent("settingsGlass", look.glass);
     id("settingsGraphOwn").class("hidden", look.graph != "own");
@@ -302,7 +310,7 @@ fn show_look() {
         mark.get("style").set("backgroundColor", colour.as_str());
     }
     for (i, (theme, name)) in THEMES.into_iter().enumerate() {
-        pressed(&format!("picture-{theme}"), &look.picture[i]);
+        pressed_at(&format!("picture-{theme}"), &look.picture[i], slides);
         percent(&format!("settings{name}Strength"), look.strength[i]);
         colour_field(&format!("settings{name}Colour"), &look.colour[i]);
         let preview = id(&format!("settings{name}Preview")).get("style");
@@ -439,13 +447,13 @@ fn show_sound() {
 
 fn sync_page(which: &str) {
     match which {
-        "look" => show_look(),
+        "look" => show_look_at(false),
         "sound" => show_sound(),
         _ => {}
     }
 }
 
-fn page(which: &str) {
+fn page_at(which: &str, slides: bool) {
     for (name, el) in PAGES {
         let hide = name != which;
         let node = id(el);
@@ -455,7 +463,7 @@ fn page(which: &str) {
     }
     datasets::shown(which == "data");
     if which == "backup" { snapshots::show() } else { snapshots::hide() }
-    pressed("page", which);
+    pressed_at("page", which, slides);
 }
 
 /// Over the page, which stays as it is behind it.
@@ -488,14 +496,14 @@ fn open(on: bool) {
 /// Sync only the active Settings tab right away (no 60 ms double-layout timer).
 fn shown() {
     let active = PAGES.into_iter().find(|(_, el)| !id(el).bool("hidden")).map_or("look", |o| o.0);
-    page(active);
+    page_at(active, false);
     sync_page(active);
 }
 
 fn chosen(kind: &str, value: &str) {
     match kind {
         "page" => {
-            page(value);
+            page_at(value, true);
             sync_page(value);
         }
         "theme" => edit(|l| l.theme = value.into()),
@@ -553,7 +561,7 @@ pub fn read_again() {
     LAST_THEME.set(String::new());
     LAST_BACKDROPS.set([None, None]);
     take(true);
-    show_look();
+    show_look_at(false);
     show_sound();
     engine::schedule();
 }

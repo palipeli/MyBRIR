@@ -295,8 +295,6 @@ html, body { overflow: hidden; }
 #backupRestoreLabel.off { opacity: 0.45; pointer-events: none; }
 /* Messages are over the settings, too. */
 #toastContainer { z-index: 60; }
-/* macOS's "Reduce motion" (`webish::globals::set_still`): media queries do not know it here. */
-[data-still] *, [data-still] *::before, [data-still] *::after { transition: none !important; animation: none !important; }
 /* ---- One scale (owner, 2027-01-01) ----
    Text: 10 (units, axis marks), 11 (notes, compact controls), 12 (controls, rows), 14 (card titles), 16, 24 (page titles).
    Controls: 28 high, compact ones (11px text) 24; corners 8, cards 12, panels 16. The utility classes of the web app's markup differ
@@ -354,14 +352,21 @@ input, textarea, #settingsLicenceText, .data-credits, [contenteditable] { user-s
 /* What comes into view is moved by the window, in Core Animation (`motion.rs`). With the page's own movement as well, all of it was drawn 55
    times for each menu that opened. */
 .lg-reveal, .lg-modal-card { animation: none; }
-/* Theme changes, menus, popovers, tabs, rails, and controls snap cleanly so native Core Animation (`motion.rs`) owns transitions at 0 app CPU/frame. */
+/* Theme changes, menus, popovers, cards, tooltips, rail pills, and inputs snap cleanly so native Core Animation (`motion.rs`) owns transitions at 0 app CPU/frame.
+   Slider-like segmented thumbs, the record morph, and tactile `.lg-btn` press scale retain Liquid Glass springs (transform/geometry only). */
 :root { --theme-transition-duration: 0s; }
-#settingsPanel *, #settingsPanel *::before, #settingsPanel *::after,
-.lg-seg-thumb, .lg-seg-btn, .rail-group::before, .rail-group button,
-.rail-group button::after, .rail-logo::after,
-.lg-btn, .lg-pill, .lg-slot, .lg-subcard, .lg-input,
+#settingsPanel :not(.lg-seg-thumb):not(.lg-seg-btn):not(.lg-btn),
+#settingsPanel *::before, #settingsPanel *::after,
+.rail-group::before, .rail-group button, .rail-group button::after, .rail-logo::after,
+.lg-pill, .lg-slot, .lg-subcard, .lg-input,
 #displayPopover, #sumPopover, #effetunePopover,
 #displayPopover *, #sumPopover *, #effetunePopover * { transition: none !important; }
+.lg-seg-thumb { transition: transform 0.38s var(--lg-pill-spring), width 0.36s var(--lg-pill-spring), opacity 0.2s ease; }
+.lg-seg-btn { transition: transform 0.2s var(--lg-bounce); }
+.rec-btn>i { transition: left 0.24s var(--lg-pill-spring), top 0.24s var(--lg-pill-spring), width 0.24s var(--lg-pill-spring), height 0.24s var(--lg-pill-spring), border-radius 0.24s var(--lg-pill-spring); }
+.lg-btn { transition: transform 0.16s var(--lg-bounce) !important; }
+/* macOS's "Reduce motion" (`webish::globals::set_still`): kept after `.lg-btn` so it overrides `!important`. */
+[data-still] *, [data-still] *::before, [data-still] *::after { transition: none !important; animation: none !important; }
 @media (max-width: 900px) { .set-grid, #settingsSound, #settingsData, #settingsBackup { grid-template-columns: minmax(0, 1fr); } }
 @media (min-width: 901px) and (max-width: 1180px) { #settingsSound { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 /* ---- Headphones: AutoEq's measurements, the third tab beside the graph (owner, 2027-01-01) ----
