@@ -21,6 +21,29 @@ reference for look, features and sound. **Never change it from here** (owner dec
 - Bit-identity with the web app is not required, its gates are: at most -100 dB (`briq`), -80 dB
   (`ash-core`, generated rooms).
 
+## Current work: 0.4.3b (owner, 2027-01-02)
+
+Checklist (simulated sound only; committed and pushed per finished step):
+- [x] **Fix 1. EQ filter context menu (`#eqDotTypeMenu`)** (`e905bc1`)
+  - Replaced non-firing `list.set("onclick", ...)` with delegated `id("eqDotTypeMenuList").on("click", ...)` backed by `MENU_HIT` (`crates/page/src/app/graph.rs`); cleared `MENU_HIT` in `close_menu()`.
+  - Fixed stretched width with `#eqDotTypeMenu { width: 176px; }` and `#eqDotTypeMenu button { transition: none !important; }` (`crates/mac-app/ui/app.css`).
+  - Routed `RightMouseDown`/`RightMouseUp` in `check.rs` `real()` and added `MYBRIR_PART=eqmenu`: width `176.0 px`, High shelf updates type and closes menu, Delete disables band 0 and resets gain to `0` and closes menu; Dark & Light screenshots visually inspected.
+- [x] **Fix 2. Seamless Power efficiency background buffer switching** (`14dc655`)
+  - Added `hal::clamp_buffer` (`kAudioDevicePropertyBufferFrameSizeRange`), `Output::resize`, `Route::out_id`, and in-place `Route::resize` (`crates/mac-audio/src/route.rs`) so switching buffer sizes never stops IOProcs or destroys the process tap (`CATapMuteBehavior::MutedWhenTapped` stays active, eliminating the unmuted negative-preamp volume spike).
+  - Added raised-cosine `fade_in_interleaved`, `fade_out_interleaved`, `crossfade_trim_interleaved`, and zero-alloc `trim_tail` in `route.rs` (`ring_buffer_fades_and_trim_crossfade_avoid_step_jumps` PASS).
+  - Tracked per-engine `InStep` divisor (`active_step`) and modulo guard in `crates/mac-core/src/mixer.rs`; added `Desk::block`, `Desk::ready_for_block`, and `Desk::reblock` (crossfades `Place::Effects` in place, preserves `Place::Output`/limiter state and fold state).
+  - Wired `System::resize` in `follow.rs`, `real.rs`, and `simulated.rs` (atomic `block`/`frames` resize), opportunistic quiet switch (`BG_QUIET_WAIT = 2.0 s` below `-54 dBFS`), `apply()` before `reblock()`, and fixed `calm` early-return so it respects `bg_wait`/`shrink_wait`.
+  - Gates: `mac-audio` 6/6, `guard` 3/3, `mac-core` lib 8/8, `deck` 2/2, `follow` 14/14 (incl. `power_efficiency_switches_background_block_after_grace` and `shrink_waits_for_effects_ring_out_before_resizing`), `service` 9/9, `sound` 14/14 (incl. `reblock_preserves_gain_and_smoothness` with `-12 dB` preamp + Michelle preset + reference room, unfolded & folded, `< -100 dB`, zero audio-thread allocs, no spike; `folded_effects_sound_the_same` passed on rerun after parallel load noise).
+- [x] **Fix 3. Preset profiles retain loaded BRIR WAV & room configurations** (`2ee82f4`)
+  - Split `ROOM_VALUES`, added `room_config()`, silent `apply_room_config()` (no `change` events, calls `ash_synth::cancel_auto()` before/after so auto-synthesis cannot overwrite restored BRIR), and `restore_brir_provenance()` (`crates/page/src/app/persist.rs`).
+  - Exposed `getRoomConfig`, `applyRoomConfig`, `restoreBrirProvenance`, and `clearProfileBrir` on `window.__peqBridge` (`crates/page/src/app/bridge.rs`).
+  - Fixed `new File([blob], ...)` in `crates/page/src/preset_library.rs` (bare `blob` previously yielded a 0-byte file and `"File is too small to be a valid RIFF WAV."`), added optional `roomConfig` field on `Entry`, restores room config before loading BRIR, restores provenance after, clears BRIR for dry profiles, and calls `recalculateAll` otherwise.
+  - Verified with `MYBRIR_PART=preset_brir`: Profile A restores 26,424-frame BRIR WAV (no error toast), BRIR settings (`20ms`, `coherent`, `LL_RL_LR_RR`, `norm=false`), and ASH room settings (`dg=-4.5`, `xover=95`, `auto=false`); Profile B clears BRIR and restores dry settings; IndexedDB round-trip persisted `422,828`-byte `brirBlob` and `roomConfig`.
+- [x] **Release 0.4.3b verification**
+  - `cargo test --profile quick --workspace --exclude core-gates -- --test-threads=1`: PASS.
+  - `node tests/briq.mjs`: 44/44 PASS (`full_chain_noise -126.74 dB`). `node tests/briq-edits.mjs`: PASS (`-128.6` to `-129.0 dB`).
+  - `release` UI checks (`target/release/mybrir --check /tmp/mybrir-043b`): `eqmenu` PASS (`176.0 px`), `preset_brir` PASS, `LIVE=hidden` **`0.42–0.47%` CPU / `27.2–29.1 MB` / `0.0 MB` pictures**, `LIVE=hidden ROOM=1` **`0.71–0.75%` CPU / `29.0–32.3 MB` / `0.0 MB` pictures**, `backup` PASS (`opened again, the same: []`), `capture` PASS, `menubar` PASS (`0.19%` idle open, `40.3 -> 40.3 MB` over 12 opens, `<= 11 ms`), `sweep SIZE=0` PASS (`56/56`, `0` faults, slowest `40.2 ms`), `settings` PASS (note: transient macOS WindowServer `[0, 0, 0]` readback glitch appeared once on `without any strength` in the chained run and once on `narrow, light by system` on rerun; `without any strength` passed `[24, 29, 36]` on rerun).
+
 ## Current work: 0.4.2b (owner, 2027-01-02)
 
 Owner decisions (2027-01-02) before starting:
