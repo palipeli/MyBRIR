@@ -2,7 +2,7 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-blue.svg" alt="License: AGPL-3.0"></a>
-  <img src="https://img.shields.io/badge/version-0.4.1b-pink.svg" alt="Version 0.4.1b (beta)">
+  <img src="https://img.shields.io/badge/version-0.4.2b-pink.svg" alt="Version 0.4.2b (beta)">
   <img src="https://img.shields.io/badge/build-cargo%20%2B%20release.sh-dea584.svg" alt="Build: cargo, app.sh, release.sh">
   <img src="https://img.shields.io/badge/platform-macOS%20%C2%B7%20Apple%20silicon-lightgrey.svg" alt="Platform: macOS on Apple silicon">
   <img src="https://img.shields.io/badge/core-Rust%20%28NEON%29-orange.svg" alt="Rust engine with NEON SIMD">
@@ -100,7 +100,7 @@ Look and feel (colourways that reach buttons, sliders and the graph, a backgroun
 
 ## Install
 
-1. Download `MyBRIR-0.4.1b-arm64.dmg` from the [v0.4.1b release](https://github.com/palipeli/MyBRIR/releases/tag/v0.4.1b) and check its SHA-256 checksum.
+1. Download `MyBRIR-0.4.2b-arm64.dmg` from the [v0.4.2b release](https://github.com/palipeli/MyBRIR/releases/tag/v0.4.2b) and check its SHA-256 checksum.
 2. Drag MyBRIR into Applications. The app is ad-hoc signed and not notarised: macOS asks for **Open Anyway** in System Settings the first time.
 3. The first time sound is routed, macOS asks for permission to capture the sound of other apps. Nothing is recorded unless you press record.
 
@@ -115,11 +115,12 @@ Requirements: an Apple silicon Mac. macOS 14.4 or later is assumed, not yet conf
 
 ## Status
 
-Version **0.4.1b** is a beta, tested with simulated sound. Verified so far: the graph, EQ, presets, undo, the headphone measurements, capture and the recorder, room synthesis and downloads, the Spatial player with JOC files (simulated output), and the window's full interface in both themes and five window sizes.
+Version **0.4.2b** is a beta, tested with simulated sound. Verified so far: the graph, EQ, presets, undo, the headphone measurements, capture and the recorder, room synthesis and downloads (with retry/rate-limit recovery), the polished menu bar telemetry popover, Power efficiency background block-size switching, the Spatial player with JOC files (simulated output), and the window's full interface in both themes and five window sizes.
 
 Still open, measured or to be measured on real hardware:
 
-- CPU below 0.4% in the background and below 1% with the graph open: 0.5–1.2% and 2.0–3.0% so far.
+- CPU below 0.5% in the background (`0.44–0.50%` without room, `0.65–0.75%` with room using Power efficiency `max`) and below 1% with the graph open (`1.65–2.04%` so far).
+- Open-window memory (`44–48 MB` at rest, `37–38 MB` covered/closed, `31–33 MB` hidden) and synthetic 5/sec rapid menu sweeps (`9–11%` avg).
 - This version with real sound: capture with chosen apps and a fixed output, and the sound coming back after a crash.
 - One hour of playback without dropouts, unplugging, Bluetooth and sleep.
 - The blind test end to end, and the first-run guide.

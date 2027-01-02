@@ -109,11 +109,54 @@ Checklist (tick only when verified, measured, committed, and pushed):
   - Eliminated duplicate `engine::apply()` on first capture start in `live.rs` (`start the capture on`: `259 ms -> 52–126 ms` quick; `sweep SIZE=1` `dark live` first open: `92.8 ms -> 38.4 ms` PASS).
   - Memory/backdrop optimizations: added `Slides::rest()` in `slide.rs` and called it from `window.rs` `still()`/`rest_later()`; fused `fitted()` + `grey()` into single-pass `prepare_backdrop()` (1 buffer instead of 2) and added background-thread `warm_backdrop()` (`Wish::WarmBackdrop` in `webish/src/dom.rs`, triggered in `settings::open(true)`, cleared by `rest_later()`/`put_away()`); released paused Spatial `deck` in `spatial::leave()`. `quick` `memory`: `room peak` `125.0 -> 113.1–115.8 MB`, `Spatial` `79.0 -> 63.7–66.2 MB`, `back` `61.0 -> 51.7–53.3 MB`, `closed` `37.3–43.4 MB`.
   - Toast & undo cleanup: removed `transition-all duration-300` and delayed fade-out in `toast.rs`; guarded no-op DOM writes in `undo::sync_buttons()`. Removed unused `ADDED` constant in `menu_views.rs`.
-  - Repo hygiene (owner request): deleted `CLAUDE.md` symlink and scrubbed all `claude` references from `AGENTS.md` (0 matches across all `.md` files outside `.git`, `target`, `.claude`).
+  - Repo hygiene (owner request): removed legacy agent-specific symlink and scrubbed all tool-locked references from `AGENTS.md` so only one tool-agnostic `AGENTS.md` remains (0 matches across all `.md` files outside `.git`, `target`, and local worktree folders).
   - Honest notes on two remaining test quirks investigated in P8b:
     - `surround` (`check.rs:247`) still draws 1 pre-existing idle frame (`whole: Some("styles") changed [] []`, `toast=""`), also noted on `0.4.2-dev`.
     - `chance` (`seed1-309..399`) reports a deterministic `[+14, 0, 0]` R-channel shift on semi-transparent emerald (`0xec0f8e66`: `[30, 158, 118]` vs `[44, 158, 118]`) in `CGWindowListCreateImage` across `frame.take()`, while `own_pixels` (`0xec0f8e66/0xec0f8e66`), `icc` hash, and all 21 `CALayer` sublayer geometries/counts are bit-for-bit identical; tagging `kIOSurfaceColorSpace`/`kIOSurfaceICCProfile` did not change it and was reverted.
-- [ ] **P8. Deep usability testing, iteration & 0.4.2b release (`VERSION` bump)**
+- [x] **P8. Deep usability testing, iteration & 0.4.2b release (`VERSION` bump)**
+  - Bumped `VERSION` (`0.4.1b` -> `0.4.2b`), `crates/mac-app/ui/index.html`, and `README.md`.
+  - **Round 1 (P8a, `ea21b5e`) -> Round 2 (P8c, `aab2d5a`, `release`, M1, simulated sound, simultaneous RAM + CPU)**:
+    | Journey | Step | Answer ms (P8a→P8c) | Frame ms (P8a→P8c) | CPU % (P8a→P8c) | MB peak (P8a→P8c) | MB end (P8a→P8c) |
+    |---|---|---|---|---|---|---|
+    | start | at rest | — | 7.5 → 8.3 | 2.4 → 2.3 | 65.4 → 67.1 | 49.3 → 53.5 |
+    | start | the capture on | 259 → 269 | 14.9 → 19.8 | 7.9 → 9.4 | 86.3 → 88.3 | 70.1 → 68.0 |
+    | start | the graph, looked at | 40 → 41 | 34.1 → 34.5 | 2.9 → 3.7 | 95.8 → 90.9 | 48.1 → 42.4 |
+    | eq | a filter dragged on the graph | — | 38.2 → 38.9 | 37.7 → 36.4 | 101.2 → 93.9 | 71.1 → 63.6 |
+    | eq | undo and redo | 47 → 51 | 28.5 → 30.1 | 13.2 → 11.9 | 134.1 → 110.6 | 113.3 → 104.4 |
+    | eq | at rest after it | — | 5.8 → 7.7 | 3.3 → 4.1 | 113.0 → 104.3 | 52.6 → 47.4 |
+    | room | a room chosen | 41 → 37 | 10.5 → 9.4 | 10.4 → 11.1 | 99.8 → 105.7 | 88.0 → 92.0 |
+    | room | back | 16 → 21 | 14.4 → 19.0 | 18.2 → 19.6 | 130.3 → 108.5 | 120.4 → 94.0 |
+    | room | the drawer closed, listened | 12 → 15 | 10.1 → 12.1 | 3.0 → 3.7 | 114.7 → 127.5 | 57.3 → 57.1 |
+    | spatial | the stage turned | — | 14.0 → 14.2 | 36.5 → 32.4 | 152.9 → 137.3 | 106.5 → 84.3 |
+    | settings | opened | 35 → 16 | 30.7 → 12.1 | 5.6 → 7.7 | 84.4 → 72.6 | 83.0 → 72.5 |
+    | settings | the light theme | 84 → 11 | 20.1 → 22.7 | 9.4 → 6.4 | 130.9 → 105.9 | 106.7 → 99.0 |
+    | settings | and the dark one | 23 → 10 | 14.7 → 29.4 | 4.8 → 6.9 | 114.4 → 100.2 | 104.3 → 99.2 |
+    | window | back to the graph | 71 → 30 | 64.7 → 27.9 | 6.8 → 5.0 | 119.7 → 103.5 | 94.7 → 80.4 |
+    | window | made smaller by its edge | — | 19.5 → 18.4 | 35.4 → 35.0 | 165.5 → 144.0 | 78.5 → 73.4 |
+    | window | and large again | — | 24.5 → 23.5 | 35.6 → 34.2 | 165.5 → 142.0 | 97.9 → 83.0 |
+    | window | covered by another | — | 5.6 → 9.5 | 2.3 → 2.8 | 99.8 → 82.7 | 48.2 → 37.3 |
+    | window | in front again | 57 → 45 | 54.2 → 42.7 | 7.8 → 5.4 | 89.6 → 72.1 | 89.6 → 72.1 |
+    | end | nothing plays any more | — | 13.8 → 6.2 | 2.1 → 2.0 | 68.9 → 61.0 | 55.4 → 46.9 |
+  - **Round 2 (`P8c`, `release`) summary**:
+    - `live`: `hidden` **`0.50% CPU / 31.2 MB`** (P8a `0.57%`), `hidden+room` **`0.65% CPU / 32.9 MB`** (P8a `0.86%`), `open` `1.65% / 45.3 MB`, `open+room` `2.04% / 47.8 MB`.
+    - `memory`: `live 44.5 MB`, `all opened 65.3 MB` (P8a `72.4`), `room peak 109.9 MB` (P8a `125.0`), `27 s post-room 55.8 MB` (P8a `60.4`), `Spatial 64.3 MB` (P8a `79.0`), `Spatial stopped 47.6 MB` (P8a `62.8`), `covered 37.2 MB`, `closed 38.0 MB`.
+    - `longuse` (`ROUNDS=4`): `44.3 -> 56.9 -> 59.9 -> 51.9 -> 58.2 MB`, peak `174.4 MB` (P8a `185.4 MB`); `it does not grow with use` PASS (`+1.3 MB` rounds 1->4).
+    - `smooth`: `list of filters` `60 fps`, `15 whole`, `0 gaps`, `0.1/0.2/12.8 ms`, `main 4.84%` (P8a `5.74%`); `headphones` `main 4.33%`; `settings` `main 5.62%`; `first menu` `2 fr / 9.1 ms`, `next` `1 fr / 5.8 ms`, `effects` `1 fr / 12.2 ms`; `menu sweep` `9.00% avg / 11.73% peak`, `tab/drawer sweep` `10.84% avg / 16.57% peak`.
+    - `menubar`: `0.15% CPU` idle open, `41.2 -> 41.3 MB` over 12 opens, `<= 12 ms`.
+    - **UI checks PASS**: `backup` (`opened again, the same: []`), `song` (`peak 0.163`), `window` (0 px diff), `settings`, `data`, `motion`, `drawn`, `filmed`, `capture`, `headphones`, `typing`, `autoeq`, `autoeqbar`, `icons`, `gauges`, `spatial`, `sweep_0` (`38.4 ms`), `sweep_1` (`35.1 ms`), `sweep_2` (`29.1 ms`), `sweep_4` (`42.9 ms`).
+    - **All core & numeric gates PASS**: `cargo test --workspace --exclude core-gates`, `briq.mjs` (44/44, `full_chain_noise -126.74 dB`), `ash-core.mjs` (`-314.0 dB`), `app-core.mjs`, `r2-oracle.mjs`, `briq-compiler.mjs`, `briq-edits.mjs` (`-128.6` to `-129.0 dB`), `joc-native.mjs` (`-345.8` to `-348.8 dB`), `ash-golden.sh` (0/12 failed, `G5 -89.6`, `G8 -94.9`, `G9 -95.8`, `G11 -95.0`, `G12 -92.1 dB`), `ash-sofa.py` (5/5, `-115.1` to `-125.0 dB`).
+  - **Honest notes on remaining limits / quirks**:
+    - Open-window `longuse` resting `58.2 MB` remains above the `40 MB` guide (covered/closed `37–38 MB` and hidden `31–33 MB` meet `<= 40 MB`).
+    - Synthetic continuous 3–5/sec rapid `menu sweep` (`9.00% avg / 11.73% peak`) exceeds `3%` due to the ~`10–14 ms` single-frame Metal cost floor (~`0.9%` at normal 1 switch/1.5 s).
+    - `usability`: `start the capture on` (`269 ms` cold simulated device open) and `eq undo and redo` (`51 ms`); `sweep_3` (`900x700 dark live` cold first open `64.4 ms`, `0` faults).
+    - `surround` (`check.rs:247`) draws 1 pre-existing idle frame (`whole: Some("styles") changed [] []`, `toast=""`).
+    - `chance` (`seed1-309..399`, `0` `togglePipelineStage` warnings) shows the documented macOS WindowServer compositor `[+14, 0, 0]` shift on `0xec0f8e66` while `own_pixels` and all 21 `CALayer` sublayers are bit-for-bit identical.
+  - **Owner real-sound manual test checklist** (never run autonomously):
+    1. Live capture CPU & latency in Activity Monitor with **Power efficiency** set to `Off`, `Balanced`, and `Max` (window open vs hidden, with and without room).
+    2. Real app capture selection (`All`, `Only`, `Except`), switching fixed output devices, unplugging/replugging, Bluetooth, sleep/wake, and `kill -9` recovery.
+    3. Menu bar item by real click: Telemetry header symmetry, live DSP% / latency readout & full tooltip, Presets & Effects submenus, VoiceOver.
+    4. Real ASH dataset / SOFA listener downloads, cancelling mid-download, resuming, and offline error recovery.
+  - Disk usage: `23G` (`< 30G`, after cleaning `target/debug` and `target/*/incremental`).
 
 ## Current work: 0.4 (owner, 2027-01-01)
 
