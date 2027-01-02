@@ -182,6 +182,7 @@ struct Entry {
     preset: JsValue,
     brir_blob: Option<JsValue>,
     brir_name: Option<String>,
+    room_config: Option<JsValue>,
 }
 
 fn entry_to_js(e: &Entry) -> JsValue {
@@ -196,6 +197,7 @@ fn entry_to_js(e: &Entry) -> JsValue {
         Some(n) => obj_set(&o, "brirName", &JsValue::from_str(n)),
         None => obj_set(&o, "brirName", &JsValue::NULL),
     }
+    obj_set(&o, "roomConfig", e.room_config.as_ref().unwrap_or(&JsValue::NULL));
     o
 }
 
@@ -217,6 +219,7 @@ fn parse_entries(rec: &JsValue) -> Vec<Entry> {
     for i in 0..arr.length() {
         let e = arr.get(i);
         let blob = obj_get(&e, "brirBlob");
+        let room_config = obj_get(&e, "roomConfig");
         out.push(Entry {
             id: obj_get(&e, "id").as_string().unwrap_or_default(),
             name: obj_get(&e, "name").as_string().unwrap_or_default(),
@@ -225,6 +228,7 @@ fn parse_entries(rec: &JsValue) -> Vec<Entry> {
             preset: obj_get(&e, "preset"),
             brir_blob: if blob.is_null() || blob.is_undefined() { None } else { Some(blob) },
             brir_name: obj_get(&e, "brirName").as_string(),
+            room_config: if room_config.is_null() || room_config.is_undefined() { None } else { Some(room_config) },
         });
     }
     out
@@ -305,6 +309,8 @@ async fn save_current(window: &Window, entries: Entries) {
     } else {
         None
     };
+    let room_config = call_bridge(window, "getRoomConfig", &[])
+        .filter(|x| !x.is_null() && !x.is_undefined());
     let entry = Entry {
         id: format!("lib_{}_{}", now_ms, (js_sys::Math::random() * 1.0e6) as i64),
         name: name.clone(),
@@ -313,6 +319,7 @@ async fn save_current(window: &Window, entries: Entries) {
         preset: export_obj,
         brir_blob: brir_blob.clone(),
         brir_name,
+        room_config,
     };
     entries.update(|es| es.push(entry));
     save_entries(window, &entries.get()).await;
@@ -339,12 +346,17 @@ async fn load_entry(window: &Window, entry: &Entry) {
         toast(window, "Library load failed: loadEffeTunePresetObject failed", "error");
         return;
     }
+    if let Some(cfg) = &entry.room_config {
+        let _ = call_bridge(window, "applyRoomConfig", &[cfg.clone()]);
+    }
     if let Some(blob) = &entry.brir_blob {
         let fname = entry.brir_name.clone().unwrap_or_else(|| "BRIR.wav".to_string());
         let opts = new_obj();
         obj_set(&opts, "type", &JsValue::from_str("audio/wav"));
+        let parts = js_sys::Array::new();
+        parts.push(blob);
         let args = js_sys::Array::new();
-        args.push(blob);
+        args.push(&parts);
         args.push(&JsValue::from_str(&fname));
         args.push(&opts);
         if let Some(file) = construct(window, "File", &args) {
@@ -353,6 +365,16 @@ async fn load_entry(window: &Window, entry: &Entry) {
             if let Some(v) = call_window(window, "handleBrirFiles", &[arr.into()]) {
                 let _ = await_value(v).await;
             }
+        }
+        if let Some(cfg) = &entry.room_config {
+            let _ = call_bridge(window, "restoreBrirProvenance", &[cfg.clone()]);
+        }
+    } else if let Some(cfg) = &entry.room_config {
+        let brir = obj_get(cfg, "brir");
+        if obj_get(&brir, "loaded").as_bool() == Some(false) && state_bool(window, "brirLoaded") {
+            let _ = call_bridge(window, "clearProfileBrir", &[]);
+        } else {
+            let _ = call_window(window, "recalculateAll", &[new_obj()]);
         }
     }
     {

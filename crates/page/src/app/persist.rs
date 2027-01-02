@@ -135,6 +135,14 @@ pub fn keep_generated() {
     }
 }
 
+const ROOM_VALUES: &str = "ashSpaceCategorySelect ashSpaceSelect ashListenerTypeSelect \
+    ashDirCorrectionSelect ashSpeakerAngleSelect \
+    ashFlAzimSelect ashFrAzimSelect ashFlElevSelect ashFrElevSelect ashFlGainInput ashFrGainInput \
+    ashRoomTargetSelect ashDriverEarSelect ashLoudnessSelect ashLfExtSelect ashLfXoverSlider \
+    ashDirectGainSlider ashSampleRateSelect ashExportBitDepthSelect \
+    advGeneralFirLen advSpatialRes advForceSymmetry advDirectPolarity \
+    advDfCalib advSuppCutoff advEarlyReflDelay advCalibMethod advCalibFactor \
+    advCalibSmoothN advCalibLowHz advCalibHighHz advTailCropDb advMaxOutLen";
 const VALUES: &str = "ashSpaceCategorySelect ashSpaceSelect ashListenerTypeSelect \
     ashDirCorrectionSelect ashSpeakerAngleSelect \
     ashFlAzimSelect ashFrAzimSelect ashFlElevSelect ashFrElevSelect ashFlGainInput ashFrGainInput \
@@ -152,6 +160,119 @@ thread_local!(static SAVED: RefCell<String> = const { RefCell::new(String::new()
 
 fn catalog(kind: &str) -> J {
     win().at("ashState.datasets").get(if kind == "human" { "human" } else { "dummy" })
+}
+
+/// Captures room generator controls, listener selection, and BRIR playback/analysis settings for a library profile.
+pub fn room_config() -> J {
+    let controls = J::object();
+    for (names, key, from) in [(ROOM_VALUES, "v", "value"), (CHECKS, "c", "checked")] {
+        for name in names.split_whitespace() {
+            let el = id(name);
+            if el.some() {
+                controls.set(name, obj! { key => el.get(from) });
+            }
+        }
+    }
+    let kind = id("ashListenerTypeSelect").get("value").or("dummy".into()).text();
+    let wanted = value_of("ashDatasetSelect");
+    let dataset = catalog(&kind).iter().find(|d| d.str("id") == wanted).unwrap_or(UNDEF);
+    let listener = value_of("ashListenerSelect").parse().map_or(UNDEF, |i| dataset.get("listeners").idx(i));
+    let or_null = |v: J| v.opt().unwrap_or(NULL);
+    let s = state();
+    let brir = obj! {
+        "loaded" => s.bool("brirLoaded"),
+        "timeWindow" => s.str("brirTimeWindow"),
+        "channelOrder" => s.str("channelOrder"),
+        "sumMode" => s.str("brirSumMode"),
+        "norm1k" => s.bool("brirNorm1k"),
+        "dwPercent" => s.f64_or("dwPercent", 100.0),
+        "provenance" => or_null(s.get("brirProvenance")),
+    };
+    obj! {
+        "v" => 1,
+        "controls" => controls,
+        "listener" => obj! { "type" => kind, "datasetId" => or_null(dataset.get("id")), "listenerId" => or_null(listener.get("id")) },
+        "brir" => brir,
+    }
+}
+
+/// Silently applies a saved profile's room and BRIR settings without dispatching change events
+/// (so automatic ASH room re-synthesis is never triggered and cannot overwrite the profile's BRIR WAV).
+pub fn apply_room_config(cfg: &J) {
+    super::ash_synth::cancel_auto();
+    let controls = cfg.get("controls");
+    if controls.truthy() {
+        let set = |name: &str, key: &str, to: &str| {
+            let (el, saved) = (id(name), controls.get(name));
+            if el.some() && saved.some() && saved.has(key) {
+                el.set(to, saved.get(key));
+            }
+        };
+        for name in ROOM_VALUES.split_whitespace() {
+            set(name, "v", "value");
+        }
+        for name in CHECKS.split_whitespace() {
+            set(name, "c", "checked");
+        }
+        let space = controls.at("ashSpaceSelect.v").0.as_string();
+        let listener = cfg.get("listener");
+        let kind = listener.str("type");
+        let dataset_id = listener.str("datasetId");
+        let listener_id = listener.str("listenerId");
+        let _ = super::ash_data::choose(space.as_deref(), &kind, &dataset_id, &listener_id);
+        set("ashSpaceCategorySelect", "v", "value");
+        let dg = parse_float(&value_of("ashDirectGainSlider"));
+        if dg.is_finite() {
+            text_of("ashDirectGainVal", &format!("{} dB", signed(dg, 1)));
+        }
+        if checked("ashLfAutoCheck") {
+            super::ash_data::sync_crossover();
+        } else {
+            let hz = value_of("ashLfXoverSlider");
+            if !hz.is_empty() {
+                text_of("ashLfXoverVal", &format!("{hz} Hz"));
+            }
+        }
+    }
+    let brir = cfg.get("brir");
+    if brir.truthy() {
+        let s = state();
+        let tw = brir.str("timeWindow");
+        if !tw.is_empty() {
+            s.set("brirTimeWindow", tw.as_str());
+            id("brirTimeWindow").set("value", tw.as_str());
+            super::settings::mirror("settingsWindow", "brirTimeWindow");
+        }
+        let co = brir.str("channelOrder");
+        if !co.is_empty() {
+            s.set("channelOrder", co.as_str());
+            id("channelMapSelect").set("value", co.as_str());
+        }
+        let sm = brir.str("sumMode");
+        if !sm.is_empty() {
+            s.set("brirSumMode", sm.as_str());
+            id("brirSumMode").set("value", sm.as_str());
+        }
+        if brir.has("norm1k") {
+            let norm = brir.bool("norm1k");
+            s.set("brirNorm1k", norm);
+            id("brirNorm1kToggle").set("checked", norm);
+        }
+        if brir.has("dwPercent") && brir.f64("dwPercent").is_finite() {
+            s.set("dwPercent", brir.f64("dwPercent"));
+        }
+    }
+    super::ash_synth::cancel_auto();
+    save_settings();
+}
+
+/// Restores saved BRIR provenance metadata after the WAV finishes loading.
+pub fn restore_brir_provenance(cfg: &J) {
+    let prov = cfg.at("brir.provenance");
+    if prov.some() {
+        state().set("brirProvenance", prov);
+        files::sync_room_slot();
+    }
 }
 
 /// The settings; `savedAt` last, so that the text before it tells changes.

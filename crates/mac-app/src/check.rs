@@ -1621,6 +1621,9 @@ pub fn run(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated) {
     if std::env::var("MYBRIR_PART").as_deref() == Ok("eqmenu") {
         return eqmenu(app, view, &check);
     }
+    if std::env::var("MYBRIR_PART").as_deref() == Ok("preset_brir") {
+        return preset_brir(app, view, &check);
+    }
     // The target's own case and nothing before it: live sound, graph and meters shown.
     // `LIVE=open`, `hidden` or `capture`: only that, and for 6 seconds; `ROOM=1`: with the reference room.
     if std::env::var("MYBRIR_PART").as_deref() == Ok("live") {
@@ -3140,4 +3143,169 @@ fn eqmenu(app: &NSApplication, view: &PageView, check: &dyn Fn(bool, String)) {
     click_sel("#eqDotTypeMenuList [data-filter-delete]");
     let (e_del, _, _, g_del) = band();
     check(!menu_open() && !e_del && g_del == 0.0, format!("clicking Delete disables band 0 and resets gain: open={} e={e_del} g={g_del}", menu_open()));
+}
+
+fn preset_brir(app: &NSApplication, view: &PageView, check: &dyn Fn(bool, String)) {
+    let wait_for = |secs: f64, cond: &dyn Fn() -> bool| -> bool {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs_f64(secs);
+        while std::time::Instant::now() < end {
+            if cond() {
+                return true;
+            }
+            wait(app, 0.1);
+        }
+        cond()
+    };
+    let st_bool = |k: &str| page(view, || webish::dom::window().get("state").get(k).is_truthy());
+    let st_str = |k: &str| page(view, || webish::dom::window().get("state").get(k).text());
+    let st_num = |k: &str| page(view, || webish::dom::window().get("state").get(k).number());
+    let val = |el: &str| page(view, || id(el).get("value").text());
+    let chk = |el: &str| page(view, || id(el).get("checked").is_truthy());
+    let set_val = |el: &str, v: &str| {
+        page(view, || {
+            let e = id(el);
+            e.set("value", v);
+            e.call("dispatchEvent", &[webish::dom::event("change", true)]).ok();
+        });
+        view.run();
+    };
+    let set_chk = |el: &str, on: bool| {
+        page(view, || {
+            let e = id(el);
+            e.set("checked", on);
+            e.call("dispatchEvent", &[webish::dom::event("change", true)]).ok();
+        });
+        view.run();
+    };
+    let set_quiet = |el: &str, v: &str| {
+        page(view, || id(el).set("value", v));
+        view.run();
+    };
+    let set_quiet_chk = |el: &str, on: bool| {
+        page(view, || id(el).set("checked", on));
+        view.run();
+    };
+    let clear_toasts = || {
+        page(view, || id("toastContainer").set("textContent", ""));
+        view.run();
+    };
+    let said = || page(view, || id("toastContainer").get("textContent").text());
+    let lib_len = || page(view, || webish::dom::window().get("presetLibraryState").get("entries").get("length").number() as usize);
+    let last_id = || page(view, || {
+        let es = webish::dom::window().get("presetLibraryState").get("entries");
+        let n = es.get("length").number() as usize;
+        if n == 0 { String::new() } else { es.get(&(n - 1).to_string()).get("id").text() }
+    });
+
+    // 1. Load reference BRIR WAV and customize BRIR + room settings.
+    let Some(wav) = reference_room() else {
+        return check(false, "reference BRIR WAV missing in test_suite/".into());
+    };
+    let wav_len = wav.len();
+    give(view, "brirFileInput", "ref_room.wav", wav);
+    check(wait_for(8.0, &|| st_bool("brirLoaded") && st_num("brirLengthSamples") > 0.0), format!("reference BRIR loaded ({wav_len} bytes): loaded={} len={}", st_bool("brirLoaded"), st_num("brirLengthSamples")));
+    let ref_frames = st_num("brirLengthSamples");
+
+    set_val("brirTimeWindow", "20ms");
+    set_val("brirSumMode", "coherent");
+    set_val("channelMapSelect", "LL_RL_LR_RR");
+    set_chk("brirNorm1kToggle", false);
+    set_quiet("ashDirectGainSlider", "-4.5");
+    set_quiet_chk("ashLfAutoCheck", false);
+    set_quiet("ashLfXoverSlider", "95");
+    wait(app, 0.2);
+
+    // Save Profile A (with BRIR + custom room config).
+    let before = lib_len();
+    set_quiet("libNameInput", "Profile A");
+    clear_toasts();
+    page(view, || webish::dom::window().call("saveCurrentToLibrary", &[]).ok());
+    view.run();
+    check(wait_for(5.0, &|| lib_len() == before + 1), format!("Profile A saved to library: count={}", lib_len()));
+    let id_a = last_id();
+    let toast_a = said();
+    check(toast_a.contains("with BRIR"), format!("Profile A save toast mentions BRIR: {toast_a:?}"));
+
+    // 2. Unload BRIR and change settings; save Profile B (dry).
+    page(view, || id("unloadBrirBtn").call("click", &[]).ok());
+    view.run();
+    check(wait_for(3.0, &|| !st_bool("brirLoaded")), "BRIR unloaded before Profile B".into());
+    set_val("brirTimeWindow", "full");
+    set_val("brirSumMode", "power");
+    set_val("channelMapSelect", "LL_LR_RL_RR");
+    set_chk("brirNorm1kToggle", true);
+    set_quiet("ashDirectGainSlider", "0");
+    set_quiet("ashLfXoverSlider", "80");
+    set_quiet_chk("ashLfAutoCheck", true);
+    wait(app, 0.2);
+
+    set_quiet("libNameInput", "Profile B");
+    page(view, || webish::dom::window().call("saveCurrentToLibrary", &[]).ok());
+    view.run();
+    check(wait_for(5.0, &|| lib_len() == before + 2), format!("Profile B saved to library: count={}", lib_len()));
+    let id_b = last_id();
+
+    // 3. Load Profile A: verify NO "File is too small" error, full BRIR restored, and room config restored.
+    clear_toasts();
+    page(view, || webish::dom::window().call("libraryLoad", &[id_a.as_str().into()]).ok());
+    view.run();
+    check(wait_for(8.0, &|| st_bool("brirLoaded") && st_num("brirLengthSamples") == ref_frames), format!("Profile A restored BRIR: loaded={} len={} (want {ref_frames})", st_bool("brirLoaded"), st_num("brirLengthSamples")));
+    wait(app, 0.3);
+    let load_toast_a = said();
+    check(!load_toast_a.contains("File is too small") && !load_toast_a.to_lowercase().contains("error"), format!("Profile A load has no error toast: {load_toast_a:?}"));
+    check(
+        st_str("brirTimeWindow") == "20ms"
+            && st_str("brirSumMode") == "coherent"
+            && st_str("channelOrder") == "LL_RL_LR_RR"
+            && !st_bool("brirNorm1k"),
+        format!("Profile A restored BRIR settings: tw={} sum={} ch={} norm={}", st_str("brirTimeWindow"), st_str("brirSumMode"), st_str("channelOrder"), st_bool("brirNorm1k")),
+    );
+    check(
+        val("ashDirectGainSlider") == "-4.5"
+            && val("ashLfXoverSlider") == "95"
+            && !chk("ashLfAutoCheck"),
+        format!("Profile A restored ASH room settings: dg={} xover={} auto={}", val("ashDirectGainSlider"), val("ashLfXoverSlider"), chk("ashLfAutoCheck")),
+    );
+
+    // 4. Load Profile B (dry): verify BRIR is cleared and Profile B room settings are restored.
+    clear_toasts();
+    page(view, || webish::dom::window().call("libraryLoad", &[id_b.as_str().into()]).ok());
+    view.run();
+    check(wait_for(5.0, &|| !st_bool("brirLoaded")), format!("Profile B cleared BRIR: loaded={}", st_bool("brirLoaded")));
+    check(
+        st_str("brirTimeWindow") == "full"
+            && st_str("brirSumMode") == "power"
+            && st_str("channelOrder") == "LL_LR_RL_RR"
+            && st_bool("brirNorm1k")
+            && val("ashDirectGainSlider") == "0",
+        format!("Profile B restored dry settings: tw={} sum={} ch={} norm={} dg={}", st_str("brirTimeWindow"), st_str("brirSumMode"), st_str("channelOrder"), st_bool("brirNorm1k"), val("ashDirectGainSlider")),
+    );
+
+    // 5. Verify IndexedDB persistence round-trip for Profile A's blob and roomConfig.
+    let done = std::rc::Rc::new(std::cell::RefCell::new(None::<(f64, String)>));
+    let slot = done.clone();
+    let id_a_copy = id_a.clone();
+    page(view, || {
+        let p = webish::dom::window().call("persistIdbGet", &["kv".into(), "presetLibraryV1".into()]).unwrap_or_default();
+        let cb = JsValue::function(move |_, a| {
+            let rec = a.first().cloned().unwrap_or_default();
+            let es = rec.get("entries");
+            let n = es.get("length").number() as usize;
+            for i in 0..n {
+                let e = es.get(&i.to_string());
+                if e.get("id").text() == id_a_copy {
+                    let blob_size = e.get("brirBlob").get("size").number();
+                    let tw = e.get("roomConfig").get("brir").get("timeWindow").text();
+                    *slot.borrow_mut() = Some((blob_size, tw));
+                    return Ok(JsValue::Undefined);
+                }
+            }
+            *slot.borrow_mut() = Some((-1.0, String::new()));
+            Ok(JsValue::Undefined)
+        });
+        let _ = p.call("then", &[cb]);
+    });
+    check(wait_for(5.0, &|| done.borrow().is_some()), "IndexedDB read completed".into());
+    let (blob_size, tw) = done.borrow().clone().unwrap_or((-1.0, String::new()));
+    check(blob_size > 1000.0 && tw == "20ms", format!("IndexedDB persisted Profile A brirBlob ({blob_size} bytes) and roomConfig (tw={tw})"));
 }

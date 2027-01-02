@@ -1,8 +1,8 @@
 //! `window.__peqBridge`: the shared state for the islands (peq, graph, live, preset
 //! library, player, recorder).
 
-use super::{cores, engine::audio_el, export, state::sample_rate};
-use crate::js::*;
+use super::{ash_synth, brir, calc, cores, engine::audio_el, export, files, persist, state::sample_rate};
+use crate::{arr, js::*};
 
 pub fn init() {
     let bridge = J::object();
@@ -25,6 +25,24 @@ pub fn init() {
         let wav = if s.bool("brirLoaded") { cores::wav_4ch(&s.get("brirRawChannels"), sample_rate() as u32, true, false) } else { None };
         wav.map_or(NULL, |bytes| export::blob(bytes, "audio/wav"))
     });
+    give("getRoomConfig", persist::room_config);
+    bridge.set("applyRoomConfig", function(|[cfg, ..]| {
+        persist::apply_room_config(&cfg);
+        DONE
+    }));
+    bridge.set("restoreBrirProvenance", function(|[cfg, ..]| {
+        persist::restore_brir_provenance(&cfg);
+        DONE
+    }));
+    bridge.set("clearProfileBrir", function(|_| {
+        ash_synth::cancel_auto();
+        brir::unload();
+        brir::analyze();
+        persist::keep_files("brir", &arr![], NULL);
+        files::refresh_all();
+        calc::recalculate(false);
+        DONE
+    }));
     bridge.set("getStateValue", function(|[key, ..]| Ok(state().get_key(&key.0).into())));
     bridge.set("setStateValue", function(|[key, value, ..]| {
         js_sys::Reflect::set(&state().0, &key.0, &value.0)?;
