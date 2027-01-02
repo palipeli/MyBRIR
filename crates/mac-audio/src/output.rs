@@ -36,6 +36,7 @@ impl Output {
     /// `buffer`: frames of a call; the device may give another size.
     pub fn start(device: &hal::Device, buffer: u32, make: impl FnOnce(f64, usize) -> Option<Box<dyn Play>>) -> Result<Output> {
         let id = device.id;
+        let buffer = hal::clamp_buffer(id, buffer);
         // SAFETY: the properties are of these types; the client lives until the callback is gone.
         unsafe {
             hal::set(id, kAudioDevicePropertyBufferFrameSize, GLOBAL, &buffer, "output buffer size")?;

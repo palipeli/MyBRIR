@@ -35,6 +35,12 @@ pub enum Mute {
 pub trait Process: Send {
     /// `input`: interleaved, `channels` wide. `left`, `right`: to be filled.
     fn process(&mut self, input: &[f32], channels: usize, left: &mut [f32], right: &mut [f32]);
+
+    /// Optional zero-copy fast path: processes `input` directly into internal buffers and returns
+    /// `Some((input_peak, out_left, out_right))`, skipping `highest()` and two copy passes.
+    fn process_fast<'a>(&'a mut self, _input: &[f32], _channels: usize, _frames: usize) -> Option<(f32, &'a [f32], &'a [f32])> {
+        None
+    }
 }
 
 /// Written by the audio thread, read by anyone.
@@ -47,8 +53,16 @@ pub struct Stats {
     pub slowest: AtomicU64,
     /// Calls whose input was all zero.
     pub silent: AtomicU64,
-    /// Calls that came more than a buffer late, seen from the sample clock.
+    /// Calls that came more than a buffer late or underran the split queue.
     pub gaps: AtomicU64,
+    /// Split queue underruns (output callback starved).
+    pub underruns: AtomicU64,
+    /// Split queue overruns (tap callback dropped a buffer).
+    pub overruns: AtomicU64,
+    /// Output callbacks that arrived more than a buffer late on the sample clock.
+    pub late: AtomicU64,
+    /// Current adaptive split-queue reserve, in frames.
+    pub reserve: AtomicU64,
     /// Peak of the input since it was last taken, f32 bits.
     pub peak: AtomicU32,
     /// From the time stamp of the input to that of the output, in frames, f64 bits.
@@ -59,13 +73,23 @@ pub struct Stats {
     pub trims: AtomicU64,
     pub waiting: AtomicU64,
     pub waiting_most: AtomicU64,
-    /// A buffer that did not have the expected shape; it was left silent.
+    /// A buffer that did not have the expected shape; it was faded to silence.
     pub odd: AtomicBool,
 }
 
 pub(crate) const MAX_FRAMES: usize = 4096;
-/// Frames that stay in the queue for a callback that comes late.
+/// Baseline frames that stay in the queue for a callback that comes late (1.33 ms @ 48 kHz).
 const RESERVE: usize = 64;
+/// Upper cap for adaptive reserve after repeated underruns (21.3 ms @ 48 kHz).
+const MAX_RESERVE: usize = 1024;
+/// Step down size when decaying adaptive reserve back toward `RESERVE`.
+const RESERVE_STEP: usize = 64;
+/// Clean seconds required before stepping adaptive reserve down one notch.
+const RESERVE_DECAY_SECS: usize = 15;
+/// Skip 1 Hz latency trims smaller than this to avoid micro-crossfade clicks.
+const TRIM_DEADBAND: usize = 128;
+/// Fade-out length when an unexpected/odd buffer shape arrives.
+const ODD_FADE_FRAMES: usize = 64;
 /// Fade-in / fade-out length on ring-buffer refill (4 ms @ 48 kHz).
 const FADE_FRAMES: usize = 192;
 /// Crossfade length when trimming excess queued latency (2.7 ms @ 48 kHz).
@@ -74,6 +98,39 @@ const TRIM_FADE: usize = 128;
 struct Feed {
     queue: Producer<f32>,
     stats: Arc<Stats>,
+}
+
+/// Fault-path-only adaptive reserve for the split ring buffer.
+/// Stays at `RESERVE` (64 frames) during clean playback; expands only on underrun.
+struct AdaptiveReserve {
+    frames: usize,
+    clean_secs: usize,
+}
+
+impl AdaptiveReserve {
+    fn new() -> Self {
+        Self { frames: RESERVE, clean_secs: 0 }
+    }
+
+    fn on_underrun(&mut self) -> usize {
+        self.frames = (self.frames * 2).min(MAX_RESERVE);
+        self.clean_secs = 0;
+        self.frames
+    }
+
+    /// Called once per second of clean reads; returns `Some(new_reserve)` only when it stepped down.
+    fn on_clean_second(&mut self) -> Option<usize> {
+        if self.frames <= RESERVE {
+            return None;
+        }
+        self.clean_secs += 1;
+        if self.clean_secs >= RESERVE_DECAY_SECS {
+            self.clean_secs = 0;
+            self.frames = self.frames.saturating_sub(RESERVE_STEP).max(RESERVE);
+            return Some(self.frames);
+        }
+        None
+    }
 }
 
 struct Client {
@@ -86,8 +143,15 @@ struct Client {
     queue: Option<Consumer<f32>>,
     held: Vec<f32>,
     channels: usize,
-    /// The queue has been filled once.
+    /// The queue has been filled once since start or last underrun.
     flowing: bool,
+    /// True once the queue has flowed at least once (preserves initial 2-block startup cushion
+    /// even if the output callback wakes up before the tap starts feeding).
+    has_flowed: bool,
+    /// Adaptive split-queue reserve (stays at `RESERVE` unless an underrun occurred).
+    reserve: AdaptiveReserve,
+    /// Last stereo output sample written (used to fade out smoothly on odd/oversized buffers).
+    last_out: [f32; 2],
     /// Least that was left in the queue after a read, and the reads counted for it.
     least: usize,
     reads: u32,
@@ -208,6 +272,7 @@ impl Route {
         let mut route = Route { tap, aggregate: 0, proc_id: None, client: std::ptr::null_mut(), out_id: output.id, out_proc: None, feed: std::ptr::null_mut(), stats: Arc::default(), rate: 0.0, buffer, channels: 0 };
         route.aggregate = create_aggregate(&uid, &output.uid, wiring)?;
         let id = route.aggregate;
+        let buffer = hal::clamp_buffer(id, buffer);
         unsafe {
             hal::set(id, kAudioDevicePropertyBufferFrameSize, GLOBAL, &buffer, "buffer size")?;
             route.buffer = hal::get(id, kAudioDevicePropertyBufferFrameSize, GLOBAL, "buffer size")?;
@@ -219,14 +284,16 @@ impl Route {
         let wide = route.channels.max(1) as usize;
         let (feed, queue) = RingBuffer::new(8 * MAX_FRAMES * wide);
         if split {
+            let out_buf = hal::clamp_buffer(output.id, buffer);
             route.feed = Box::into_raw(Box::new(Feed { queue: feed, stats: route.stats.clone() }));
             unsafe {
-                hal::set(output.id, kAudioDevicePropertyBufferFrameSize, GLOBAL, &buffer, "output buffer size")?;
+                hal::set(output.id, kAudioDevicePropertyBufferFrameSize, GLOBAL, &out_buf, "output buffer size")?;
                 route.buffer = hal::get(output.id, kAudioDevicePropertyBufferFrameSize, GLOBAL, "output buffer size")?;
                 route.rate = hal::get(output.id, kAudioDevicePropertyNominalSampleRate, GLOBAL, "output sample rate")?;
             }
         }
         let process = make(route.rate, route.buffer as usize).ok_or(hal::Error { what: "make the engine", status: -1 })?;
+        route.stats.reserve.store(RESERVE as u64, Relaxed);
         route.client = Box::into_raw(Box::new(Client {
             process,
             stats: route.stats.clone(),
@@ -237,6 +304,9 @@ impl Route {
             held: vec![0.0; if split { MAX_FRAMES * wide } else { 0 }],
             channels: wide,
             flowing: false,
+            has_flowed: false,
+            reserve: AdaptiveReserve::new(),
+            last_out: [0.0; 2],
             least: usize::MAX,
             reads: 0,
             last_frames: 0,
@@ -460,6 +530,8 @@ unsafe extern "C-unwind" fn tapped(
             a.copy_from_slice(&data[..a.len()]);
             b.copy_from_slice(&data[a.len()..]);
             chunk.commit_all();
+        } else {
+            stats.overruns.store(stats.overruns.load(Relaxed) + 1, Relaxed);
         }
     }
     0
@@ -516,6 +588,40 @@ fn crossfade_trim_interleaved(tail: &[f32], held: &mut [f32], channels: usize) {
     }
 }
 
+/// Linearly ramps stereo outputs from `last_out` down to 0 over `min(frames, ODD_FADE_FRAMES)` frames.
+fn fade_out_last(last_out: [f32; 2], left: &mut [f32], right: &mut [f32]) {
+    let n = left.len().min(right.len());
+    let fade = n.min(ODD_FADE_FRAMES);
+    if (last_out[0] != 0.0 || last_out[1] != 0.0) && fade > 0 {
+        for f in 0..fade {
+            let g = 1.0 - cosine_ramp(f, fade);
+            left[f] = last_out[0] * g;
+            right[f] = last_out[1] * g;
+        }
+        left[fade..n].fill(0.0);
+        right[fade..n].fill(0.0);
+    } else {
+        left[..n].fill(0.0);
+        right[..n].fill(0.0);
+    }
+}
+
+/// Returns how many interleaved floats to trim when excess queued latency exceeds `TRIM_DEADBAND`.
+fn trim_spare(least: usize, ready: usize, want: usize, reserve_frames: usize, channels: usize) -> usize {
+    if channels == 0 {
+        return 0;
+    }
+    let spare = least.saturating_sub(reserve_frames * channels).min(ready.saturating_sub(want));
+    let spare = (spare / channels) * channels;
+    if spare >= TRIM_DEADBAND * channels { spare } else { 0 }
+}
+
+/// Frames needed in the split queue before transitioning from stopped to flowing.
+#[inline(always)]
+fn startup_need(has_flowed: bool, want: usize, reserve_frames: usize, channels: usize) -> usize {
+    if !has_flowed { 2 * want } else { want + reserve_frames * channels }
+}
+
 unsafe extern "C-unwind" fn callback(
     _: AudioObjectID,
     _: NonNull<AudioTimeStamp>,
@@ -526,7 +632,7 @@ unsafe extern "C-unwind" fn callback(
     client: *mut c_void,
 ) -> i32 {
     let began = mach_absolute_time();
-    let Client { process, stats, left, right, next, queue, held, channels, flowing, least, reads, last_frames, fade_in, trim_tail, trim_len } = &mut *(client as *mut Client);
+    let Client { process, stats, left, right, next, queue, held, channels, flowing, has_flowed, reserve, last_out, least, reads, last_frames, fade_in, trim_tail, trim_len } = &mut *(client as *mut Client);
     let outs = buffers(output);
     let Some(first) = outs.first().filter(|b| b.mNumberChannels > 0) else { return 0 };
     let frames = first.mDataByteSize as usize / 4 / first.mNumberChannels as usize;
@@ -545,17 +651,16 @@ unsafe extern "C-unwind" fn callback(
         if wait_frames > stats.waiting_most.load(Relaxed) {
             stats.waiting_most.store(wait_frames, Relaxed);
         }
-        let need = if stats.calls.load(Relaxed) == 0 { 2 * want } else { want + RESERVE * *channels };
+        let need = startup_need(*has_flowed, want, reserve.frames, *channels);
         if !*flowing && ready >= need {
-            (*flowing, *least, *reads) = (true, usize::MAX, 0);
+            (*flowing, *has_flowed, *least, *reads) = (true, true, usize::MAX, 0);
         }
         // What is never needed within a second is only delay: it goes, with a short crossfade.
         if *flowing && ready >= want {
             *least = (*least).min(ready.saturating_sub(want));
             *reads += 1;
             if *reads as usize * frames >= 48000 {
-                let spare = least.saturating_sub(RESERVE * *channels).min(ready.saturating_sub(want));
-                let spare = (spare / *channels) * *channels;
+                let spare = trim_spare(*least, ready, want, reserve.frames, *channels);
                 if spare > 0 {
                     let fade = (TRIM_FADE * *channels).min(spare).min(want).min(trim_tail.len());
                     if fade > 0 {
@@ -576,6 +681,9 @@ unsafe extern "C-unwind" fn callback(
                         }
                     }
                     stats.trims.store(stats.trims.load(Relaxed) + 1, Relaxed);
+                }
+                if let Some(new_reserve) = reserve.on_clean_second() {
+                    stats.reserve.store(new_reserve as u64, Relaxed);
                 }
                 (*least, *reads) = (usize::MAX, 0);
             }
@@ -601,11 +709,14 @@ unsafe extern "C-unwind" fn callback(
                     *flowing = false;
                     *fade_in = true;
                     *trim_len = 0;
+                    let r = reserve.on_underrun();
+                    stats.reserve.store(r as u64, Relaxed);
+                    stats.underruns.store(stats.underruns.load(Relaxed) + 1, Relaxed);
                     stats.gaps.store(stats.gaps.load(Relaxed) + 1, Relaxed);
                 }
             } else {
-                // Underrun / refill during live resize: fade out available samples and keep RESERVE
-                // frames in the queue so the very next tap resumes promptly.
+                // Underrun / refill during live resize or CPU spike: fade out available samples,
+                // keep baseline reserve, and adapt reserve up for subsequent blocks.
                 let avail = (ready.saturating_sub(RESERVE * *channels) / *channels) * *channels;
                 let avail = avail.min(want);
                 if avail > 0 {
@@ -623,6 +734,9 @@ unsafe extern "C-unwind" fn callback(
                 *flowing = false;
                 *fade_in = true;
                 *trim_len = 0;
+                let r = reserve.on_underrun();
+                stats.reserve.store(r as u64, Relaxed);
+                stats.underruns.store(stats.underruns.load(Relaxed) + 1, Relaxed);
                 stats.gaps.store(stats.gaps.load(Relaxed) + 1, Relaxed);
             }
         } else {
@@ -636,27 +750,45 @@ unsafe extern "C-unwind" fn callback(
             .map(|b| (std::slice::from_raw_parts(b.mData as *const f32, b.mDataByteSize as usize / 4), b.mNumberChannels as usize))
     };
     if let Some((data, channels)) = data {
-        let peak = highest(data);
-        if peak == 0.0 {
-            stats.silent.store(stats.silent.load(Relaxed) + 1, Relaxed);
+        if let Some((peak, ol, or)) = process.process_fast(data, channels, frames) {
+            if peak == 0.0 {
+                stats.silent.store(stats.silent.load(Relaxed) + 1, Relaxed);
+            }
+            if peak > f32::from_bits(stats.peak.load(Relaxed)) {
+                stats.peak.store(peak.to_bits(), Relaxed);
+            }
+            if frames > 0 {
+                *last_out = [ol[frames - 1], or[frames - 1]];
+            }
+            write_out(outs, ol, or);
+        } else {
+            let peak = highest(data);
+            if peak == 0.0 {
+                stats.silent.store(stats.silent.load(Relaxed) + 1, Relaxed);
+            }
+            if peak > f32::from_bits(stats.peak.load(Relaxed)) {
+                stats.peak.store(peak.to_bits(), Relaxed);
+            }
+            process.process(data, channels, &mut left[..frames], &mut right[..frames]);
+            if frames > 0 {
+                *last_out = [left[frames - 1], right[frames - 1]];
+            }
+            write_out(outs, &left[..frames], &right[..frames]);
         }
-        if peak > f32::from_bits(stats.peak.load(Relaxed)) {
-            stats.peak.store(peak.to_bits(), Relaxed);
-        }
-        process.process(data, channels, &mut left[..frames], &mut right[..frames]);
     } else {
         stats.odd.store(true, Relaxed);
         let n = frames.min(MAX_FRAMES);
-        left[..n].fill(0.0);
-        right[..n].fill(0.0);
+        fade_out_last(*last_out, &mut left[..n], &mut right[..n]);
+        *last_out = [0.0; 2];
+        write_out(outs, &left[..n], &right[..n]);
     }
-    write_out(outs, &left[..frames.min(MAX_FRAMES)], &right[..frames.min(MAX_FRAMES)]);
     let time = at.as_ref().mSampleTime;
     if queue.is_none() {
         stats.age.store(began.wrapping_sub(from.as_ref().mHostTime), Relaxed);
     }
     stats.span.store((time - from.as_ref().mSampleTime).to_bits(), Relaxed);
     if time > *next + 0.5 {
+        stats.late.store(stats.late.load(Relaxed) + 1, Relaxed);
         stats.gaps.store(stats.gaps.load(Relaxed) + 1, Relaxed);
     }
     *next = time + frames as f64;
@@ -731,6 +863,68 @@ mod tests {
         assert!((held[TRIM_FADE * 2 - 2] + 1.0).abs() < 0.01);
         for f in 1..TRIM_FADE {
             assert!((held[2 * f] - held[2 * (f - 1)]).abs() < 0.03);
+        }
+    }
+
+    #[test]
+    fn adaptive_reserve_bumps_on_underrun_and_decays_when_clean() {
+        let mut r = AdaptiveReserve::new();
+        assert_eq!(r.frames, RESERVE);
+        // Clean seconds at baseline do nothing.
+        for _ in 0..30 {
+            assert_eq!(r.on_clean_second(), None);
+        }
+        assert_eq!(r.on_underrun(), 128);
+        assert_eq!(r.on_underrun(), 256);
+        assert_eq!(r.on_underrun(), 512);
+        assert_eq!(r.on_underrun(), MAX_RESERVE);
+        assert_eq!(r.on_underrun(), MAX_RESERVE);
+        for _ in 0..RESERVE_DECAY_SECS - 1 {
+            assert_eq!(r.on_clean_second(), None);
+        }
+        assert_eq!(r.on_clean_second(), Some(MAX_RESERVE - RESERVE_STEP));
+        // An underrun resets the clean-second counter.
+        for _ in 0..5 {
+            assert_eq!(r.on_clean_second(), None);
+        }
+        assert_eq!(r.on_underrun(), MAX_RESERVE);
+        assert_eq!(r.clean_secs, 0);
+    }
+
+    #[test]
+    fn trim_deadband_skips_micro_drift() {
+        // Excess of 32 frames (64 stereo floats) is below TRIM_DEADBAND (128 frames): skipped.
+        let want = 512 * 2;
+        assert_eq!(trim_spare((RESERVE + 32) * 2, want + 512 * 2, want, RESERVE, 2), 0);
+        // Excess of 127 frames: still skipped.
+        assert_eq!(trim_spare((RESERVE + 127) * 2, want + 512 * 2, want, RESERVE, 2), 0);
+        // Excess of 128 frames: trimmed cleanly.
+        assert_eq!(trim_spare((RESERVE + 128) * 2, want + 512 * 2, want, RESERVE, 2), 128 * 2);
+        // Respects expanded adaptive reserve.
+        assert_eq!(trim_spare((256 + 64) * 2, want + 1024 * 2, want, 256, 2), 0);
+        assert_eq!(trim_spare((256 + 128) * 2, want + 1024 * 2, want, 256, 2), 128 * 2);
+    }
+
+    #[test]
+    fn initial_fill_cushion_survives_early_output_callbacks() {
+        let want = 512 * 2;
+        // Even after many output calls, while `has_flowed` is false the 2-block startup cushion holds.
+        assert_eq!(startup_need(false, want, RESERVE, 2), 2 * want);
+        assert_eq!(startup_need(true, want, RESERVE, 2), want + RESERVE * 2);
+        assert_eq!(startup_need(true, want, 256, 2), want + 256 * 2);
+    }
+
+    #[test]
+    fn odd_frame_count_fades_out_smoothly() {
+        let mut l = vec![9.0f32; 128];
+        let mut r = vec![9.0f32; 128];
+        fade_out_last([0.8, -0.6], &mut l, &mut r);
+        assert!((l[0] - 0.8).abs() < 0.01 && (r[0] + 0.6).abs() < 0.01);
+        assert_eq!(l[127], 0.0);
+        assert_eq!(r[127], 0.0);
+        for i in 1..ODD_FADE_FRAMES {
+            assert!((l[i] - l[i - 1]).abs() < 0.04, "left step at {i}");
+            assert!((r[i] - r[i - 1]).abs() < 0.04, "right step at {i}");
         }
     }
 }

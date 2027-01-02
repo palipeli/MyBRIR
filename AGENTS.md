@@ -21,6 +21,32 @@ reference for look, features and sound. **Never change it from here** (owner dec
 - Bit-identity with the web app is not required, its gates are: at most -100 dB (`briq`), -80 dB
   (`ash-core`, generated rooms).
 
+## Current work: 0.4.4b (owner, 2027-01-02)
+
+Stability & resource efficiency (crackle prevention under system spikes without adding steady-state CPU, wakeups, baseline latency, or extra buffers; simulated sound only):
+- [x] **Shared `Weak<Vdsp>` FFT setup (`crates/briq/src/convolver.rs`)**: reuses one immutable Accelerate `FFTSetup` across all active convolvers (fold/reblock/crossfade/Spatial), avoids rebuilding twiddles on transitions, and frees automatically when the last convolver drops (`vdsp_setup_is_shared_and_released_when_idle` PASS; `briq` 22/22).
+- [x] **`mac-audio` ring buffer, zero-copy hook & HAL (`hal.rs`, `output.rs`, `route.rs`)**:
+  - Cached `mach_timebase_info` in `OnceLock` (`hal::ticks_to_ms`).
+  - Clamped initial buffer sizes via `hal::clamp_buffer` in `Route::start` and `Output::start`.
+  - Added backwards-compatible `Process::process_fast` hook to skip `highest()` and two copy passes on stereo callbacks.
+  - Replaced `stats.calls.load` with local `has_flowed: bool` (-1 atomic load/callback; preserves 2-block startup fill cushion).
+  - Added `TRIM_DEADBAND = 128` to skip pointless 1 Hz micro-trims and drift clicks.
+  - Kept `RESERVE = 64` baseline; added fault-path-only `AdaptiveReserve` (doubles on underrun up to `1024`, decays `-64` per 15 clean seconds) plus `overruns`, `underruns`, `late`, and `reserve` counters on `Stats` and smooth `fade_out_last` on `odd`/oversized buffers (`mac-audio` 10/10, `guard` 3/3).
+- [x] **`mac-core` zero-copy `Mixer`, overload protection & safety guards (`mixer.rs`, `real.rs`, `sound.rs`, `follow.rs`, `service.rs`, `deck.rs`)**:
+  - Added fused NEON `Mixer::process_interleaved_stereo` (single-pass SIMD peak + deinterleave straight into `work`, direct `write_out` slices, bypass shortcut, zero allocs) and smooth 64-frame `fade_out_misfit` (`sound` 15/15).
+  - Trimmed `Program::cost()` from `6 × 0.1 s` to `1` warmup + `3 × 0.05 s` (`4×` smaller fold CPU spike).
+  - Kept `LOOK_BG = 5.0 s`; added gap-triggered in-place `512 -> 1024 -> 2048` overload step-up with 45 s clean cooldown (`overload_gaps_step_up_block_in_place_and_restore_after_cooldown`), deferred `Desk::rest()` under load/recent faults (`folding_is_deferred_while_audio_load_is_high`), and fixed silently swallowed `System::resize` failures with error reporting + 5 s retry backoff + desk re-sync (`resize_failure_is_reported_and_desk_stays_synced`; `follow` 17/17).
+  - Guarded `Duration::from_secs_f64` against non-finite values (`service.rs`) and corrupt repeating tracks against 100% CPU loops (`deck.rs`: `repeat_stops_if_seek_returns_no_frames`; `deck` 3/3, `service` 9/9).
+- [x] **BRIR synthesis CPU headroom (`crates/ash-gen/src/crew.rs`)**: reserves 2 cores on 8+ core Macs (1 on 4–7 cores) and adds `each_with_qos` (`QOS_CLASS_UTILITY` for background work; `ash-gen` 12/12).
+- [x] **Allocator lock hygiene & OS memory-pressure hook (`mac-app`: `memory.rs`, `window.rs`, `system.rs`)**:
+  - Tracked `ungiven` / `UNGIVEN` mirror in `Packed`; `give_back_if_needed(false)` skips `malloc_zone_pressure_relief` when `< 1 MB` large allocs occurred and skips locking/scanning `FREE` when `UNGIVEN == 0` (`memory` 3/3).
+  - Registered `DISPATCH_SOURCE_TYPE_MEMORYPRESSURE` (`WARN | CRITICAL`) on the main queue triggering `window::pressure_relief(&view)`.
+- [x] **Release 0.4.4b verification**
+  - `cargo test --profile quick --workspace --exclude core-gates -- --test-threads=1`: PASS.
+  - `node tests/briq.mjs`: 44/44 PASS (`full_chain_noise -126.74 dB`). `node tests/briq-edits.mjs`: PASS (`-128.6` to `-129.0 dB`).
+  - `pace 512`: `effects, limiter` `169 ins/fr`, `effects, room, limiter` `305 ins/fr`. `pace 2048`: `effects, limiter` `100 cyc/fr` (`118 ins/fr`), `effects, room` `162 cyc/fr` (`191 ins/fr`), `effects, room, limiter` `164 cyc/fr` (`209 ins/fr`).
+  - `release` UI checks (`target/release/mybrir --check /tmp/mybrir-stab`): `LIVE=hidden` **`0.47%` CPU / `29.3 MB` / `0.0 MB` pictures**, `LIVE=hidden ROOM=1` **`0.50%` CPU / `35.3 MB` / `0.0 MB` pictures** (down from `0.71–0.75%`), `memory` **`live 43.0 MB` / `Spatial 59.0 MB` (down from `77.3 MB`) / `covered 34.3 MB` (down from `40.1 MB`) / `closed 43.5 MB`**, `smooth` `60 fps` / `0 gaps` / `0.1 ms` median, `menubar` **`0.16%` idle open (down from `0.19%`), `41.4 -> 41.5 MB` over 12 opens, `<= 9 ms`**. Disk: `24G`.
+
 ## Current work: 0.4.3b (owner, 2027-01-02)
 
 Checklist (simulated sound only; committed and pushed per finished step):

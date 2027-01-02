@@ -108,6 +108,8 @@ pub struct Mixer {
     fade: usize,
     work: Box<Buffer>,
     side: Box<Buffer>,
+    /// Last output stereo sample (for smooth ramp-out on unexpected `misfit` block sizes).
+    last_out: [f32; 2],
     /// Required `InStep` block divisor across all live engines in the Effects slot (0 = any length).
     /// Since all valid steps are powers of two, `max` is their exact LCM.
     active_step: Arc<AtomicUsize>,
@@ -185,14 +187,162 @@ impl Mixer {
         }
     }
 
+    /// Fused zero-copy fast path for interleaved stereo callbacks (`channels == 2`, `frames <= MAX_FRAMES`).
+    /// Deinterleaves directly into `self.work` while computing peak input amplitude in the same SIMD pass,
+    /// processes in place, and returns output slices without extra copy passes.
+    pub fn process_interleaved_stereo(&mut self, input: &[f32], frames: usize) -> Option<(f32, &[f32], &[f32])> {
+        if frames > MAX_FRAMES || input.len() != 2 * frames {
+            return None;
+        }
+        if let Some(engine) = self.leaving.take() {
+            self.leaving = self.retired.push(engine).err().map(|rtrb::PushError::Full(e)| e);
+        }
+        self.take_commands();
+        let req = self.required_step();
+        if req != 0 && (frames == 0 || frames % req != 0) {
+            self.misfit.store(frames, Relaxed);
+            let (l, r) = self.work.split_at_mut(MAX_FRAMES);
+            fade_out_misfit(self.last_out, &mut l[..frames], &mut r[..frames]);
+            self.last_out = [0.0; 2];
+            return Some((0.0, &self.work[..frames], &self.work[MAX_FRAMES..][..frames]));
+        }
+        let peak = {
+            use simd::*;
+            let src = input.as_ptr();
+            let lp = self.work.as_mut_ptr();
+            let rp = unsafe { self.work.as_mut_ptr().add(MAX_FRAMES) };
+            let mut max_v = f32x4_splat(0.0);
+            let mut i = 0;
+            while i + 4 <= frames {
+                // SAFETY: `i + 4 <= frames <= MAX_FRAMES` and `input.len() == 2 * frames`.
+                unsafe {
+                    let a = v128_load(src.add(2 * i).cast());
+                    let b = v128_load(src.add(2 * i + 4).cast());
+                    max_v = f32x4_pmax(max_v, f32x4_pmax(f32x4_abs(a), f32x4_abs(b)));
+                    v128_store(lp.add(i).cast(), i32x4_shuffle::<0, 2, 4, 6>(a, b));
+                    v128_store(rp.add(i).cast(), i32x4_shuffle::<1, 3, 5, 7>(a, b));
+                }
+                i += 4;
+            }
+            let s = f32x4_pmax(max_v, i32x4_shuffle::<2, 3, 0, 1>(max_v, max_v));
+            let s = f32x4_pmax(s, i32x4_shuffle::<1, 0, 3, 2>(s, s));
+            let mut p = f32x4_extract_lane::<0>(s);
+            while i < frames {
+                let l = input[2 * i];
+                let r = input[2 * i + 1];
+                p = p.max(l.abs()).max(r.abs());
+                self.work[i] = l;
+                self.work[MAX_FRAMES + i] = r;
+                i += 1;
+            }
+            p
+        };
+        if let Some(s) = &self.scope {
+            s.goes_in(&self.work[..frames], &self.work[MAX_FRAMES..][..frames], self.paused);
+        }
+        self.process_work(frames);
+        if let Some(s) = &self.scope {
+            s.goes_out(&self.work[..frames], &self.work[MAX_FRAMES..][..frames]);
+        }
+        if self.unheard {
+            self.work[..frames].fill(0.0);
+            self.work[MAX_FRAMES..][..frames].fill(0.0);
+        }
+        if frames > 0 {
+            self.last_out = [self.work[frames - 1], self.work[MAX_FRAMES + frames - 1]];
+        }
+        Some((peak, &self.work[..frames], &self.work[MAX_FRAMES..][..frames]))
+    }
+
+    fn process_work(&mut self, n: usize) {
+        if self.gain.now == 1.0
+            && self.gain.to == 1.0
+            && self.slots.iter().all(|s| s.now.is_none() && s.next.is_none() && s.ringing.is_none())
+        {
+            return;
+        }
+        for (place, slot) in self.slots.iter_mut().enumerate() {
+            if place == Place::Output as usize {
+                let (a, b) = self.work.split_at_mut(MAX_FRAMES);
+                self.gain.apply(&mut a[..n], &mut b[..n]);
+            }
+            let Some(next) = &mut slot.next else {
+                if let Some(r) = &mut slot.ringing {
+                    // What it no longer gets, the other one does.
+                    let step = 1.0 / self.fade as f32;
+                    for c in 0..MAX_CHANNELS {
+                        let (a, b) = (&mut self.work[c * MAX_FRAMES..][..n], &mut self.side[c * MAX_FRAMES..][..n]);
+                        if r.faded >= self.fade {
+                            b.fill(0.0);
+                            continue;
+                        }
+                        for (i, (a, b)) in a.iter_mut().zip(b).enumerate() {
+                            let k = ((r.faded + i) as f32 * step).min(1.0);
+                            *b = *a * (1.0 - k);
+                            *a *= k;
+                        }
+                    }
+                    r.faded += n;
+                }
+                if let Some(engine) = &mut slot.now {
+                    engine.process(&mut self.work, n);
+                }
+                if let Some(r) = &mut slot.ringing {
+                    r.ring(&mut self.work, &mut self.side, n);
+                }
+                if slot.ringing.as_ref().is_some_and(|r| r.left == 0) && self.leaving.is_none() {
+                    self.leaving = slot.ringing.take().map(|r| r.engine);
+                }
+                continue;
+            };
+            for c in 0..MAX_CHANNELS {
+                self.side[c * MAX_FRAMES..][..n].copy_from_slice(&self.work[c * MAX_FRAMES..][..n]);
+            }
+            if let Some(engine) = &mut slot.now {
+                engine.process(&mut self.work, n);
+            }
+            if let Some(engine) = next {
+                engine.process(&mut self.side, n);
+            }
+            if slot.warm > 0 {
+                slot.warm = slot.warm.saturating_sub(n);
+                if let Some(r) = &mut slot.ringing {
+                    self.side.fill(0.0);
+                    r.ring(&mut self.work, &mut self.side, n);
+                }
+                continue;
+            }
+            let step = 1.0 / self.fade as f32;
+            for c in 0..MAX_CHANNELS {
+                let (a, b) = (&mut self.work[c * MAX_FRAMES..][..n], &self.side[c * MAX_FRAMES..][..n]);
+                for (i, (a, b)) in a.iter_mut().zip(b).enumerate() {
+                    let k = ((slot.faded + i) as f32 * step).min(1.0);
+                    *a += (b - *a) * k;
+                }
+            }
+            slot.faded += n;
+            if let Some(r) = &mut slot.ringing {
+                self.side.fill(0.0);
+                r.ring(&mut self.work, &mut self.side, n);
+            }
+            // Only one slot fades at a time; but one may have rung out just now.
+            if slot.faded >= self.fade && self.leaving.is_none() {
+                slot.now_step = slot.next_step;
+                slot.next_step = 0;
+                self.leaving = std::mem::replace(&mut slot.now, slot.next.take().flatten());
+            }
+        }
+        self.sync_active_step();
+    }
+
     /// Filters `left` and `right`, any length, in place.
     pub fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
-        // Another block incompatible with the active step: silence until the desk's side handles it.
+        // Another block incompatible with the active step: fade to silence until the desk's side handles it.
         let req = self.required_step();
         if req != 0 && (left.is_empty() || left.len() % req != 0) {
             self.misfit.store(left.len(), Relaxed);
-            left.fill(0.0);
-            right.fill(0.0);
+            fade_out_misfit(self.last_out, left, right);
+            self.last_out = [0.0; 2];
             return;
         }
         if let Some(s) = &self.scope {
@@ -207,86 +357,18 @@ impl Mixer {
             let req = self.required_step();
             if req != 0 && n % req != 0 {
                 self.misfit.store(n, Relaxed);
-                l.fill(0.0);
-                r.fill(0.0);
+                fade_out_misfit(self.last_out, l, r);
+                self.last_out = [0.0; 2];
                 continue;
             }
             self.work[..n].copy_from_slice(l);
             self.work[MAX_FRAMES..][..n].copy_from_slice(r);
-            for (place, slot) in self.slots.iter_mut().enumerate() {
-                if place == Place::Output as usize {
-                    let (a, b) = self.work.split_at_mut(MAX_FRAMES);
-                    self.gain.apply(&mut a[..n], &mut b[..n]);
-                }
-                let Some(next) = &mut slot.next else {
-                    if let Some(r) = &mut slot.ringing {
-                        // What it no longer gets, the other one does.
-                        let step = 1.0 / self.fade as f32;
-                        for c in 0..MAX_CHANNELS {
-                            let (a, b) = (&mut self.work[c * MAX_FRAMES..][..n], &mut self.side[c * MAX_FRAMES..][..n]);
-                            if r.faded >= self.fade {
-                                b.fill(0.0);
-                                continue;
-                            }
-                            for (i, (a, b)) in a.iter_mut().zip(b).enumerate() {
-                                let k = ((r.faded + i) as f32 * step).min(1.0);
-                                *b = *a * (1.0 - k);
-                                *a *= k;
-                            }
-                        }
-                        r.faded += n;
-                    }
-                    if let Some(engine) = &mut slot.now {
-                        engine.process(&mut self.work, n);
-                    }
-                    if let Some(r) = &mut slot.ringing {
-                        r.ring(&mut self.work, &mut self.side, n);
-                    }
-                    if slot.ringing.as_ref().is_some_and(|r| r.left == 0) && self.leaving.is_none() {
-                        self.leaving = slot.ringing.take().map(|r| r.engine);
-                    }
-                    continue;
-                };
-                for c in 0..MAX_CHANNELS {
-                    self.side[c * MAX_FRAMES..][..n].copy_from_slice(&self.work[c * MAX_FRAMES..][..n]);
-                }
-                if let Some(engine) = &mut slot.now {
-                    engine.process(&mut self.work, n);
-                }
-                if let Some(engine) = next {
-                    engine.process(&mut self.side, n);
-                }
-                if slot.warm > 0 {
-                    slot.warm = slot.warm.saturating_sub(n);
-                    if let Some(r) = &mut slot.ringing {
-                        self.side.fill(0.0);
-                        r.ring(&mut self.work, &mut self.side, n);
-                    }
-                    continue;
-                }
-                let step = 1.0 / self.fade as f32;
-                for c in 0..MAX_CHANNELS {
-                    let (a, b) = (&mut self.work[c * MAX_FRAMES..][..n], &self.side[c * MAX_FRAMES..][..n]);
-                    for (i, (a, b)) in a.iter_mut().zip(b).enumerate() {
-                        let k = ((slot.faded + i) as f32 * step).min(1.0);
-                        *a += (b - *a) * k;
-                    }
-                }
-                slot.faded += n;
-                if let Some(r) = &mut slot.ringing {
-                    self.side.fill(0.0);
-                    r.ring(&mut self.work, &mut self.side, n);
-                }
-                // Only one slot fades at a time; but one may have rung out just now.
-                if slot.faded >= self.fade && self.leaving.is_none() {
-                    slot.now_step = slot.next_step;
-                    slot.next_step = 0;
-                    self.leaving = std::mem::replace(&mut slot.now, slot.next.take().flatten());
-                }
-            }
-            self.sync_active_step();
+            self.process_work(n);
             l.copy_from_slice(&self.work[..n]);
             r.copy_from_slice(&self.work[MAX_FRAMES..][..n]);
+            if n > 0 {
+                self.last_out = [l[n - 1], r[n - 1]];
+            }
         }
         if let Some(s) = &self.scope {
             s.goes_out(left, right);
@@ -333,7 +415,7 @@ pub fn mixer(settings: &Settings, rate: f64, block: usize, memo: Option<Memo>) -
     let misfit = Arc::<AtomicUsize>::default();
     let active_step = Arc::new(AtomicUsize::new(fx_step));
     Ok((
-        Mixer { slots, gain, scope: None, commands: orders, retired, leaving: None, fade, work: empty(), side: empty(), active_step: active_step.clone(), misfit: misfit.clone(), paused: false, unheard: false },
+        Mixer { slots, gain, scope: None, commands: orders, retired, leaving: None, fade, work: empty(), side: empty(), last_out: [0.0; 2], active_step: active_step.clone(), misfit: misfit.clone(), paused: false, unheard: false },
         Desk { commands, retired: back, size: (rate, block), effects, output, level, memo, active_step, misfit, folded: None },
     ))
 }
@@ -481,6 +563,24 @@ fn steps(place: Place, new: Option<&Program>, old: Option<&Program>, step: usize
         Change::Engine(engine) => vec![Command::Engine(place, Some(engine), 0, step)],
         Change::Patches(all) => all.iter().map(|p| patch(place, p)).collect(),
     })
+}
+
+/// Smoothly fades out from `last_out` over up to 64 frames when an unexpected `misfit` block occurs.
+fn fade_out_misfit(last_out: [f32; 2], left: &mut [f32], right: &mut [f32]) {
+    let n = left.len().min(right.len());
+    let fade = n.min(64);
+    if (last_out[0] != 0.0 || last_out[1] != 0.0) && fade > 0 {
+        for f in 0..fade {
+            let g = 0.5 + 0.5 * (std::f32::consts::PI * (f as f32 + 0.5) / fade as f32).cos();
+            left[f] = last_out[0] * g;
+            right[f] = last_out[1] * g;
+        }
+        left[fade..n].fill(0.0);
+        right[fade..n].fill(0.0);
+    } else {
+        left[..n].fill(0.0);
+        right[..n].fill(0.0);
+    }
 }
 
 fn patch(place: Place, p: &Patch) -> Command {

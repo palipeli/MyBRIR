@@ -140,7 +140,7 @@ impl System for Simulated {
     fn pulse(&mut self, route: &mut Running) -> Pulse {
         let calls = route.calls.load(Relaxed);
         let frames = route.frames.load(Relaxed);
-        Pulse { calls, peak: LEVEL, delay: [30.0, 20.0], busy: route.busy.load(Relaxed) as f64 / 1e9, sound: frames as f64 / RATE, gaps: 0 }
+        Pulse { calls, peak: LEVEL, delay: [30.0, 20.0], busy: route.busy.load(Relaxed) as f64 / 1e9, sound: frames as f64 / RATE, gaps: 0, ..Default::default() }
     }
     fn guard(&mut self, _: Option<&str>) -> Result<(), String> {
         Ok(())

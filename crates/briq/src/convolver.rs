@@ -51,11 +51,26 @@ extern "C" {
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 impl Vdsp {
     fn new(max_n: usize) -> Vdsp {
-        let max_log2n = max_n.next_power_of_two().trailing_zeros() as usize;
+        let max_log2n = (max_n.next_power_of_two().trailing_zeros() as usize).max(4);
         // SAFETY: radix 0 selects radix-2.
-        let setup = unsafe { vDSP_create_fftsetup(max_log2n.max(4), 0) };
+        let setup = unsafe { vDSP_create_fftsetup(max_log2n, 0) };
         assert!(!setup.is_null(), "vDSP_create_fftsetup failed");
         Vdsp { setup, max_log2n }
+    }
+
+    fn shared(max_n: usize) -> Arc<Vdsp> {
+        use std::sync::{Mutex, OnceLock, Weak};
+        static CACHE: OnceLock<Mutex<Weak<Vdsp>>> = OnceLock::new();
+        let need_log2n = (max_n.next_power_of_two().trailing_zeros() as usize).max(4);
+        let mut slot = CACHE.get_or_init(|| Mutex::new(Weak::new())).lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(existing) = slot.upgrade() {
+            if existing.max_log2n >= need_log2n {
+                return existing;
+            }
+        }
+        let vdsp = Arc::new(Vdsp::new(1 << need_log2n));
+        *slot = Arc::downgrade(&vdsp);
+        vdsp
     }
 
     #[inline(always)]
@@ -326,7 +341,7 @@ impl Convolver {
         let ahead = ladder.iter().map(|s| s.offset + timing.slack()).max().unwrap_or(0);
         let ring_out = ahead.max(ring_in / 2).next_power_of_two();
         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-        let twiddles = Arc::new(Vdsp::new(largest));
+        let twiddles = Vdsp::shared(largest);
         #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
         let twiddles = Arc::new(Twiddles::new(largest));
         let stages = ladder.into_iter().map(|s| Stage::new(s, twiddles.clone(), &paths, ir, ir_frames)).collect();
@@ -865,5 +880,22 @@ mod tests {
             let db = 10.0 * (off / all).log10();
             assert!(db < -100.0, "{timing:?}, {loud}: {db:.1} dB");
         }
+    }
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[test]
+    fn vdsp_setup_is_shared_and_released_when_idle() {
+        let a = Vdsp::shared(1024);
+        let b = Vdsp::shared(512);
+        assert!(Arc::ptr_eq(&a, &b));
+        assert_eq!(a.setup, b.setup);
+        let larger = Vdsp::shared(4096);
+        assert!(!Arc::ptr_eq(&a, &larger));
+        assert!(larger.max_log2n >= 12);
+        let c = Vdsp::shared(2048);
+        assert!(Arc::ptr_eq(&larger, &c));
+        let weak = Arc::downgrade(&larger);
+        drop((a, b, c, larger));
+        assert!(weak.upgrade().is_none());
     }
 }

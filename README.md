@@ -2,7 +2,7 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-blue.svg" alt="License: AGPL-3.0"></a>
-  <img src="https://img.shields.io/badge/version-0.4.3b-pink.svg" alt="Version 0.4.3b (beta)">
+  <img src="https://img.shields.io/badge/version-0.4.4b-pink.svg" alt="Version 0.4.4b (beta)">
   <img src="https://img.shields.io/badge/build-cargo%20%2B%20release.sh-dea584.svg" alt="Build: cargo, app.sh, release.sh">
   <img src="https://img.shields.io/badge/platform-macOS%20%C2%B7%20Apple%20silicon-lightgrey.svg" alt="Platform: macOS on Apple silicon">
   <img src="https://img.shields.io/badge/core-Rust%20%28NEON%29-orange.svg" alt="Rust engine with NEON SIMD">
@@ -100,7 +100,7 @@ Look and feel (colourways that reach buttons, sliders and the graph, a backgroun
 
 ## Install
 
-1. Download `MyBRIR-0.4.3b-arm64.dmg` from the [v0.4.3b release](https://github.com/palipeli/MyBRIR/releases/tag/v0.4.3b) and check its SHA-256 checksum.
+1. Download `MyBRIR-0.4.4b-arm64.dmg` from the [v0.4.4b release](https://github.com/palipeli/MyBRIR/releases/tag/v0.4.4b) and check its SHA-256 checksum.
 2. Drag MyBRIR into Applications. The app is ad-hoc signed and not notarised: macOS asks for **Open Anyway** in System Settings the first time.
 3. The first time sound is routed, macOS asks for permission to capture the sound of other apps. Nothing is recorded unless you press record.
 
@@ -115,7 +115,7 @@ Requirements: an Apple silicon Mac. macOS 14.4 or later is assumed, not yet conf
 
 ## Status
 
-Version **0.4.3b** is a beta, tested with simulated sound. Verified so far: the graph, EQ (including the compact filter context menu), presets (retaining loaded BRIR WAV and room configurations), undo, the headphone measurements, capture and the recorder, room synthesis and downloads (with retry/rate-limit recovery), the polished menu bar telemetry popover, seamless in-place Power efficiency background block-size switching, the Spatial player with JOC files (simulated output), and the window's full interface in both themes and five window sizes.
+Version **0.4.4b** is a beta, tested with simulated sound. Verified so far: crackle prevention and resource-efficiency improvements (zero-copy fused NEON audio callback path, shared vDSP FFT setup, fault-path adaptive split-queue reserve, deadband latency trimming, gap-triggered in-place overload block step-up, BRIR synthesis core reservation, gated allocator pressure relief, and OS memory-pressure handling), the graph, EQ (including the compact filter context menu), presets (retaining loaded BRIR WAV and room configurations), undo, the headphone measurements, capture and the recorder, room synthesis and downloads (with retry/rate-limit recovery), the polished menu bar telemetry popover, seamless in-place Power efficiency background block-size switching, the Spatial player with JOC files (simulated output), and the window's full interface in both themes and five window sizes.
 
 Still open, measured or to be measured on real hardware:
 

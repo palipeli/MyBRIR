@@ -122,6 +122,7 @@ impl Deck {
         let s = shared.clone();
         let made = std::thread::Builder::new().name("decoder".into()).spawn(move || {
             let (mut decoder, mut to, mut rate, mut pipe) = (None::<Box<dyn Track>>, None::<Producer<Pipe>>, 0.0, None::<(Producer<f32>, Arc<AtomicBool>)>);
+            let mut read_since_seek = false;
             let mut part = vec![0f32; 2 * 2048];
             loop {
                 // Full, at the end or paused: only an order changes that, or time while it plays.
@@ -152,6 +153,7 @@ impl Deck {
                 };
                 if let Some(start) = start {
                     pipe = None;
+                    read_since_seek = false;
                     let ready = match decoder.as_mut().filter(|_| rate > 0.0) {
                         Some(d) => d.set_rate(rate).and_then(|_| d.seek(start)).map_err(|e| s.fail(Some(e))).is_ok(),
                         None => false,
@@ -172,11 +174,14 @@ impl Deck {
                         0
                     });
                     if n == 0 {
-                        // From the beginning again, without a gap. An empty track has none.
-                        if s.again.load(Relaxed) && s.error.lock().unwrap().is_none() && d.seconds() > 0.0 && d.seek(0.0).is_ok() {
+                        // From the beginning again, without a gap. Stop if repeating yields no frames (corrupt file).
+                        if read_since_seek && s.again.load(Relaxed) && s.error.lock().unwrap().is_none() && d.seconds() > 0.0 && d.seek(0.0).is_ok() {
+                            read_since_seek = false;
                             continue;
                         }
                         done.store(true, Release);
+                    } else {
+                        read_since_seek = true;
                     }
                     if let Ok(chunk) = samples.write_chunk_uninit(2 * n) {
                         chunk.fill_from_iter(part[..2 * n].iter().copied());

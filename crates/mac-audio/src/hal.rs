@@ -238,11 +238,15 @@ pub fn output_latency(id: AudioObjectID) -> u32 {
 
 /// Host ticks, as in time stamps, in milliseconds.
 pub fn ticks_to_ms(t: u64) -> f64 {
-    extern "C" {
-        fn mach_timebase_info(info: *mut [u32; 2]) -> i32;
-    }
-    let mut base = [0u32; 2];
-    // SAFETY: the structure is two 32-bit numbers.
-    unsafe { mach_timebase_info(&mut base) };
-    t as f64 * base[0] as f64 / base[1] as f64 / 1e6
+    static BASE: std::sync::OnceLock<(u32, u32)> = std::sync::OnceLock::new();
+    let &(numer, denom) = BASE.get_or_init(|| {
+        extern "C" {
+            fn mach_timebase_info(info: *mut [u32; 2]) -> i32;
+        }
+        let mut base = [0u32; 2];
+        // SAFETY: the structure is two 32-bit numbers.
+        unsafe { mach_timebase_info(&mut base) };
+        (base[0].max(1), base[1].max(1))
+    });
+    t as f64 * numer as f64 / denom as f64 / 1e6
 }

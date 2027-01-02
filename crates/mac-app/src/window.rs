@@ -1490,12 +1490,16 @@ fn rest_later() {
 }
 
 /// A second after the last frame the memory that was freed goes back to macOS: the allocator would keep
-/// tens of MB for later.
+/// tens of MB for later. Routine idle calls skip zone scans when little was allocated.
 fn give_back_soon() {
-    give_back_in(1);
+    give_back_inner(1, false);
 }
 
 pub fn give_back_in(seconds: u64) {
+    give_back_inner(seconds, true);
+}
+
+fn give_back_inner(seconds: u64, force: bool) {
     thread_local! {
         static ASKED: Cell<u32> = const { Cell::new(0) };
         static GIVEN: Cell<Option<Instant>> = const { Cell::new(None) };
@@ -1506,11 +1510,48 @@ pub fn give_back_in(seconds: u64) {
     let turn = ASKED.get();
     let Ok(at) = dispatch2::DispatchTime::try_from(std::time::Duration::from_secs(seconds)) else { return };
     let _ = dispatch2::DispatchQueue::main().after(at, move || {
-        if ASKED.get() == turn || GIVEN.get().is_none_or(|t| t.elapsed().as_secs() >= AT_LEAST) {
+        if force || ASKED.get() == turn || GIVEN.get().is_none_or(|t| t.elapsed().as_secs() >= AT_LEAST) {
             GIVEN.set(Some(Instant::now()));
-            crate::memory::give_back();
+            crate::memory::give_back_if_needed(force);
         }
     });
+}
+
+/// Immediately releases idle caches and spare surfaces when macOS reports memory pressure.
+pub fn pressure_relief(view: &PageView) {
+    let s = view.ivars();
+    let still = s.link.borrow().is_none();
+    if let Ok(mut p) = s.painter.try_borrow_mut() {
+        if p.rest(false) {
+            s.res.borrow().rest();
+        }
+    }
+    if still {
+        if let Ok(mut f) = s.frame.try_borrow_mut() {
+            f.rest();
+            s.kept.borrow_mut().1.rest();
+            s.room.take();
+        }
+        if let Ok(mut t) = s.tiles.try_borrow_mut() {
+            t.rest();
+        }
+        if let Ok(mut l) = s.lives.try_borrow_mut() {
+            l.rest();
+        }
+        if let Ok(mut x) = s.veils.try_borrow_mut() {
+            x.rest();
+        }
+        if let Ok(mut sl) = s.slides.try_borrow_mut() {
+            sl.rest();
+        }
+    }
+    if let Some(dark) = s.shown.get() {
+        if let Ok(mut imgs) = s.backdrop_images.try_borrow_mut() {
+            imgs[(!dark) as usize] = None;
+        }
+        *s.warm_backdrop.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+    crate::memory::give_back_if_needed(true);
 }
 
 

@@ -308,9 +308,10 @@ fn an_unexpected_block_is_silent_and_reported() {
     let mut call = |m: &mut mac_core::mixer::Mixer, n: usize| {
         let [l, r] = &mut x;
         m.process(&mut l[..n], &mut r[..n]);
-        l[..n].iter().all(|x| *x == 0.0)
+        l[64.min(n)..n].iter().all(|x| *x == 0.0)
     };
     assert!(!call(&mut m, 512) && desk.misfit().is_none());
+    // Smoothly fades to silence over 64 frames (no hard pop), remainder is exact zero.
     assert!(call(&mut m, 480) && desk.misfit() == Some(480));
     // Of any length, it plays all.
     let (mut m, desk) = mixer(&factory(), 48000.0, 0, None).unwrap();
@@ -319,6 +320,44 @@ fn an_unexpected_block_is_silent_and_reported() {
         call(&mut m, 512);
     }
     assert!(!call(&mut m, 333) && desk.misfit().is_none());
+}
+
+#[test]
+fn process_interleaved_stereo_matches_process_and_fades_misfit() {
+    let rate = 48000.0;
+    let block = 512;
+    let settings = factory();
+    let (mut plain, _) = mixer(&settings, rate, block, None).unwrap();
+    let (mut fast, desk) = mixer(&settings, rate, block, None).unwrap();
+    let input = noise(block * 6);
+    let mut interleaved = vec![0.0f32; block * 2];
+    for chunk in 0..6 {
+        let at = chunk * block..(chunk + 1) * block;
+        let (mut l, mut r) = (input[0][at.clone()].to_vec(), input[1][at.clone()].to_vec());
+        let mut want_peak = 0.0f32;
+        for f in 0..block {
+            interleaved[2 * f] = l[f];
+            interleaved[2 * f + 1] = r[f];
+            want_peak = want_peak.max(l[f].abs()).max(r[f].abs());
+        }
+        plain.process(&mut l, &mut r);
+        COUNTED.set(Some(0));
+        let (got_peak, ol, or) = fast.process_interleaved_stereo(&interleaved, block).expect("fast path");
+        assert_eq!(COUNTED.replace(None), Some(0), "fast path must not allocate or free");
+        assert!((got_peak - want_peak).abs() < 1e-6);
+        assert!(ol.iter().zip(&l).all(|(a, b)| (a - b).abs() < 1e-6));
+        assert!(or.iter().zip(&r).all(|(a, b)| (a - b).abs() < 1e-6));
+    }
+    // Unexpected block length triggers smooth fade-out from last sample to zero (no pop).
+    let odd = vec![0.2f32; 480 * 2];
+    let (_, ol, or) = fast.process_interleaved_stereo(&odd, 480).expect("misfit fade");
+    assert_eq!(desk.misfit(), Some(480));
+    assert_eq!(ol[479], 0.0);
+    assert_eq!(or[479], 0.0);
+    for i in 1..64 {
+        assert!((ol[i] - ol[i - 1]).abs() < 0.05, "misfit left step at {i}");
+        assert!((or[i] - or[i - 1]).abs() < 0.05, "misfit right step at {i}");
+    }
 }
 
 /// Resizing the block size in place with a negative preamp keeps level, continuity and zero allocs

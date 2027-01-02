@@ -30,6 +30,10 @@ struct World {
     mixer: Option<Mixer>,
     calls: u64,
     level: f32,
+    gaps: u64,
+    busy_share: f64,
+    sound_secs: f64,
+    resize_err: Option<String>,
     /// Opened without the permission: must never happen.
     broke_the_rule: bool,
 }
@@ -101,13 +105,17 @@ impl System for Fake {
     }
     fn resize(&mut self, _: &mut Route, block: usize) -> Result<usize, String> {
         let mut w = self.0.borrow_mut();
+        if let Some(e) = w.resize_err.clone() {
+            return Err(e);
+        }
         w.block = Some(block);
         w.resized.push(block);
         Ok(block)
     }
     fn pulse(&mut self, _: &mut Route) -> Pulse {
-        let w = self.0.borrow();
-        Pulse { calls: w.calls, peak: w.level, ..Default::default() }
+        let mut w = self.0.borrow_mut();
+        w.sound_secs += 1.0;
+        Pulse { calls: w.calls, peak: w.level, gaps: w.gaps, busy: w.sound_secs * w.busy_share, sound: w.sound_secs, ..Default::default() }
     }
     fn guard(&mut self, uid: Option<&str>) -> Result<(), String> {
         let mut w = self.0.borrow_mut();
@@ -134,7 +142,7 @@ impl Stage {
     fn new(permission: Permission) -> Stage {
         let world = World {
             permission, asked: 0, output: Ok(device("Speakers", 48000.0)), outputs: vec![device("Speakers", 48000.0), device("Headphones", 44100.0)], playing: false, processes: vec![], capture: None, looks: 0, block: None, refuses: 0, stalls: false, opened: vec![], resized: vec![], open: 0, guarded: None, unguarded: false,
-            mixer: None, calls: 0, level: 0.1, broke_the_rule: false,
+            mixer: None, calls: 0, level: 0.1, gaps: 0, busy_share: 0.0, sound_secs: 0.0, resize_err: None, broke_the_rule: false,
         };
         let world = Rc::new(RefCell::new(world));
         Stage { follow: Follow::new(Fake(world.clone()), Settings::default(), Scope::default().into()), world, now: 0.0, due: None }
@@ -493,4 +501,74 @@ fn shrink_waits_for_effects_ring_out_before_resizing() {
     s.pass(0.5);
     assert_eq!(s.world.borrow().resized, vec![2048, 512]);
     assert_eq!((s.world.borrow().opened.len(), s.world.borrow().open), (1, 1));
+}
+
+#[test]
+fn overload_gaps_step_up_block_in_place_and_restore_after_cooldown() {
+    let mut s = Stage::new(Permission::Granted);
+    let tick = |s: &mut Stage, secs: f64| {
+        for _ in 0..secs as usize {
+            s.world.borrow_mut().calls += 1;
+            s.pass(1.0);
+        }
+    };
+    s.world.borrow_mut().playing = true;
+    s.tell(Event::Enable(true));
+    assert_eq!(s.world.borrow().opened.last().unwrap().1, 512);
+    // First callback must have been seen before fault delta triggers step-up.
+    tick(&mut s, 1.0);
+    // Simulate a real gap (underrun): steps 512 -> 1024 immediately without closing route.
+    s.world.borrow_mut().gaps = 1;
+    tick(&mut s, 1.0);
+    assert_eq!(s.world.borrow().resized, vec![1024]);
+    assert_eq!((s.world.borrow().opened.len(), s.world.borrow().open), (1, 1));
+    // A second gap steps 1024 -> 2048.
+    s.world.borrow_mut().gaps = 2;
+    tick(&mut s, 1.0);
+    assert_eq!(s.world.borrow().resized, vec![1024, 2048]);
+    // After 45 s clean, steps back down 2048 -> 1024.
+    tick(&mut s, 46.0);
+    assert_eq!(s.world.borrow().resized, vec![1024, 2048, 1024]);
+    // After another 45 s clean, steps back down 1024 -> 512.
+    tick(&mut s, 46.0);
+    assert_eq!(s.world.borrow().resized, vec![1024, 2048, 1024, 512]);
+    assert_eq!((s.world.borrow().opened.len(), s.world.borrow().open), (1, 1));
+}
+
+#[test]
+fn resize_failure_is_reported_and_desk_stays_synced() {
+    let mut s = Stage::new(Permission::Granted);
+    let tick = |s: &mut Stage, secs: f64| {
+        for _ in 0..secs as usize {
+            s.world.borrow_mut().calls += 1;
+            s.pass(1.0);
+        }
+    };
+    s.world.borrow_mut().playing = true;
+    s.world.borrow_mut().resize_err = Some("device refused".into());
+    s.tell(Event::Enable(true));
+    s.tell(Event::Settings(Box::new(Settings { background: true, bg_block: 2048, ..Settings::default() })));
+    tick(&mut s, 6.0);
+    assert!(matches!(s.follow.status(s.now), Status::Error(ref e) if e.contains("device refused")));
+    assert_eq!(s.follow.report(s.now).facts.unwrap().block, 512);
+    // Clearing the failure allows the retry after the 5 s backoff and clears the error status.
+    s.world.borrow_mut().resize_err = None;
+    tick(&mut s, 6.0);
+    assert_eq!(s.world.borrow().resized, vec![2048]);
+    assert_eq!(s.follow.report(s.now).facts.unwrap().block, 2048);
+    assert!(matches!(s.follow.status(s.now), Status::Playing { .. }));
+}
+
+#[test]
+fn folding_is_deferred_while_audio_load_is_high() {
+    let mut s = Stage::new(Permission::Granted);
+    s.world.borrow_mut().playing = true;
+    let apo = std::sync::Arc::new(load_apo("Preamp: -6 dB\nFilter 1: ON PK Fc 1000 Hz Gain 4 dB Q 1.0"));
+    s.tell(Event::Settings(Box::new(Settings { apo, ..Settings::default() })));
+    s.tell(Event::Enable(true));
+    // Simulate high callback load (75% CPU): folding must be deferred past CALM_IN_FRONT (4 s).
+    s.world.borrow_mut().busy_share = 0.75;
+    s.pass(6.0);
+    assert!(matches!(s.follow.status(s.now), Status::Playing { .. }));
+    assert_eq!(s.world.borrow().resized, Vec::<usize>::new());
 }

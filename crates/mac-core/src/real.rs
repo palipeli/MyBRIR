@@ -38,6 +38,13 @@ impl Process for Mixer {
         }
         Mixer::process(self, left, right);
     }
+
+    fn process_fast<'a>(&'a mut self, input: &[f32], channels: usize, frames: usize) -> Option<(f32, &'a [f32], &'a [f32])> {
+        if channels != 2 {
+            return None;
+        }
+        self.process_interleaved_stereo(input, frames)
+    }
 }
 
 pub struct Real {
@@ -260,5 +267,6 @@ fn pulse(route: &Route, after: f32) -> Pulse {
     Pulse {
         calls, peak: f32::from_bits(s.peak.swap(0, Relaxed)), delay: [before as f32, after],
         busy: hal::ticks_to_ms(s.ticks.load(Relaxed)) / 1e3, sound: s.frames.load(Relaxed) as f64 / route.rate, gaps: s.gaps.load(Relaxed),
+        underruns: s.underruns.load(Relaxed), overruns: s.overruns.load(Relaxed), reserve: s.reserve.load(Relaxed) as usize,
     }
 }

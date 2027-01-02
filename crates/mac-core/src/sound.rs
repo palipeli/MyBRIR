@@ -295,10 +295,14 @@ impl Program {
         let mut seed = Box::new([0.0; MAX_CHANNELS * MAX_FRAMES]);
         seed.iter_mut().enumerate().for_each(|(i, x)| *x = if i % 7 < 3 { 0.1 } else { -0.05 });
         let mut work = Box::new([0.0; MAX_CHANNELS * MAX_FRAMES]);
-        Ok((0..6).map(|_| {
+        // One warmup pass so caches/branch predictors settle before timing 3 x 50 ms windows (4x smaller spike).
+        work.copy_from_slice(&*seed);
+        engine.process(&mut work, step);
+        let blocks = (self.size.0 as usize / 20).div_ceil(step).max(1);
+        Ok((0..3).map(|_| {
             // SAFETY: a clock of the system.
             let begun = unsafe { clock_gettime_nsec_np(OF_THREAD) };
-            for _ in 0..(self.size.0 as usize / 10).div_ceil(step) {
+            for _ in 0..blocks {
                 // Silence would cost nothing; copy from pre-filled buffer so filling is not timed.
                 work.copy_from_slice(&*seed);
                 engine.process(&mut work, step);

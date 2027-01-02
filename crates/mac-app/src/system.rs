@@ -18,11 +18,17 @@ extern "C" {
 type Observer = (Retained<NSNotificationCenter>, Retained<ProtocolObject<dyn NSObjectProtocol>>);
 
 /// Held as long as the app runs.
-pub struct Observers(Vec<Observer>);
+pub struct Observers {
+    notices: Vec<Observer>,
+    memory: Option<dispatch2::DispatchRetained<dispatch2::DispatchSource>>,
+}
 
 impl Drop for Observers {
     fn drop(&mut self) {
-        for (center, o) in &self.0 {
+        if let Some(source) = self.memory.take() {
+            source.cancel();
+        }
+        for (center, o) in &self.notices {
             // SAFETY: the observers these centers gave us.
             unsafe { center.removeObserver(o.as_ref()) };
         }
@@ -75,7 +81,7 @@ pub fn keep_buttons(window: &Retained<NSWindow>, view: &Retained<PageView>) -> O
         all.push(on(unsafe { NSViewFrameDidChangeNotification }, &v));
     }
     motion(view);
-    Observers(all)
+    Observers { notices: all, memory: None }
 }
 
 /// As "Reduce motion" is set in macOS.
@@ -125,5 +131,22 @@ pub fn observe(window: &Retained<NSWindow>, view: &Retained<PageView>) -> Observ
         on(workspace(), NSWorkspaceWillSleepNotification, Box::new(|| ::page::system(Event::Sleep)));
         on(workspace(), NSWorkspaceDidWakeNotification, Box::new(|| ::page::system(Event::Restarted)));
     }
-    Observers(all)
+    let memory = {
+        use dispatch2::{_dispatch_source_type_memorypressure, dispatch_source_memorypressure_flags_t, DispatchObject, DispatchQueue, DispatchSource};
+        let mask = (dispatch_source_memorypressure_flags_t::DISPATCH_MEMORYPRESSURE_WARN.0
+            | dispatch_source_memorypressure_flags_t::DISPATCH_MEMORYPRESSURE_CRITICAL.0) as usize;
+        // SAFETY: static dispatch source type; main queue posts callbacks on the main thread.
+        let source = unsafe { DispatchSource::new(std::ptr::addr_of!(_dispatch_source_type_memorypressure).cast_mut(), 0, mask, Some(DispatchQueue::main())) };
+        let view = objc2::rc::Weak::from(&**view);
+        let handler = RcBlock::new(move || {
+            if let Some(v) = view.load() {
+                crate::window::pressure_relief(&v);
+            }
+        });
+        // SAFETY: GCD copies the block in `dispatch_source_set_event_handler`.
+        unsafe { source.set_event_handler_with_block(std::ptr::addr_of!(*handler).cast_mut().cast()) };
+        source.resume();
+        Some(source)
+    };
+    Observers { notices: all, memory }
 }

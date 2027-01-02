@@ -93,6 +93,8 @@ struct Free {
     /// Were used before; those in `given` have no memory any more.
     pages: Set,
     given: Set,
+    /// Count of pages in `pages` that have not yet been returned via `madvise(FREE_REUSABLE)`.
+    ungiven: usize,
     /// From here on none was ever used.
     next: usize,
 }
@@ -104,7 +106,9 @@ unsafe impl<T> Sync for Shared<T> {}
 static OF: [AtomicU8; PAGES] = [const { AtomicU8::new(0) }; PAGES];
 static PAGE_OF: Shared<[Page; PAGES]> = Shared(UnsafeCell::new([Page { back: 0, fresh: 0, used: 0 }; PAGES]));
 static KINDS_OF: [Shared<Kind>; KINDS] = [const { Shared(UnsafeCell::new(Kind { lock: 0, room: Set::EMPTY })) }; KINDS];
-static FREE: Shared<Free> = Shared(UnsafeCell::new(Free { lock: 0, pages: Set::EMPTY, given: Set::EMPTY, next: 0 }));
+static FREE: Shared<Free> = Shared(UnsafeCell::new(Free { lock: 0, pages: Set::EMPTY, given: Set::EMPTY, ungiven: 0, next: 0 }));
+/// Relaxed mirror of `FREE.ungiven` for lock-free idle checks in `give_back_if_needed(false)`.
+static UNGIVEN: AtomicUsize = AtomicUsize::new(0);
 /// Where the pages begin; 0 before the first block, `OFF` if all are macOS's.
 static BASE: AtomicUsize = AtomicUsize::new(0);
 const OFF: usize = usize::MAX;
@@ -156,6 +160,9 @@ unsafe fn new_page(base: usize, kind: usize) -> Option<usize> {
             if (*free).given.has(p) {
                 (*free).given.remove(p);
                 madvise((base + p * PAGE) as *mut c_void, PAGE, FREE_REUSE);
+            } else {
+                (*free).ungiven = (*free).ungiven.saturating_sub(1);
+                UNGIVEN.store((*free).ungiven, Relaxed);
             }
             Some(p)
         }
@@ -217,6 +224,8 @@ unsafe fn give(at: *mut u8, from: usize) {
         let free = FREE.0.get();
         os_unfair_lock_lock(&raw mut (*free).lock);
         (*free).pages.add(p);
+        (*free).ungiven += 1;
+        UNGIVEN.store((*free).ungiven, Relaxed);
         os_unfair_lock_unlock(&raw mut (*free).lock);
     } else {
         *(at as *mut u16) = page.back;
@@ -234,32 +243,47 @@ fn kind(l: &Layout) -> Option<usize> {
 
 /// Gives the memory of empty pages back to macOS, and tells its own allocator to do the same.
 pub fn give_back() {
+    give_back_if_needed(true);
+}
+
+/// Fast-path variant for routine idle ticks: skips `malloc_zone_pressure_relief` when `< 1 MB`
+/// of large allocations occurred and skips locking/scanning `FREE` when `UNGIVEN == 0`.
+pub fn give_back_if_needed(force: bool) {
     extern "C" {
         fn malloc_zone_pressure_relief(zone: *mut c_void, goal: usize) -> usize;
     }
-    LARGE.store(0, Relaxed);
-    // SAFETY: no zone and no goal: as much as there is, in all of them.
-    unsafe { malloc_zone_pressure_relief(null_mut(), 0) };
+    if force || worked() {
+        LARGE.store(0, Relaxed);
+        // SAFETY: no zone and no goal: as much as there is, in all of them.
+        unsafe { malloc_zone_pressure_relief(null_mut(), 0) };
+    }
     let base = BASE.load(Relaxed);
     if base == 0 || base == OFF {
+        return;
+    }
+    if !force && UNGIVEN.load(Relaxed) == 0 {
         return;
     }
     // SAFETY: with the lock of the pages that are nobody's.
     unsafe {
         let free = FREE.0.get();
         os_unfair_lock_lock(&raw mut (*free).lock);
-        let mut p = 0;
-        while p < (*free).next {
-            let from = p;
-            while p < (*free).next && (*free).pages.has(p) && !(*free).given.has(p) {
-                (*free).given.add(p);
-                p += 1;
+        if (*free).ungiven > 0 {
+            let mut p = 0;
+            while p < (*free).next && (*free).ungiven > 0 {
+                let from = p;
+                while p < (*free).next && (*free).pages.has(p) && !(*free).given.has(p) {
+                    (*free).given.add(p);
+                    (*free).ungiven -= 1;
+                    p += 1;
+                }
+                if p > from {
+                    madvise((base + from * PAGE) as *mut c_void, (p - from) * PAGE, FREE_REUSABLE);
+                } else {
+                    p += 1;
+                }
             }
-            if p > from {
-                madvise((base + from * PAGE) as *mut c_void, (p - from) * PAGE, FREE_REUSABLE);
-            } else {
-                p += 1;
-            }
+            UNGIVEN.store((*free).ungiven, Relaxed);
         }
         os_unfair_lock_unlock(&raw mut (*free).lock);
     }

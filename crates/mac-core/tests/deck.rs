@@ -108,3 +108,27 @@ fn a_service_opens_for_it_and_rests_after_it() {
     soon("ended", || deck.ended());
     soon("rests", || service.report().status == Status::Idle);
 }
+
+#[test]
+fn repeat_stops_if_seek_returns_no_frames() {
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+    struct EmptyAfterSeek(Arc<AtomicUsize>);
+    impl mac_core::deck::Track for EmptyAfterSeek {
+        fn seconds(&self) -> f64 { 1.0 }
+        fn set_rate(&mut self, _: f64) -> Result<(), String> { Ok(()) }
+        fn seek(&mut self, _: f64) -> Result<(), String> { Ok(()) }
+        fn read(&mut self, _: &mut [f32]) -> Result<usize, String> {
+            self.0.fetch_add(1, Relaxed);
+            Ok(0)
+        }
+    }
+    let reads = Arc::new(AtomicUsize::new(0));
+    let deck = Deck::new();
+    deck.put(Box::new(EmptyAfterSeek(reads.clone()))).unwrap();
+    let (m, _) = mixer(&plain(), 48000.0, 512, None).unwrap();
+    let _feed = deck.feed(48000.0, m);
+    deck.repeat(true);
+    deck.play();
+    std::thread::sleep(Duration::from_millis(80));
+    assert!(reads.load(Relaxed) <= 2, "must not spin on empty repeating track: {} reads", reads.load(Relaxed));
+}

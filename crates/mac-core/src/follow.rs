@@ -91,6 +91,11 @@ pub struct Pulse {
     pub sound: f64,
     /// Calls so far that came too late or had no sound to take.
     pub gaps: u64,
+    /// Split-queue underruns (output starved) and overruns (tap dropped a buffer).
+    pub underruns: u64,
+    pub overruns: u64,
+    /// Current adaptive split-queue reserve, in frames.
+    pub reserve: usize,
 }
 
 /// About the open route, for whoever wants details.
@@ -208,6 +213,18 @@ struct Open<R> {
     last_peak: f32,
     /// `busy`, `sound` and `gaps` as they were told last.
     work: (f64, f64, u64),
+    /// `(gaps, underruns, overruns)` seen on the last pulse.
+    last_faults: (u64, u64, u64),
+    /// Most recent callback CPU share (`busy / sound`).
+    recent_load: f32,
+    /// Timestamp of most recent fault (defers folding under load).
+    last_gap_at: Option<f64>,
+    /// Gap-triggered in-place block-size protection (`512 -> 1024 -> 2048`), `None` when clean.
+    protect_block: Option<usize>,
+    /// When faults stopped while `protect_block` is active.
+    protect_calm_since: Option<f64>,
+    /// Do not retry a failed `System::resize` before this timestamp.
+    resize_retry_at: f64,
 }
 
 pub struct Follow<S: System> {
@@ -272,6 +289,32 @@ const LOOK_OFTEN: f64 = 0.1;
 const LOOK: f64 = 2.0;
 /// While hidden and actively playing, poll less often (Core Audio `Watch` still pushes notices immediately).
 const LOOK_BG: f64 = 5.0;
+/// Clean seconds required before stepping gap-triggered `protect_block` back down one notch.
+const PROTECT_COOLDOWN: f64 = 45.0;
+/// Seconds after a fault before allowing `Desk::rest()` (folding) to run.
+const FOLD_GAP_COOL: f64 = 10.0;
+/// Callback CPU share above which `Desk::rest()` is deferred to avoid doubling RT load.
+const FOLD_MAX_LOAD: f32 = 0.50;
+/// Backoff before retrying a failed `System::resize`.
+const RESIZE_RETRY: f64 = 5.0;
+
+fn step_up_block(current: usize) -> Option<usize> {
+    match current {
+        ..=511 => Some(512),
+        512..=1023 => Some(1024),
+        1024..=2047 => Some(2048),
+        _ => None,
+    }
+}
+
+fn step_down_block(current: usize, floor: usize) -> Option<usize> {
+    let next = match current {
+        1025.. => 1024,
+        513..=1024 => 512,
+        _ => return None,
+    };
+    (next > floor).then_some(next)
+}
 
 impl<S: System> Follow<S> {
     /// `scope` sees all that is played.
@@ -433,6 +476,11 @@ impl<S: System> Follow<S> {
         }
     }
 
+    fn effective_block(&self) -> usize {
+        let base = self.desired_block();
+        self.open.as_ref().and_then(|o| o.protect_block).map_or(base, |p| p.max(base))
+    }
+
     fn settle(&mut self, now: f64) -> Option<f64> {
         if !self.enabled || self.asleep || self.system.permission() != Permission::Granted {
             self.close();
@@ -459,25 +507,44 @@ impl<S: System> Follow<S> {
                 }
             }
         }
-        // Power efficiency: resize open route in place between foreground and background block sizes
+        // Power efficiency & gap-triggered overload protection: resize open route in place
         // without dropping the tap or unmuting tapped apps.
         let mut shrink_wait = None;
-        let want = self.desired_block();
+        let want = self.effective_block();
         if let Some(o) = &mut self.open {
-            if o.requested_block != want {
+            let protect_grow = o.protect_block.is_some_and(|p| p >= want && p > o.requested_block);
+            if o.requested_block != want && now >= o.resize_retry_at {
                 if want > o.requested_block {
-                    let due = *self.bg_due.get_or_insert(now + BG_WAIT);
-                    let quiet_due = due - (BG_WAIT - BG_QUIET_WAIT);
-                    let ready = now >= due || (now >= quiet_due && o.last_peak < QUIET_PEAK);
+                    let ready = if protect_grow {
+                        // Emergency gap-triggered step-up applies immediately (actively reduces DSP CPU).
+                        self.bg_due = None;
+                        true
+                    } else {
+                        let due = *self.bg_due.get_or_insert(now + BG_WAIT);
+                        let quiet_due = due - (BG_WAIT - BG_QUIET_WAIT);
+                        now >= due || (now >= quiet_due && o.last_peak < QUIET_PEAK)
+                    };
                     if ready && o.desk.ready_for_block(want) {
                         self.bg_due = None;
                         match self.system.resize(&mut o.route, want) {
                             Ok(actual) => {
                                 o.block = actual;
-                                o.requested_block = want;
+                                o.requested_block = if actual.is_power_of_two() && actual <= briq::MAX_FRAMES { want } else { actual };
+                                if o.desk.block() != actual {
+                                    match o.desk.reblock(&self.settings, actual) {
+                                        Ok(true) => {}
+                                        Ok(false) => return Some(0.02),
+                                        Err(e) => self.chain_error = Some(e),
+                                    }
+                                }
+                                self.error = None;
                             }
-                            Err(_) => {
-                                o.requested_block = want;
+                            Err(e) => {
+                                self.error = Some(e);
+                                o.resize_retry_at = now + RESIZE_RETRY;
+                                o.requested_block = o.block;
+                                // Grace period already elapsed; retry right after backoff expires.
+                                self.bg_due = Some(now + RESIZE_RETRY);
                             }
                         }
                     }
@@ -494,17 +561,35 @@ impl<S: System> Follow<S> {
                         match self.system.resize(&mut o.route, want) {
                             Ok(actual) => {
                                 o.block = actual;
-                                o.requested_block = want;
+                                o.requested_block = if actual.is_power_of_two() && actual <= briq::MAX_FRAMES { want } else { actual };
+                                if o.desk.block() != actual {
+                                    match o.desk.reblock(&self.settings, actual) {
+                                        Ok(true) => {}
+                                        Ok(false) => return Some(0.02),
+                                        Err(e) => self.chain_error = Some(e),
+                                    }
+                                }
+                                self.error = None;
                             }
-                            Err(_) => {
-                                o.requested_block = want;
+                            Err(e) => {
+                                self.error = Some(e);
+                                o.resize_retry_at = now + RESIZE_RETRY;
+                                o.requested_block = o.block;
+                                // Re-sync desk back to the actual hardware block size so they never disagree.
+                                if o.desk.block() != o.block {
+                                    match o.desk.reblock(&self.settings, o.block) {
+                                        Ok(true) => {}
+                                        Ok(false) => return Some(0.02),
+                                        Err(re) => self.chain_error = Some(re),
+                                    }
+                                }
                             }
                         }
                     } else {
                         shrink_wait = Some(0.05);
                     }
                 }
-            } else {
+            } else if o.requested_block == want {
                 self.bg_due = None;
             }
             if o.requested_block == want && o.desk.block() != o.block && self.forced.is_none() {
@@ -521,7 +606,14 @@ impl<S: System> Follow<S> {
             (next - now).max(0.01)
         }).or(shrink_wait);
         // Folded until the next change, which unfolds them by itself.
+        // Defer folding while audio is under pressure so crossfading does not double RT DSP CPU.
         if let Some(o) = self.open.as_mut().filter(|o| !self.pending && o.desk.restless()) {
+            let under_pressure = o.recent_load > FOLD_MAX_LOAD || o.last_gap_at.is_some_and(|t| now - t < FOLD_GAP_COOL);
+            if under_pressure {
+                self.calm = now + 5.0;
+                let look = if self.settings.background && o.quiet.is_none() { LOOK_BG } else { 1.0 };
+                return Some(bg_wait.map_or(look, |w| look.min(w)));
+            }
             if now < self.calm {
                 // Not longer than the usual look at what plays, nor past a pending block switch.
                 let wait = (self.calm - now).clamp(0.01, 1.0);
@@ -562,8 +654,30 @@ impl<S: System> Follow<S> {
         let (busy, sound) = (pulse.busy - o.work.0, pulse.sound - o.work.1);
         // Less says little.
         if sound > 0.5 {
-            self.scope.worked((busy / sound) as f32, (pulse.gaps - o.work.2) as u32);
+            let load = (busy / sound) as f32;
+            o.recent_load = load;
+            self.scope.worked(load, (pulse.gaps - o.work.2) as u32);
             o.work = (pulse.busy, pulse.sound, pulse.gaps);
+        }
+        // Gap-triggered in-place overload protection (zero cost when clean).
+        let faults = (pulse.gaps, pulse.underruns, pulse.overruns);
+        let saw_fault = o.calls > 0 && (faults.0 > o.last_faults.0 || faults.1 > o.last_faults.1 || faults.2 > o.last_faults.2);
+        o.last_faults = faults;
+        if saw_fault {
+            o.last_gap_at = Some(now);
+            o.protect_calm_since = None;
+            let floor = if self.settings.background && self.settings.bg_block > self.block { self.settings.bg_block } else { self.block };
+            let current = o.protect_block.unwrap_or(o.block).max(floor);
+            if let Some(next) = step_up_block(current) {
+                o.protect_block = Some(next);
+            }
+        } else if let Some(pb) = o.protect_block {
+            let calm_since = *o.protect_calm_since.get_or_insert(now);
+            if now - calm_since >= PROTECT_COOLDOWN {
+                let floor = if self.settings.background && self.settings.bg_block > self.block { self.settings.bg_block } else { self.block };
+                o.protect_block = step_down_block(pb, floor);
+                o.protect_calm_since = o.protect_block.map(|_| now);
+            }
         }
         if self.system.outdated(&o.route, &self.capture.apps) {
             // At once: it would be heard by itself until then, or be heard here although it is left out.
@@ -619,7 +733,10 @@ impl<S: System> Follow<S> {
         });
         match (route, made) {
             (Ok(route), Some(desk)) => {
-                self.open = Some(Open { route, desk, output, calls: 0, block: frames, requested_block: open_block, delay: [0.0; 2], alive: now, heard: now, quiet: None, last_peak: 0.0, work: (0.0, 0.0, 0) });
+                self.open = Some(Open {
+                    route, desk, output, calls: 0, block: frames, requested_block: open_block, delay: [0.0; 2], alive: now, heard: now, quiet: None, last_peak: 0.0, work: (0.0, 0.0, 0),
+                    last_faults: (0, 0, 0), recent_load: 0.0, last_gap_at: None, protect_block: None, protect_calm_since: None, resize_retry_at: 0.0,
+                });
                 (self.error, self.pending, self.chain_error) = (None, false, chain_error);
                 self.calm = now + self.calm();
                 self.failures = 0;

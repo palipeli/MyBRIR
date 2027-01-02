@@ -163,8 +163,8 @@ impl Service {
                     }
                     let until = due.into_iter().chain(noticed.then_some(gate)).reduce(f64::min);
                     inbox = match until {
-                        None => shared.wake.wait(inbox).unwrap(),
-                        Some(t) => shared.wake.wait_timeout(inbox, Duration::from_secs_f64((t - now).max(0.0))).unwrap().0,
+                        Some(t) if (t - now).is_finite() => shared.wake.wait_timeout(inbox, Duration::from_secs_f64((t - now).max(0.0))).unwrap().0,
+                        _ => shared.wake.wait(inbox).unwrap(),
                     };
                 };
                 drop(inbox);
