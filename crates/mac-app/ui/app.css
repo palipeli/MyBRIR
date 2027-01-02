@@ -45,6 +45,9 @@ html, body { overflow: hidden; }
    sight. Not `.workspace`, whose menus have to reach out of it. */
 #graphLegend, .drawer-body, .set-body, .fx-list, .sur-card, .overflow-y-auto, #roomList, #eqDotTypeMenu, #liveRoutingPanel, #settingsLicenceText,
 #mushraStudioSection>.bar+div, .spatial-details>.lg-subcard { isolation: isolate; }
+/* Keep the graph filter context menu compact (auto abspos with w-full buttons stretches across the plot). */
+#eqDotTypeMenu { width: 176px; }
+#eqDotTypeMenu button { transition: none !important; }
 /* The window has no title bar: macOS's own buttons lie in the row at the top (`place_buttons` in
    window.rs), in the corner. Not in full screen, where they are gone. */
 @media (min-width: 1024px) {

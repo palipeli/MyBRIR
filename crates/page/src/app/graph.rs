@@ -41,6 +41,7 @@ thread_local! {
     static LAST_CURSOR: Cell<&'static str> = const { Cell::new("") };
     static TOOLTIP_SHOWN: Cell<bool> = const { Cell::new(false) };
     static LAST_HOVER: Cell<(i32, i32, i32)> = const { Cell::new((-2, -1, -1)) };
+    static MENU_HIT: RefCell<Option<J>> = const { RefCell::new(None) };
 }
 
 pub fn render() {
@@ -149,6 +150,7 @@ fn make_shelf(p: &J, band: usize, kind: &J) {
 }
 
 fn close_menu() {
+    MENU_HIT.set(None);
     id("eqDotTypeMenu").class("hidden", true);
 }
 
@@ -168,28 +170,12 @@ fn open_menu(hit: J, x: f64, y: f64, plot: Plot) {
     }).collect();
     html += r#"<button type="button" data-filter-delete class="w-full px-2.5 py-1.5 rounded-xl text-left text-rose-300 hover:bg-white/10 border border-transparent">Delete</button>"#;
     list.set("innerHTML", html);
-    list.set("onclick", function(move |[e, ..]| {
-        e.call("stopPropagation", &[]);
-        let button = e.get("target").call("closest", args!["button"]);
-        let kind = button.at("dataset.filterType");
-        if button.at("dataset.filterDelete").some() {
-            delete(&hit);
-        } else if let (true, Some((p, stage, band))) = (kind.truthy(), band_params(&hit)) {
-            p.set(&format!("t{band}"), &kind);
-            if let Some(h) = hovered().filter(|h| h.get("stageIdx") == hit.get("stageIdx") && h.get("bandIdx") == hit.get("bandIdx")) {
-                h.set("t0", &kind);
-            }
-            sync_row(stage, band);
-            calc::recalculate(false);
-            close_menu();
-        }
-        DONE
-    }));
+    MENU_HIT.set(Some(hit));
     menu.class("hidden", false);
     let place = |at: f64, room: f64, size: f64| format!("{}px", (at + 8.0).min(room - size - 8.0).max(8.0));
     let style = menu.get("style");
-    style.set("left", place(x, plot.width, menu.get("offsetWidth").or(180.into()).num()));
-    style.set("top", place(y, plot.height, menu.get("offsetHeight").or(260.into()).num()));
+    style.set("left", place(x, plot.width, menu.get("offsetWidth").or(176.0.into()).num()));
+    style.set("top", place(y, plot.height, menu.get("offsetHeight").or(300.0.into()).num()));
 }
 
 fn pointer_down(e: J) {
@@ -554,6 +540,26 @@ pub fn init() {
         match plot.hit(e.f64("clientX") - plot.left, e.f64("clientY") - plot.top) {
             Some(node) => delete(&node),
             None => reset_view(),
+        }
+    });
+    id("eqDotTypeMenuList").on("click", |e| {
+        e.call("stopPropagation", &[]);
+        let button = e.get("target").call("closest", args!["button"]);
+        if !button.some() {
+            return;
+        }
+        let Some(hit) = MENU_HIT.with_borrow(Clone::clone) else { return };
+        let kind = button.at("dataset.filterType");
+        if button.at("dataset.filterDelete").some() {
+            delete(&hit);
+        } else if let (true, Some((p, stage, band))) = (kind.truthy(), band_params(&hit)) {
+            p.set(&format!("t{band}"), &kind);
+            if let Some(h) = hovered().filter(|h| h.get("stageIdx") == hit.get("stageIdx") && h.get("bandIdx") == hit.get("bandIdx")) {
+                h.set("t0", &kind);
+            }
+            sync_row(stage, band);
+            calc::recalculate(false);
+            close_menu();
         }
     });
     doc().on("pointerdown", move |e| {

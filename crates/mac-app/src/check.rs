@@ -1421,6 +1421,8 @@ pub fn real(view: &PageView, kind: NSEventType, at: (f64, f64)) {
         NSEventType::LeftMouseDown => view.mouseDown(&e),
         NSEventType::LeftMouseUp => view.mouseUp(&e),
         NSEventType::LeftMouseDragged => view.mouseDragged(&e),
+        NSEventType::RightMouseDown => view.rightMouseDown(&e),
+        NSEventType::RightMouseUp => view.rightMouseUp(&e),
         _ => view.mouseMoved(&e),
     }
 }
@@ -1615,6 +1617,9 @@ pub fn run(app: &NSApplication, view: &PageView, dir: &str, other: &Simulated) {
     }
     if std::env::var("MYBRIR_PART").as_deref() == Ok("menubar") {
         return crate::menu_check::menubar(app, view, dir, other, &check);
+    }
+    if std::env::var("MYBRIR_PART").as_deref() == Ok("eqmenu") {
+        return eqmenu(app, view, &check);
     }
     // The target's own case and nothing before it: live sound, graph and meters shown.
     // `LIVE=open`, `hidden` or `capture`: only that, and for 6 seconds; `ROOM=1`: with the reference room.
@@ -3071,4 +3076,68 @@ fn spatial(app: &NSApplication, view: &PageView, dir: &str, part: &dyn Fn(&str, 
     check(lists() == before, "the empty playlist is deleted without a question".into());
     ::page::end();
     page(view, || ::page::listen(false));
+}
+
+fn eqmenu(app: &NSApplication, view: &PageView, check: &dyn Fn(bool, String)) {
+    use objc2_app_kit::NSEventType as E;
+    let _ = std::fs::create_dir_all("/tmp/mybrir-043b");
+    wait(app, 0.5);
+    let (left, top) = place(view, "frCanvas", 0.0, 0.0);
+    let (right, bottom) = place(view, "frCanvas", 1.0, 1.0);
+    let x = |f: f64| left + 54.0 + (right - left - 74.0) * (f / 20.0).log10() / 3.0;
+    let y = |db: f64| top + 28.0 + (bottom - top - 64.0) * (30.0 - db) / 60.0;
+    let band = || page(view, || {
+        let p = webish::dom::window().get("state").get("preset").get("pipeline").get("5").get("parameters");
+        (p.get("e0").is_truthy(), p.get("t0").text(), p.get("f0").number(), p.get("g0").number())
+    });
+    let menu_open = || page(view, || !id("eqDotTypeMenu").get("classList").call("contains", &["hidden".into()]).unwrap_or_default().is_truthy());
+    let menu_width = || page(view, || id("eqDotTypeMenu").call("getBoundingClientRect", &[]).unwrap_or_default().get("width").number());
+    let click_sel = |sel: &str| {
+        let pt = page(view, || {
+            let el = webish::dom::document().call("querySelector", &[sel.into()]).unwrap_or_default();
+            let r = el.call("getBoundingClientRect", &[]).unwrap_or_default();
+            (r.get("left").number() + r.get("width").number() * 0.5, r.get("top").number() + r.get("height").number() * 0.5)
+        });
+        real(view, E::LeftMouseDown, pt);
+        real(view, E::LeftMouseUp, pt);
+        view.run();
+        wait(app, 0.25);
+    };
+
+    let (e_init, t_init, f, g) = band();
+    check(e_init && f > 0.0, format!("band 0 starts enabled: e={e_init} t={t_init} f={f} g={g}"));
+    // Use real right-click on the active EQ handle.
+    real(view, E::RightMouseDown, (x(f), y(g)));
+    real(view, E::RightMouseUp, (x(f), y(g)));
+    view.run();
+    wait(app, 0.25);
+    let open = menu_open();
+    let w = menu_width();
+    check(open, "right-clicking EQ handle opens #eqDotTypeMenu".into());
+    check((160.0..=190.0).contains(&w), format!("#eqDotTypeMenu width is compact: {w:.1} px (expected ~176 px)"));
+    shot(view, "/tmp/mybrir-043b/eqmenu-dark.png");
+
+    // Light theme screenshot for visual verification.
+    page(view, || webish::dom::document().get("documentElement").call("setAttribute", &["data-theme".into(), "light".into()]).ok());
+    view.run();
+    wait(app, 0.25);
+    shot(view, "/tmp/mybrir-043b/eqmenu-light.png");
+    page(view, || webish::dom::document().get("documentElement").call("setAttribute", &["data-theme".into(), "dark".into()]).ok());
+    view.run();
+    wait(app, 0.2);
+
+    // Click High shelf (`hs`).
+    click_sel(r#"#eqDotTypeMenuList [data-filter-type="hs"]"#);
+    let (e_hs, t_hs, _, _) = band();
+    check(!menu_open() && e_hs && t_hs == "hs", format!("clicking High shelf updates type and closes menu: open={} e={e_hs} t={t_hs}", menu_open()));
+
+    // Re-open and click Delete.
+    real(view, E::RightMouseDown, (x(f), y(g)));
+    real(view, E::RightMouseUp, (x(f), y(g)));
+    view.run();
+    wait(app, 0.25);
+    check(menu_open(), "right-clicking EQ handle re-opens #eqDotTypeMenu".into());
+    click_sel("#eqDotTypeMenuList [data-filter-delete]");
+    let (e_del, _, _, g_del) = band();
+    check(!menu_open() && !e_del && g_del == 0.0, format!("clicking Delete disables band 0 and resets gain: open={} e={e_del} g={g_del}", menu_open()));
 }
