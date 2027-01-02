@@ -1634,6 +1634,15 @@ impl PageView {
         crate::tiles::empty_old(off);
         *s.backdrop_images.borrow_mut() = [None, None];
         *s.warm_backdrop.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        s.kept.borrow_mut().1.forget();
+        if off {
+            CATransaction::begin();
+            CATransaction::setDisableActions(true);
+            // SAFETY: clearing layer contents when the window is hidden/closed.
+            unsafe { s.picture.setContents(None) };
+            CATransaction::commit();
+            s.shown.set(None);
+        }
         s.frame.take();
         s.room.take();
         if s.painter.borrow_mut().rest(true) {
@@ -1654,6 +1663,11 @@ impl PageView {
             // It goes in the moment in which the large one is there.
             if let Some(small) = s.small.take() {
                 s.painter.borrow_mut().remove(small);
+            }
+            if s.shown.get().is_none() {
+                let dark = s.size.get().dark;
+                s.shown.set(Some(dark));
+                s.backdrop(dark);
             }
             self.refresh();
         }
