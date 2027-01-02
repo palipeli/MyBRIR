@@ -438,3 +438,20 @@ fn tells_what_there_is_only_while_somebody_looks() {
     s.pass(5.0);
     assert_eq!((s.world.borrow().looks, s.world.borrow().opened.len()), (looks, 0));
 }
+
+#[test]
+fn power_efficiency_switches_background_block_after_grace() {
+    let mut s = Stage::new(Permission::Granted);
+    s.world.borrow_mut().playing = true;
+    s.tell(Event::Enable(true));
+    assert_eq!(s.world.borrow().opened.last().unwrap().1, 512);
+    // Background mode with 2048-frame buffer: waits 5 s grace period before reopening.
+    s.tell(Event::Settings(Box::new(Settings { background: true, bg_block: 2048, ..Settings::default() })));
+    s.pass(3.0);
+    assert_eq!(s.world.borrow().opened.last().unwrap().1, 512);
+    s.pass(3.0);
+    assert_eq!(s.world.borrow().opened.last().unwrap().1, 2048);
+    // Returning to foreground restores 512 immediately.
+    s.tell(Event::Settings(Box::new(Settings { background: false, bg_block: 2048, ..Settings::default() })));
+    assert_eq!(s.world.borrow().opened.last().unwrap().1, 512);
+}

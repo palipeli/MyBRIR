@@ -15,7 +15,66 @@
 use std::sync::Arc;
 use wide::f32x4;
 
-use crate::fft::{self, Spectra, Twiddles, V};
+#[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+use crate::fft::Twiddles;
+use crate::fft::{self, Spectra, V};
+
+/// Shared Accelerate vDSP complex FFT setup on Apple silicon macOS.
+/// Zero allocations, locks, or waits during `forward`/`inverse`.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+struct Vdsp {
+    setup: *mut core::ffi::c_void,
+    max_log2n: usize,
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+// SAFETY: FFTSetup is immutable after creation and thread-safe for concurrent execution.
+unsafe impl Send for Vdsp {}
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+unsafe impl Sync for Vdsp {}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[repr(C)]
+struct DSPSplitComplex {
+    realp: *mut f32,
+    imagp: *mut f32,
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[link(name = "Accelerate", kind = "framework")]
+extern "C" {
+    fn vDSP_create_fftsetup(log2n: usize, radix: i32) -> *mut core::ffi::c_void;
+    fn vDSP_destroy_fftsetup(setup: *mut core::ffi::c_void);
+    fn vDSP_fft_zip(setup: *const core::ffi::c_void, c: *const DSPSplitComplex, stride: isize, log2n: usize, dir: i32);
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+impl Vdsp {
+    fn new(max_n: usize) -> Vdsp {
+        let max_log2n = max_n.next_power_of_two().trailing_zeros() as usize;
+        // SAFETY: radix 0 selects radix-2.
+        let setup = unsafe { vDSP_create_fftsetup(max_log2n.max(4), 0) };
+        assert!(!setup.is_null(), "vDSP_create_fftsetup failed");
+        Vdsp { setup, max_log2n }
+    }
+
+    #[inline(always)]
+    fn fft(&self, re: &mut [f32], im: &mut [f32], dir: i32) {
+        let log2n = re.len().trailing_zeros() as usize;
+        debug_assert!(re.len().is_power_of_two() && re.len() == im.len() && log2n <= self.max_log2n);
+        let split = DSPSplitComplex { realp: re.as_mut_ptr(), imagp: im.as_mut_ptr() };
+        // SAFETY: pointers are valid for `re.len()` floats; `setup` covers `log2n`.
+        unsafe { vDSP_fft_zip(self.setup, &split, 1, log2n, dir) };
+    }
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+impl Drop for Vdsp {
+    fn drop(&mut self) {
+        // SAFETY: created by `vDSP_create_fftsetup`.
+        unsafe { vDSP_destroy_fftsetup(self.setup) };
+    }
+}
 
 pub const DIRECT_HEAD: usize = 128;
 pub const MAX_BLOCK: usize = 16384;
@@ -65,6 +124,9 @@ struct Stage {
     partitions: usize,
     /// FFT size, twice the block.
     n: usize,
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    twiddles: Arc<Vdsp>,
+    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
     twiddles: Arc<Twiddles>,
     spectra: Spectra,
     counter: usize,
@@ -73,9 +135,25 @@ struct Stage {
 
 /// For the transforms of any stage: Z and then the sums of A Z, and those of C Z. All stages share it, for memory that was not used
 /// since the thread slept is far away.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+type Scratch = [Vec<f32>; 4];
+#[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
 type Scratch = [Vec<V>; 2];
 
 impl Stage {
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    fn new(step: Step, twiddles: Arc<Vdsp>, paths: &[Path], ir: &[f32], ir_frames: usize) -> Stage {
+        let Step { block, offset, partitions, full } = step;
+        let all: Vec<_> = (0..partitions).map(|p| {
+            let (from, to) = ((offset + p * block).min(ir_frames), (offset + (p + 1) * block).min(ir_frames));
+            let mut out = vec![[fft::zero(); 4]; block / 2];
+            paths.iter().for_each(|path| add_ir_vdsp(&mut out, path, &ir[path.ir_channel * ir_frames..][from..to], &twiddles));
+            out
+        }).collect();
+        Stage { block, offset, partitions, n: 2 * block, twiddles, spectra: Spectra::new(&all, full), counter: 0, block_index: 0 }
+    }
+
+    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
     fn new(step: Step, twiddles: Arc<Twiddles>, paths: &[Path], ir: &[f32], ir_frames: usize) -> Stage {
         let Step { block, offset, partitions, full } = step;
         let all: Vec<_> = (0..partitions).map(|p| {
@@ -100,10 +178,21 @@ impl Stage {
     /// zero window) instead of transforming, and advance the block counter
     /// so slot rotation and ring-write positions stay aligned.
     fn skip_run(&mut self, work: &mut Scratch) {
-        let size = fft::vectors(self.n);
-        let [z, c] = work;
-        z[..size].fill(fft::zero());
-        fft::products(&mut z[..size], &mut c[..size], &mut self.spectra);
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        {
+            let n = self.n;
+            let [re, im, c_re, c_im] = work;
+            re[..n].fill(0.0);
+            im[..n].fill(0.0);
+            fft::products_split(&mut re[..n], &mut im[..n], &mut c_re[..n], &mut c_im[..n], &mut self.spectra);
+        }
+        #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+        {
+            let size = fft::vectors(self.n);
+            let [z, c] = work;
+            z[..size].fill(fft::zero());
+            fft::products(&mut z[..size], &mut c[..size], &mut self.spectra);
+        }
         self.block_index += 1;
     }
 
@@ -111,31 +200,76 @@ impl Stage {
     /// `hist` holds at least the last n input samples per input channel (ring, a power of two),
     /// `end` is the number of samples received so far, `out` is the output ring.
     fn run(&mut self, hist: &[Vec<f32>; 2], end: u64, out: &mut [Vec<f32>; 2], latency: usize, work: &mut Scratch) {
-        let (b, n, size) = (self.block, self.n, fft::vectors(self.n));
-        let [z, c] = work;
-        let (z, c) = (&mut z[..size], &mut c[..size]);
+        let (b, n) = (self.block, self.n);
         // The last n input samples.
         let from = (end.wrapping_sub(n as u64) as usize) & (hist[0].len() - 1);
         let first = n.min(hist[0].len() - from);
-        for (to, at, len) in [(0, from, first), (first, 0, n - first)] {
-            fft::load(z, to / 4, &hist[0][at..at + len], &hist[1][at..at + len]);
-        }
-        fft::forward(z, &self.twiddles);
-        fft::products(z, c, &mut self.spectra);
-        fft::add_mirrored(z, c);
-        fft::inverse(z, &self.twiddles);
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        {
+            let [re, im, c_re, c_im] = work;
+            let (re, im, c_re, c_im) = (&mut re[..n], &mut im[..n], &mut c_re[..n], &mut c_im[..n]);
+            for (to, at, len) in [(0, from, first), (first, 0, n - first)] {
+                re[to..to + len].copy_from_slice(&hist[0][at..at + len]);
+                im[to..to + len].copy_from_slice(&hist[1][at..at + len]);
+            }
+            self.twiddles.fft(re, im, 1);
+            fft::products_split(re, im, c_re, c_im, &mut self.spectra);
+            fft::add_mirrored_split(re, im, c_re, c_im);
+            self.twiddles.fft(re, im, -1);
 
-        let start = ((self.block_index as usize) * b + self.offset + latency) & (out[0].len() - 1);
-        let first = b.min(out[0].len() - start);
-        let [left, right] = out;
-        for (from, at, len) in [(0, start, first), (first, 0, b - first)] {
-            fft::unload(z, (b + from) / 4, &mut left[at..at + len], &mut right[at..at + len]);
+            let start = ((self.block_index as usize) * b + self.offset + latency) & (out[0].len() - 1);
+            let first = b.min(out[0].len() - start);
+            let [left, right] = out;
+            for (from, at, len) in [(0, start, first), (first, 0, b - first)] {
+                fft::unload_split(&re[b + from..b + from + len], &im[b + from..b + from + len], &mut left[at..at + len], &mut right[at..at + len]);
+            }
+        }
+        #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+        {
+            let size = fft::vectors(self.n);
+            let [z, c] = work;
+            let (z, c) = (&mut z[..size], &mut c[..size]);
+            for (to, at, len) in [(0, from, first), (first, 0, n - first)] {
+                fft::load(z, to / 4, &hist[0][at..at + len], &hist[1][at..at + len]);
+            }
+            fft::forward(z, &self.twiddles);
+            fft::products(z, c, &mut self.spectra);
+            fft::add_mirrored(z, c);
+            fft::inverse(z, &self.twiddles);
+
+            let start = ((self.block_index as usize) * b + self.offset + latency) & (out[0].len() - 1);
+            let first = b.min(out[0].len() - start);
+            let [left, right] = out;
+            for (from, at, len) in [(0, start, first), (first, 0, b - first)] {
+                fft::unload(z, (b + from) / 4, &mut left[at..at + len], &mut right[at..at + len]);
+            }
         }
         self.block_index += 1;
     }
 }
 
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+fn add_ir_vdsp(out: &mut [[V; 4]], path: &Path, taps: &[f32], vdsp: &Vdsp) {
+    let n = 4 * out.len();
+    let scale = 0.5 / n as f32;
+    let mut re = vec![0.0; n];
+    let mut im = vec![0.0; n];
+    for (h, &tap) in re.iter_mut().zip(taps) {
+        *h = tap * scale;
+    }
+    vdsp.fft(&mut re, &mut im, 1);
+    let (a, c) = match (path.input, path.output) {
+        (0, 0) => ((1.0, 0.0), (1.0, 0.0)),
+        (0, _) => ((0.0, 1.0), (0.0, -1.0)),
+        (_, 0) => ((0.0, -1.0), (0.0, -1.0)),
+        _ => ((1.0, 0.0), (-1.0, 0.0)),
+    };
+    fft::add_scaled_split(out, 0, a, &re, &im);
+    fft::add_scaled_split(out, 1, c, &re, &im);
+}
+
 /// Adds one path's taps (at most a block) to the pairs of A and C of a partition.
+#[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
 fn add_ir(out: &mut [[V; 4]], path: &Path, taps: &[f32], twiddles: &Twiddles) {
     let n = 4 * out.len();
     let scale = 0.5 / n as f32;
@@ -191,6 +325,9 @@ impl Convolver {
         let ring_in = largest.max(2 * DIRECT_HEAD);
         let ahead = ladder.iter().map(|s| s.offset + timing.slack()).max().unwrap_or(0);
         let ring_out = ahead.max(ring_in / 2).next_power_of_two();
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        let twiddles = Arc::new(Vdsp::new(largest));
+        #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
         let twiddles = Arc::new(Twiddles::new(largest));
         let stages = ladder.into_iter().map(|s| Stage::new(s, twiddles.clone(), &paths, ir, ir_frames)).collect();
         // Stored reversed: the head history window is contiguous oldest->newest,
@@ -208,6 +345,9 @@ impl Convolver {
             timing,
             paths,
             stages,
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            work: [(); 4].map(|_| vec![0.0; largest]),
+            #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
             work: [(); 2].map(|_| vec![fft::zero(); fft::vectors(largest)]),
             hist: [vec![0.0; ring_in], vec![0.0; ring_in]],
             ring: [vec![0.0; ring_out], vec![0.0; ring_out]],
@@ -490,7 +630,11 @@ pub struct Step {
 /// What a stage and its partitions cost: cycles a frame of an audio thread, measured on an M1 right after it woke.
 impl Step {
     fn cost(&self) -> f64 {
-        36.0 + 3.5 * ((self.block / 512) as f64).log2() + 12.0 * self.full as f64 + 5.2 * (self.partitions - self.full) as f64
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        let base = 20.0 + 1.8 * ((self.block / 512) as f64).log2();
+        #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+        let base = 36.0 + 3.5 * ((self.block / 512) as f64).log2();
+        base + 12.0 * self.full as f64 + 5.2 * (self.partitions - self.full) as f64
     }
 }
 

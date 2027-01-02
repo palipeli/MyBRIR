@@ -307,14 +307,36 @@ pub(crate) unsafe fn buffers<'a>(list: NonNull<AudioBufferList>) -> &'a [AudioBu
     std::slice::from_raw_parts(std::ptr::addr_of!((*list).mBuffers) as *const AudioBuffer, (*list).mNumberBuffers as usize)
 }
 
-/// The highest sample, taken sixteen at a time.
+/// The highest sample, vectorized with NEON (`simd`).
 fn highest(x: &[f32]) -> f32 {
+    use simd::*;
     let (blocks, rest) = x.as_chunks::<16>();
-    let mut most = [0f32; 16];
-    let larger = |m: &mut f32, x: &f32| *m = if x.abs() > *m { x.abs() } else { *m };
-    blocks.iter().for_each(|b| most.iter_mut().zip(b).for_each(|(m, x)| larger(m, x)));
-    rest.iter().zip(&mut most).for_each(|(x, m)| larger(m, x));
-    most.iter().fold(0.0, |a, b| a.max(*b))
+    let zero = f32x4_splat(0.0);
+    let mut m0 = zero;
+    let mut m1 = zero;
+    let mut m2 = zero;
+    let mut m3 = zero;
+    for b in blocks {
+        // SAFETY: each chunk has exactly 16 contiguous f32s.
+        unsafe {
+            let p = b.as_ptr();
+            m0 = f32x4_pmax(m0, f32x4_abs(v128_load(p.cast())));
+            m1 = f32x4_pmax(m1, f32x4_abs(v128_load(p.add(4).cast())));
+            m2 = f32x4_pmax(m2, f32x4_abs(v128_load(p.add(8).cast())));
+            m3 = f32x4_pmax(m3, f32x4_abs(v128_load(p.add(12).cast())));
+        }
+    }
+    let m = f32x4_pmax(f32x4_pmax(m0, m1), f32x4_pmax(m2, m3));
+    let s = f32x4_pmax(m, i32x4_shuffle::<2, 3, 0, 1>(m, m));
+    let s = f32x4_pmax(s, i32x4_shuffle::<1, 0, 3, 2>(s, s));
+    let mut most = f32x4_extract_lane::<0>(s);
+    for &v in rest {
+        let a = v.abs();
+        if a > most {
+            most = a;
+        }
+    }
+    most
 }
 
 /// # Safety
@@ -323,8 +345,24 @@ pub(crate) unsafe fn write_out(outs: &[AudioBuffer], left: &[f32], right: &[f32]
     // Nearly every device: two channels, one after the other, as many as there are.
     if let [b] = outs {
         if b.mNumberChannels == 2 && !b.mData.is_null() && b.mDataByteSize as usize == 8 * left.len() && left.len() == right.len() {
-            let data = std::slice::from_raw_parts_mut(b.mData as *mut [f32; 2], left.len());
-            data.iter_mut().zip(left.iter().zip(right)).for_each(|(to, (l, r))| *to = [*l, *r]);
+            use simd::*;
+            let dst = b.mData as *mut f32;
+            let lp = left.as_ptr();
+            let rp = right.as_ptr();
+            let n = left.len();
+            let mut i = 0;
+            while i + 4 <= n {
+                let lv = v128_load(lp.add(i).cast());
+                let rv = v128_load(rp.add(i).cast());
+                v128_store(dst.add(2 * i).cast(), i32x4_shuffle::<0, 4, 1, 5>(lv, rv));
+                v128_store(dst.add(2 * i + 4).cast(), i32x4_shuffle::<2, 6, 3, 7>(lv, rv));
+                i += 4;
+            }
+            while i < n {
+                *dst.add(2 * i) = *lp.add(i);
+                *dst.add(2 * i + 1) = *rp.add(i);
+                i += 1;
+            }
             return;
         }
     }
@@ -394,8 +432,11 @@ unsafe extern "C-unwind" fn callback(
     } else if let Some(queue) = queue {
         let want = frames * *channels;
         let ready = queue.slots();
-        stats.waiting.fetch_add((ready / *channels) as u64, Relaxed);
-        stats.waiting_most.fetch_max((ready / *channels) as u64, Relaxed);
+        let wait_frames = (ready / *channels) as u64;
+        stats.waiting.store(stats.waiting.load(Relaxed) + wait_frames, Relaxed);
+        if wait_frames > stats.waiting_most.load(Relaxed) {
+            stats.waiting_most.store(wait_frames, Relaxed);
+        }
         if !*flowing && ready >= 2 * want {
             (*flowing, *least, *reads) = (true, usize::MAX, 0);
         }
@@ -409,7 +450,7 @@ unsafe extern "C-unwind" fn callback(
                     if let Ok(chunk) = queue.read_chunk(spare) {
                         chunk.commit_all();
                     }
-                    stats.trims.fetch_add(1, Relaxed);
+                    stats.trims.store(stats.trims.load(Relaxed) + 1, Relaxed);
                 }
                 (*least, *reads) = (usize::MAX, 0);
             }
@@ -425,7 +466,7 @@ unsafe extern "C-unwind" fn callback(
             _ => {
                 held.fill(0.0);
                 if std::mem::take(flowing) {
-                    stats.gaps.fetch_add(1, Relaxed);
+                    stats.gaps.store(stats.gaps.load(Relaxed) + 1, Relaxed);
                 }
             }
         }
@@ -437,7 +478,7 @@ unsafe extern "C-unwind" fn callback(
     if let Some((data, channels)) = data {
         let peak = highest(data);
         if peak == 0.0 {
-            stats.silent.fetch_add(1, Relaxed);
+            stats.silent.store(stats.silent.load(Relaxed) + 1, Relaxed);
         }
         if peak > f32::from_bits(stats.peak.load(Relaxed)) {
             stats.peak.store(peak.to_bits(), Relaxed);
@@ -456,14 +497,16 @@ unsafe extern "C-unwind" fn callback(
     }
     stats.span.store((time - from.as_ref().mSampleTime).to_bits(), Relaxed);
     if time > *next + 0.5 {
-        stats.gaps.fetch_add(1, Relaxed);
+        stats.gaps.store(stats.gaps.load(Relaxed) + 1, Relaxed);
     }
     *next = time + frames as f64;
     let took = mach_absolute_time() - began;
-    stats.calls.fetch_add(1, Relaxed);
-    stats.frames.fetch_add(frames as u64, Relaxed);
-    stats.ticks.fetch_add(took, Relaxed);
-    stats.slowest.fetch_max(took, Relaxed);
+    stats.calls.store(stats.calls.load(Relaxed) + 1, Relaxed);
+    stats.frames.store(stats.frames.load(Relaxed) + frames as u64, Relaxed);
+    stats.ticks.store(stats.ticks.load(Relaxed) + took, Relaxed);
+    if took > stats.slowest.load(Relaxed) {
+        stats.slowest.store(took, Relaxed);
+    }
     0
 }
 

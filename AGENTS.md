@@ -21,6 +21,40 @@ reference for look, features and sound. **Never change it from here** (owner dec
 - Bit-identity with the web app is not required, its gates are: at most -100 dB (`briq`), -80 dB
   (`ash-core`, generated rooms).
 
+## Current work: 0.4.2b (owner, 2027-01-02)
+
+Owner decisions (2027-01-02) before starting:
+1. **Background/hidden audio capture CPU**: target `< 0.5%` verifiable from Activity Monitor / Task Manager (fixing 2-3% spikes). Expose background block-size / power-saving mode in Settings -> Sound engine under **Power efficiency** settings.
+2. **Memory target**: `<= 40 MB` where possible (both hidden/background/at rest and open with Settings/room without quality loss), especially after BRIR generation, PEQ UI/undo-redo, and opening Settings. Brief `> 100 MB` spike during BRIR generation is allowed if it reverts back to as low as possible right afterward.
+3. **Menu-to-menu CPU**: target `<= 3%` max CPU during intense UI navigation sweeps; prefer native Core Animation transitions over per-frame CSS transitions while preserving smoothness and snappiness.
+4. **Scrolling smoothness**: supersedes the 2027-01-01 note ("no more work on scrolling"); eliminate CPU spikes and whole-frame fallbacks while keeping scrolling smooth.
+5. **Settings panel**: reduce overall CPU and memory when opening and switching tabs.
+6. **Downloadable contents**: better handling of downloads and failure recovery (ASH datasets, SOFA listeners, on-demand fetches).
+7. **Menu bar item**: visual polish with strong symmetry and very low resource usage; replace `"Capturing all apps..."` with live **chain CPU usage and total latency** (full status in tooltip).
+8. **Testing & release**: simulated sound only (never play/capture real sound, show permission dialogs, or change audio devices). Record measurement findings and commits in `AGENTS.md` for every step; commit and push each finished step to `github.com/palipeli/MyBRIR` (`palipeli`); bump `VERSION` (`0.4.1b` -> `0.4.2b`) once all automated gates pass.
+
+Checklist (tick only when verified, measured, committed, and pushed):
+- [x] **P1. Background capture CPU (< 0.5%) & Power efficiency settings**
+  - Replaced `briq` handwritten FFT with Accelerate `vDSP_fft_zip` on Apple silicon macOS (`crates/briq/src/convolver.rs`, `crates/briq/src/fft.rs`: `products_split`, `add_mirrored_split`, `unload_split`, `add_scaled_split`, keeping the tiled `fp16fml` late tail and all existing WASM/non-macOS code untouched). Standalone M1 E-core FFT bench (fwd+inv): `1.52–1.67×` fewer cycles and `2.38–2.91×` fewer instructions across `n=1024..32768` (`n=4096`: `56,099 -> 33,510 cyc`, `148,127 -> 51,680 ins`).
+  - NEON-vectorized `highest()` and stereo `write_out()` in `crates/mac-audio/src/route.rs` and stereo deinterleave in `crates/mac-core/src/real.rs`; removed single-writer atomic RMWs from callback `Stats`.
+  - Fixed `Program::cost()` in `crates/mac-core/src/sound.rs` to copy a pre-filled seed buffer instead of rewriting `work` inside the timed loop (restored folding of `effects, limiter` at 512 frames: `204 -> 170 ins/fr`).
+  - Added **Power efficiency** card in Settings -> Sound engine (`settingsPowerMode`: `off`, `balanced` 1,024 fr, `max` 2,048 fr, default `max`; symmetric 2×2 `#settingsSound` grid in `ui/app.css`), persisted in `mybrirOutput` (covered by `vault::SETTINGS`). Wired `bg_block` + `BG_WAIT = 5.0 s` grace period + `requested_block` guard + `LOOK_BG = 5.0 s` in `crates/mac-core/src/follow.rs` (unit test `power_efficiency_switches_background_block_after_grace`).
+  - `release` measurements (M1, simulated sound, Michelle preset + reference room):
+    - `pace 512`: `effects, room, limiter` folded `367 -> 303 ins/fr` (`-17.4%`); `effects, limiter` `204 -> 170 ins/fr` (`0.56%`).
+    - `pace 1024`: `effects, room, limiter` folded `316 -> 223 ins/fr` (`-29.4%`); `effects, limiter` `171 -> 130 ins/fr` (`0.47%`).
+    - `pace 2048`: `effects, limiter` folded `164 -> 117 ins/fr` (`-28.7%`, `0.36% -> 0.34%`); `effects, room, limiter` folded `251 -> 204 ins/fr` (`-18.7%`, `0.64% -> 0.56%`, `167 cyc/fr @ 1.4 GHz`).
+    - `fold 2048` (E-core): no room `141 -> 61 cyc/fr` (`-113.6 dB`), with room `230 -> 108 cyc/fr` (`-110.8 dB`).
+    - `LIVE=hidden`: **`0.74% -> 0.44%` CPU** (`-41%`, `< 0.5%` target met, `28.5 MB`).
+    - `LIVE=hidden ROOM=1`: **`1.12% -> 0.75%` CPU** (`-33%`, `29.1 MB`; includes ~`0.19%` simulated device thread overhead over `pace 2048`'s `0.56%`).
+  - Gates: `briq`, `mac-audio`, `mac-core` (incl. zero-alloc `sound.rs` & `follow.rs` tests), `core-gates` (`briq`, `ash-core`, `app-core`, `r2-oracle`, `briq-compiler`), `briq-edits` (`-128.6` to `-129.0 dB`), `settings`, `capture`, `backup` ALL PASS. Disk: `25G`.
+- [ ] **P2. Memory handling (<= 40 MB target: post-BRIR, hidden, PEQ/undo-redo, long use)**
+- [ ] **P3. Settings panel CPU & memory**
+- [ ] **P4. Menu-to-menu CPU (<= 3% max) & native transitions**
+- [ ] **P5. Scrolling smoothness without CPU spikes**
+- [ ] **P6. Downloadable contents handling & failure recovery**
+- [ ] **P7. Menu bar visual polish, symmetry & live DSP/latency telemetry**
+- [ ] **P8. Deep usability testing, iteration & 0.4.2b release (`VERSION` bump)**
+
 ## Current work: 0.4 (owner, 2027-01-01)
 
 The owner's words: AutoEq's headphone measurements as the third tab beside the graph, each without the diffuse-field HRTF of the rig it was measured on; strength and

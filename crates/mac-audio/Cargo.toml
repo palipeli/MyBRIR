@@ -7,6 +7,7 @@ description = "System audio on macOS: process tap, private aggregate device and 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
 rtrb = "0.4.1"
+simd = { workspace = true }
 briq = { path = "../briq", default-features = false }
 objc2.workspace = true
 objc2-foundation.workspace = true

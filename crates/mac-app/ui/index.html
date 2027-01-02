@@ -104,6 +104,11 @@
           <p id="settingsEngine" class="text-[11px] font-mono text-slate-400"></p>
           <p class="text-[11px] text-slate-400">Wet and dry level, pre-delay, decay and the cut of the response belong to the IR Reverb effect: Effects menu on the Graph page.</p>
         </div>
+        <div class="lg-subcard p-4 space-y-3">
+          <h3 class="flex items-center gap-2 text-sm font-semibold text-white"><span class="fold-dot bg-amber-400"></span>Power efficiency</h3>
+          <label class="set-row"><span title="Larger audio buffer while the window is hidden or unfocused lowers CPU usage">Background buffer</span><select id="settingsPowerMode" class="lg-input px-2 py-1 text-xs"><option value="off">Off (same buffer)</option><option value="balanced">Balanced (1,024 fr)</option><option value="max">Maximum (2,048 fr)</option></select></label>
+          <p id="settingsPowerNote" class="text-[11px] text-slate-400">Switches after 5 s in the background and restores low latency when the window returns. May cause a brief pause when switching.</p>
+        </div>
         <div class="set-end"><button id="settingsSoundReset" type="button" class="lg-btn px-3 py-1.5 text-xs font-semibold">Reset sound engine</button></div>
       </div>
       <div id="settingsData" class="set-grid" hidden>

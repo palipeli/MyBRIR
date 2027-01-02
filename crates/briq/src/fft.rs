@@ -8,6 +8,8 @@
 //! Layout: element pairs (re, im) of `V`, four bins each. Four of them are a cell of 16
 //! bins, where vector j, lane i holds place 4 i + j of the scrambled order.
 
+#![cfg_attr(all(target_os = "macos", target_arch = "aarch64"), allow(dead_code))]
+
 use crate::half::{self, H};
 pub use v::V;
 
@@ -556,6 +558,152 @@ pub fn unload(z: &[V], at: usize, re: &mut [f32], im: &mut [f32]) {
             v::store_u(re.as_mut_ptr(), v::add(v::load_u(re.as_ptr()), z[0]));
             v::store_u(im.as_mut_ptr(), v::add(v::load_u(im.as_ptr()), z[1]));
         }
+    }
+}
+
+/// Natural-order split-complex variant of `products` for Accelerate vDSP (`re`, `im` of length `n`).
+/// Keeps `Spectra`'s tiled fp16fml layout untouched while avoiding any pack/unpack copy.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub fn products_split(re: &mut [f32], im: &mut [f32], c_re: &mut [f32], c_im: &mut [f32], s: &mut Spectra) {
+    const SIDE: usize = 4;
+    const AHEAD: usize = 2;
+    let (pairs, full, late) = (re.len() / 4, s.full, s.late);
+    debug_assert!(im.len() == re.len() && c_re.len() == re.len() && c_im.len() == re.len());
+    debug_assert!(pairs % TILE == 0 && full + late > 0);
+    let (slot, late_slot) = (s.turn % full.max(1), s.turn % late.max(1));
+    s.turn += 1;
+    let (into, back) = (v::splat(INTO), v::splat(s.back));
+    let (rp, ip, crp, cip) = (re.as_mut_ptr(), im.as_mut_ptr(), c_re.as_mut_ptr(), c_im.as_mut_ptr());
+    for tile in 0..pairs / TILE {
+        unsafe {
+            let (x, h) = (s.input.as_mut_ptr().add(tile * full * TILE), s.ir.as_ptr().add(tile * full * TILE));
+            let (lx, lh) = (s.late_input.as_mut_ptr().add(tile * late * TILE / 2), s.late_ir.as_ptr().add(tile * late * TILE / 2));
+            half::fetch(x.wrapping_add(AHEAD * full * TILE), full * TILE);
+            half::fetch(h.wrapping_add(AHEAD * full * TILE), full * TILE);
+            half::fetch(lx.wrapping_add(AHEAD * late * TILE / 2), late * TILE / 2);
+            half::fetch(lh.wrapping_add(AHEAD * late * TILE / 2), late * TILE / 2);
+            let base = tile * TILE * 4;
+            if late > 0 {
+                let low = |x: V| v::within(v::mul(x, into), 65504.0);
+                if full > 0 {
+                    let old = x.add(slot * TILE);
+                    for k in 0..TILE / 2 {
+                        let ([a, b], [c, d]) = (*old.add(2 * k), *old.add(2 * k + 1));
+                        *lx.add(late_slot * TILE / 2 + k) = [half::narrow(low(a), low(c)), half::narrow(low(b), low(d))];
+                    }
+                } else {
+                    for k in 0..TILE / 2 {
+                        let off = base + 8 * k;
+                        let (a, b) = (v::load_u(rp.add(off)), v::load_u(ip.add(off)));
+                        let (c, d) = (v::load_u(rp.add(off + 4)), v::load_u(ip.add(off + 4)));
+                        *lx.add(late_slot * TILE / 2 + k) = [half::narrow(low(a), low(c)), half::narrow(low(b), low(d))];
+                    }
+                }
+            }
+            let mut sums = [[zero(); 4]; TILE];
+            if full > 0 {
+                for k in 0..TILE {
+                    let off = base + 4 * k;
+                    *x.add(slot * TILE + k) = [v::load_u(rp.add(off)), v::load_u(ip.add(off))];
+                }
+                for (at, sums) in sums.chunks_exact_mut(SIDE).enumerate() {
+                    let mut q = [[zero(); 4]; SIDE];
+                    for part in 0..full {
+                        let from = if slot >= part { slot - part } else { slot + full - part };
+                        let (x, h) = (x.add(from * TILE + at * SIDE), h.add(part * TILE + at * SIDE));
+                        for k in 0..SIDE {
+                            let ([xr, xi], [ar, ai, cr, ci], [s0, s1, s2, s3]) = (*x.add(k), *h.add(k), q[k]);
+                            let (s0, s1, s2, s3) = (v::madd_relaxed(xr, ar, s0), v::madd_relaxed(xr, ai, s1), v::madd_relaxed(xr, cr, s2), v::madd_relaxed(xr, ci, s3));
+                            q[k] = [v::nmadd_relaxed(xi, ai, s0), v::madd_relaxed(xi, ar, s1), v::nmadd_relaxed(xi, ci, s2), v::madd_relaxed(xi, cr, s3)];
+                        }
+                    }
+                    sums.copy_from_slice(&q);
+                }
+            }
+            if late > 0 {
+                for (at, sums) in sums.chunks_exact_mut(SIDE).enumerate() {
+                    let mut q = [[zero(); 4]; SIDE];
+                    for part in 0..late {
+                        let from = if late_slot >= part { late_slot - part } else { late_slot + late - part };
+                        let (x, h) = (lx.add((from * TILE + at * SIDE) / 2), lh.add((part * TILE + at * SIDE) / 2));
+                        for k in 0..SIDE / 2 {
+                            let ([xr, xi], [ar, ai, cr, ci]) = (*x.add(k), *h.add(k));
+                            let [s0, s1, s2, s3] = q[2 * k];
+                            let (s0, s1, s2, s3) = (half::madd_low(xr, ar, s0), half::madd_low(xr, ai, s1), half::madd_low(xr, cr, s2), half::madd_low(xr, ci, s3));
+                            q[2 * k] = [half::nmadd_low(xi, ai, s0), half::madd_low(xi, ar, s1), half::nmadd_low(xi, ci, s2), half::madd_low(xi, cr, s3)];
+                            let [s0, s1, s2, s3] = q[2 * k + 1];
+                            let (s0, s1, s2, s3) = (half::madd_high(xr, ar, s0), half::madd_high(xr, ai, s1), half::madd_high(xr, cr, s2), half::madd_high(xr, ci, s3));
+                            q[2 * k + 1] = [half::nmadd_high(xi, ai, s0), half::madd_high(xi, ar, s1), half::nmadd_high(xi, ci, s2), half::madd_high(xi, cr, s3)];
+                        }
+                    }
+                    for (s, q) in sums.iter_mut().zip(q) {
+                        *s = core::array::from_fn(|i| v::madd_relaxed(q[i], back, s[i]));
+                    }
+                }
+            }
+            for (k, [ar, ai, cr, ci]) in sums.into_iter().enumerate() {
+                let off = base + 4 * k;
+                v::store_u(rp.add(off), ar);
+                v::store_u(ip.add(off), ai);
+                v::store_u(crp.add(off), cr);
+                v::store_u(cip.add(off), ci);
+            }
+        }
+    }
+}
+
+/// Natural-order `a[k] += conj(c[(n - k) % n])` for split-complex arrays of length `n` (multiple of 4).
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub fn add_mirrored_split(a_re: &mut [f32], a_im: &mut [f32], c_re: &[f32], c_im: &[f32]) {
+    let n = a_re.len();
+    debug_assert!(n >= 4 && n.is_power_of_two() && a_im.len() == n && c_re.len() == n && c_im.len() == n);
+    // Bin 0 mirrors to 0; bins 1..4 mirror to n-1..n-3.
+    a_re[0] += c_re[0];
+    a_im[0] -= c_im[0];
+    for k in 1..4 {
+        a_re[k] += c_re[n - k];
+        a_im[k] -= c_im[n - k];
+    }
+    let mut k = 4;
+    while k < n {
+        // Mirror of [k, k+1, k+2, k+3] is [n-k, n-k-1, n-k-2, n-k-3];
+        // load [n-k-3, n-k-2, n-k-1, n-k] and reverse.
+        // SAFETY: k >= 4 and k + 4 <= n => n - k - 3 >= 1 and <= n - 4.
+        unsafe {
+            let cr = v::reverse(v::load_u(c_re.as_ptr().add(n - k - 3)));
+            let ci = v::reverse(v::load_u(c_im.as_ptr().add(n - k - 3)));
+            let ar = v::load_u(a_re.as_ptr().add(k));
+            let ai = v::load_u(a_im.as_ptr().add(k));
+            v::store_u(a_re.as_mut_ptr().add(k), v::add(ar, cr));
+            v::store_u(a_im.as_mut_ptr().add(k), v::sub(ai, ci));
+        }
+        k += 4;
+    }
+}
+
+/// Natural-order split-complex `load`: copies `re` and `im` into contiguous scratch slices.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub fn unload_split(re: &[f32], im: &[f32], out_l: &mut [f32], out_r: &mut [f32]) {
+    debug_assert!(re.len() == out_l.len() && im.len() == out_r.len() && re.len() % 4 == 0);
+    let n = re.len();
+    let mut i = 0;
+    while i < n {
+        unsafe {
+            v::store_u(out_l.as_mut_ptr().add(i), v::add(v::load_u(out_l.as_ptr().add(i)), v::load_u(re.as_ptr().add(i))));
+            v::store_u(out_r.as_mut_ptr().add(i), v::add(v::load_u(out_r.as_ptr().add(i)), v::load_u(im.as_ptr().add(i))));
+        }
+        i += 4;
+    }
+}
+
+/// Natural-order split-complex `add_scaled`: `out += (re + i im) * h`.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub fn add_scaled_split(out: &mut [[V; 4]], which: usize, (re, im): (f32, f32), h_re: &[f32], h_im: &[f32]) {
+    let (re, im) = (v::splat(re), v::splat(im));
+    for (i, o) in out.iter_mut().enumerate() {
+        let (hr, hi) = unsafe { (v::load_u(h_re.as_ptr().add(4 * i)), v::load_u(h_im.as_ptr().add(4 * i))) };
+        o[2 * which] = v::add(o[2 * which], v::nmadd(im, hi, v::mul(re, hr)));
+        o[2 * which + 1] = v::add(o[2 * which + 1], v::madd(im, hr, v::mul(re, hi)));
     }
 }
 

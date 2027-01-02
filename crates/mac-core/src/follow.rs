@@ -193,6 +193,7 @@ struct Open<R> {
     output: Output,
     calls: u64,
     block: usize,
+    requested_block: usize,
     delay: [f32; 2],
     /// When calls last came, and when a sound.
     alive: f64,
@@ -231,6 +232,8 @@ pub struct Follow<S: System> {
     pending: bool,
     /// Nothing is folded before.
     calm: f64,
+    /// When to switch the open route to the background power-efficiency block size.
+    bg_due: Option<f64>,
     chain_error: Option<String>,
     scope: Arc<Scope>,
 }
@@ -240,6 +243,8 @@ const IDLE: f64 = 3.0;
 /// Without a change until the effects are folded: in the background, and with the window in front, where the next one is likely.
 const CALM: f64 = 2.0;
 const CALM_IN_FRONT: f64 = 4.0;
+/// Grace period in background before reopening the route with the power-efficiency block size.
+const BG_WAIT: f64 = 5.0;
 /// Without a callback until the route is opened anew.
 const STALLED: f64 = 2.0;
 /// Of silence until it is reported.
@@ -255,13 +260,15 @@ const ALERT: f64 = 1.5;
 const LOOK_AROUND: f64 = 2.0;
 const LOOK_OFTEN: f64 = 0.1;
 const LOOK: f64 = 2.0;
+/// While hidden and actively playing, poll less often (Core Audio `Watch` still pushes notices immediately).
+const LOOK_BG: f64 = 5.0;
 
 impl<S: System> Follow<S> {
     /// `scope` sees all that is played.
     pub fn new(system: S, settings: Settings, scope: Arc<Scope>) -> Follow<S> {
         Follow {
             system, settings, capture: Capture::default(), looking: None, around: None, enabled: false, asleep: false, block: 512, forced: None, misfits: 0, open: None, memo: None, alert: 0.0, wait: 0.0, failures: 0, tried: None, hurry: 0.0, error: None,
-            pending: false, calm: 0.0, chain_error: None, scope,
+            pending: false, calm: 0.0, bg_due: None, chain_error: None, scope,
         }
     }
 
@@ -330,9 +337,18 @@ impl<S: System> Follow<S> {
     pub fn step(&mut self, event: Event, now: f64) -> Option<f64> {
         match event {
             Event::Settings(s) => {
+                let was_bg = self.settings.background;
+                let was_bg_block = self.settings.bg_block;
                 self.settings = *s;
                 self.pending = true;
                 self.calm = now + self.calm();
+                if self.settings.background && self.settings.bg_block > self.block {
+                    if !was_bg || was_bg_block != self.settings.bg_block {
+                        self.bg_due = Some(now + BG_WAIT);
+                    }
+                } else {
+                    self.bg_due = None;
+                }
             }
             Event::Enable(on) => {
                 self.enabled = on;
@@ -397,6 +413,14 @@ impl<S: System> Follow<S> {
         if self.settings.background { CALM } else { CALM_IN_FRONT }
     }
 
+    fn desired_block(&self) -> usize {
+        if self.settings.background && self.settings.bg_block > self.block {
+            self.settings.bg_block
+        } else {
+            self.block
+        }
+    }
+
     fn settle(&mut self, now: f64) -> Option<f64> {
         if !self.enabled || self.asleep || self.system.permission() != Permission::Granted {
             self.close();
@@ -404,10 +428,28 @@ impl<S: System> Follow<S> {
             return (self.enabled && !self.asleep && self.system.permission() == Permission::Asked).then_some(0.5);
         }
         self.watch(now);
+        // Power efficiency: switch open route between foreground and background block size.
+        if let Some(o) = &self.open {
+            let want = self.desired_block();
+            if o.requested_block != want {
+                if want > o.requested_block {
+                    let due = *self.bg_due.get_or_insert(now + BG_WAIT);
+                    if now >= due {
+                        self.bg_due = None;
+                        self.close();
+                    }
+                } else {
+                    self.bg_due = None;
+                    self.close();
+                }
+            } else {
+                self.bg_due = None;
+            }
+        }
         if self.open.is_none() {
             if !self.system.others_play(&self.capture.apps) {
                 self.error = None;
-                return Some(if now < self.alert { LOOK_OFTEN } else { LOOK });
+                return Some(if now < self.alert { LOOK_OFTEN } else if self.settings.background { LOOK_BG } else { LOOK });
             }
             if now < self.wait {
                 return Some(self.wait - now);
@@ -435,9 +477,13 @@ impl<S: System> Follow<S> {
                 Err(e) => self.chain_error = Some(e),
             }
         }
+        let bg_wait = self.bg_due.map(|d| (d - now).max(0.01));
         match (&self.open, self.pending) {
             (Some(_), true) => Some(0.02),
-            (Some(o), false) => Some(if self.settings.background && o.quiet.is_none() { LOOK } else { 1.0 }),
+            (Some(o), false) => {
+                let look = if self.settings.background && o.quiet.is_none() { LOOK_BG } else { 1.0 };
+                Some(bg_wait.map_or(look, |w| look.min(w)))
+            }
             (None, _) => Some((self.wait - now).max(0.01)),
         }
     }
@@ -504,7 +550,8 @@ impl<S: System> Follow<S> {
         }
         let (settings, forced, mut memo, mut made) = (&self.settings, self.forced, self.memo.take(), None);
         let (mut chain_error, mut frames, scope, listen) = (None, 0, &self.scope, self.capture.listen);
-        let route = self.system.open(&self.capture, &output, self.block, &mut |rate, block| {
+        let open_block = self.desired_block();
+        let route = self.system.open(&self.capture, &output, open_block, &mut |rate, block| {
             let step = forced.unwrap_or(block);
             let (mixer, desk) = mixer(settings, rate, step, memo.take()).or_else(|e| {
                 // The sound must go on, plain.
@@ -516,7 +563,7 @@ impl<S: System> Follow<S> {
         });
         match (route, made) {
             (Ok(route), Some(desk)) => {
-                self.open = Some(Open { route, desk, output, calls: 0, block: frames, delay: [0.0; 2], alive: now, heard: now, quiet: None, work: (0.0, 0.0, 0) });
+                self.open = Some(Open { route, desk, output, calls: 0, block: frames, requested_block: open_block, delay: [0.0; 2], alive: now, heard: now, quiet: None, work: (0.0, 0.0, 0) });
                 (self.error, self.pending, self.chain_error) = (None, false, chain_error);
                 self.calm = now + self.calm();
                 self.failures = 0;

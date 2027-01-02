@@ -43,7 +43,7 @@ fn main() {
     let preset = Arc::new(load_preset(&std::fs::read_to_string(read("PRESET", "Michelle")).unwrap()).unwrap());
     let room = Arc::new(Brir::from_wav("reference", &std::fs::read(read("ROOM", "BRIR")).unwrap()).unwrap());
     let (mut seed, mut low) = (7u32, 0.0f32);
-    let noise: Vec<f32> = (0..48000 + 512).map(|i| {
+    let noise: Vec<f32> = (0..48000 + step).map(|i| {
         seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
         low += 0.15 * (seed as i32 as f32 / 2147483648.0 - low);
         let beat = 1.0 - (i % 24000) as f32 / 24000.0;

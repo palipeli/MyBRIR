@@ -50,7 +50,7 @@ impl Default for Look {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct Saved {
     headroom: f64,
@@ -63,12 +63,17 @@ struct Saved {
     attack: f64,
     release: f64,
     make_up: bool,
+    power_mode: String,
 }
 
 impl Default for Saved {
     fn default() -> Saved {
         let (o, l) = (Output::default(), Limit::default());
-        Saved { headroom: o.headroom_db, mono: o.mono, swap: o.swap, invert: o.invert, delay: o.delay_ms, threshold: l.threshold_db, ratio: l.ratio, attack: l.attack_ms, release: l.release_ms, make_up: l.make_up }
+        Saved {
+            headroom: o.headroom_db, mono: o.mono, swap: o.swap, invert: o.invert, delay: o.delay_ms,
+            threshold: l.threshold_db, ratio: l.ratio, attack: l.attack_ms, release: l.release_ms, make_up: l.make_up,
+            power_mode: "max".into(),
+        }
     }
 }
 
@@ -279,11 +284,19 @@ fn show_look() {
 
 /// What follows the effects.
 pub fn output() -> Output {
-    let s = SOUND.with_borrow(|s| *s);
-    Output {
+    SOUND.with_borrow(|s| Output {
         headroom_db: s.headroom, mono: s.mono, swap: s.swap, invert: s.invert, delay_ms: s.delay,
         limit: Limit { threshold_db: s.threshold, ratio: s.ratio, attack_ms: s.attack, release_ms: s.release, make_up: s.make_up },
-    }
+    })
+}
+
+/// Desired background callback block size from Power efficiency settings (`0` = keep foreground size).
+pub fn bg_block() -> usize {
+    SOUND.with_borrow(|s| match s.power_mode.as_str() {
+        "balanced" => 1024,
+        "max" => 2048,
+        _ => 0,
+    })
 }
 
 /// The number fields: their limits are those of the markup.
@@ -301,7 +314,7 @@ fn checks(s: &mut Saved) -> [(&'static str, &mut bool); 5] {
 }
 
 fn read_sound() {
-    let mut s = SOUND.with_borrow(|s| *s);
+    let mut s = SOUND.with_borrow(Clone::clone);
     for (name, value) in numbers(&mut s) {
         let el = id(name);
         let v = parse_float(&el.str("value"));
@@ -312,12 +325,17 @@ fn read_sound() {
     for (name, value) in checks(&mut s) {
         *value = checked(name);
     }
+    let pm = value_of("settingsPowerMode");
+    s.power_mode = match pm.as_str() {
+        "off" | "balanced" | "max" => pm,
+        _ => "max".into(),
+    };
     keep_sound(s);
 }
 
 fn keep_sound(s: Saved) {
-    SOUND.set(s);
     store(OUTPUT, &s);
+    SOUND.set(s);
     engine::schedule();
     show_sound();
 }
@@ -352,7 +370,8 @@ pub fn mirrored(ours: &str, theirs: &str) {
 const MIRRORS: [(&str, &str); 3] = [("settingsIrLatency", "liveIrLatencySelect"), ("settingsBlock", "liveLatencyHintSelect"), ("settingsWindow", "brirTimeWindow")];
 
 fn show_sound() {
-    let mut s = SOUND.with_borrow(|s| *s);
+    let mut s = SOUND.with_borrow(Clone::clone);
+    let power_mode = s.power_mode.clone();
     for (name, value) in numbers(&mut s) {
         if doc().get("activeElement").str("id") != name {
             id(name).set("value", num_text(*value));
@@ -360,6 +379,10 @@ fn show_sound() {
     }
     for (name, value) in checks(&mut s) {
         id(name).set("checked", *value);
+    }
+    let pm = id("settingsPowerMode");
+    if pm.truthy() && pm.str("value") != power_mode {
+        pm.set("value", power_mode.as_str());
     }
     id("settingsLimiter").set("checked", engine().bool("limiterEnabled"));
     for (ours, theirs) in MIRRORS {

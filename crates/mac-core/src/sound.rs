@@ -26,6 +26,8 @@ pub struct Settings {
     /// Nobody looks at the window, so nobody turns anything: the effects are folded sooner (`Program::folded`), and it is looked less often
     /// whether others still play.
     pub background: bool,
+    /// Optional larger callback block size while in background (0 = keep foreground block size).
+    pub bg_block: usize,
     pub limiter: bool,
     pub output: Output,
 }
@@ -123,6 +125,7 @@ impl Default for Settings {
             gain_db: 0.0,
             muted: false,
             background: false,
+            bg_block: 0,
             limiter: true,
             output: Output::default(),
         }
@@ -289,13 +292,15 @@ impl Program {
         const OF_THREAD: u32 = 16;
         let step = self.size.1.clamp(1, MAX_FRAMES);
         let mut engine = self.engine()?;
+        let mut seed = Box::new([0.0; MAX_CHANNELS * MAX_FRAMES]);
+        seed.iter_mut().enumerate().for_each(|(i, x)| *x = if i % 7 < 3 { 0.1 } else { -0.05 });
         let mut work = Box::new([0.0; MAX_CHANNELS * MAX_FRAMES]);
         Ok((0..6).map(|_| {
             // SAFETY: a clock of the system.
             let begun = unsafe { clock_gettime_nsec_np(OF_THREAD) };
             for _ in 0..(self.size.0 as usize / 10).div_ceil(step) {
-                // Silence would cost nothing.
-                work.iter_mut().enumerate().for_each(|(i, x)| *x = if i % 7 < 3 { 0.1 } else { -0.05 });
+                // Silence would cost nothing; copy from pre-filled buffer so filling is not timed.
+                work.copy_from_slice(&*seed);
                 engine.process(&mut work, step);
             }
             unsafe { clock_gettime_nsec_np(OF_THREAD) - begun }

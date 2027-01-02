@@ -1361,6 +1361,7 @@ dependencies = [
  "objc2-core-foundation",
  "objc2-foundation",
  "rtrb",
+ "simd",
 ]
 
 [[package]]

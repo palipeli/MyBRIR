@@ -157,6 +157,7 @@ pub fn settings() -> Heard {
         gain_db,
         muted,
         background: super::quick::hidden() || !super::quick::focused(),
+        bg_block: super::settings::bg_block(),
         limiter: e.bool("limiterEnabled"),
         output: super::settings::output(),
     };

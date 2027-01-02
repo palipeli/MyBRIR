@@ -9,9 +9,27 @@ use crate::{apps::Owners, deck::{Deck, Feed}, follow::{App, Apps, Capture, Event
 impl Process for Mixer {
     fn process(&mut self, input: &[f32], channels: usize, left: &mut [f32], right: &mut [f32]) {
         if channels == 2 {
-            // With vectors, which the other way is not.
-            let pairs = input.as_chunks::<2>().0.iter();
-            pairs.zip(&mut *left).zip(&mut *right).for_each(|((frame, l), r)| [*l, *r] = *frame);
+            use simd::*;
+            let n = left.len().min(right.len()).min(input.len() / 2);
+            let src = input.as_ptr();
+            let lp = left.as_mut_ptr();
+            let rp = right.as_mut_ptr();
+            let mut i = 0;
+            while i + 4 <= n {
+                // SAFETY: `i + 4 <= n` ensures 8 input floats and 4 left/right floats are in bounds.
+                unsafe {
+                    let a = v128_load(src.add(2 * i).cast());
+                    let b = v128_load(src.add(2 * i + 4).cast());
+                    v128_store(lp.add(i).cast(), i32x4_shuffle::<0, 2, 4, 6>(a, b));
+                    v128_store(rp.add(i).cast(), i32x4_shuffle::<1, 3, 5, 7>(a, b));
+                }
+                i += 4;
+            }
+            while i < n {
+                left[i] = input[2 * i];
+                right[i] = input[2 * i + 1];
+                i += 1;
+            }
             return Mixer::process(self, left, right);
         }
         let second = (channels > 1) as usize;
