@@ -295,31 +295,99 @@ impl Drop for Shown {
     }
 }
 
-async fn fetch_bytes(url: &str, shown: Option<&Shown>) -> R {
-    let res = win().ask("fetch", args![url]).await?;
+const HDF5_MAGIC: &[u8; 8] = b"\x89HDF\r\n\x1a\n";
+
+fn is_transient_status(status: u16) -> bool {
+    status == 408 || status == 429 || (500..=599).contains(&status)
+}
+
+async fn fetch_bytes_once(url: &str, shown: Option<&Shown>) -> Result<J, (JsValue, bool, u64)> {
+    let res = win().ask("fetch", args![url]).await.map_err(|e| (e, true, 0))?;
     if !res.bool("ok") {
-        return Err(error(&format!("HTTP {} fetching {url}", res.f64("status"))));
+        let status = res.f64("status") as u16;
+        let retry_after = res.get("headers").call("get", args!["retry-after"]).text().parse::<u64>().unwrap_or(0).clamp(0, 30);
+        return Err((error(&format!("HTTP {status} fetching {url}")), is_transient_status(status), retry_after));
     }
-    let (Some(shown), true) = (shown, res.bool("body")) else { return res.ask("arrayBuffer", &[]).await };
-    let total = res.get("headers").call("get", args!["content-length"]).text().parse().unwrap_or(0.0);
-    let reader = res.get("body").call("getReader", &[]);
-    let (mut chunks, mut received) = (Vec::new(), 0u32);
-    loop {
-        let read = reader.ask("read", &[]).await?;
-        if read.bool("done") {
-            break;
+    let headers = res.get("headers");
+    let expected = headers.call("get", args!["content-length"]).text().parse::<u64>().ok().filter(|&n| n > 0);
+    let bytes = if let (Some(shown), true) = (shown, res.bool("body")) {
+        let total = expected.unwrap_or(0) as f64;
+        let reader = res.get("body").call("getReader", &[]);
+        // Pre-allocate once when Content-Length is known to avoid a 2x RAM copy on large datasets.
+        let mut prealloc = expected.and_then(|n| u32::try_from(n).ok()).map(Uint8Array::new_with_length);
+        let mut chunks: Vec<Uint8Array> = Vec::new();
+        let mut received = 0u32;
+        loop {
+            let read = reader.ask("read", &[]).await.map_err(|e| (e, true, 0))?;
+            if read.bool("done") {
+                break;
+            }
+            let chunk = Uint8Array::new(&read.get("value").0);
+            let next = received.saturating_add(chunk.length());
+            if let Some(buf) = &prealloc {
+                if u64::from(next) <= expected.unwrap_or(0) {
+                    buf.set(&chunk, received);
+                } else {
+                    chunks.push(buf.subarray(0, received).slice(0, received));
+                    prealloc = None;
+                    chunks.push(chunk);
+                }
+            } else {
+                chunks.push(chunk);
+            }
+            received = next;
+            shown.set(received as f64, total);
         }
-        let chunk = Uint8Array::new(&read.get("value").0);
-        received += chunk.length();
-        chunks.push(chunk);
-        shown.set(received as f64, total);
+        if let Some(buf) = prealloc {
+            buf.subarray(0, received).buffer().into()
+        } else {
+            let (all, mut at) = (Uint8Array::new_with_length(received), 0);
+            for chunk in chunks {
+                all.set(&chunk, at);
+                at += chunk.length();
+            }
+            all.buffer().into()
+        }
+    } else {
+        res.ask("arrayBuffer", &[]).await.map_err(|e| (e, true, 0))?
+    };
+    let view = Uint8Array::new(&bytes.0);
+    let len = u64::from(view.length());
+    if let Some(exp) = expected {
+        if len != exp {
+            return Err((error(&format!("Truncated download for {url}: got {len} of {exp} bytes")), true, 0));
+        }
     }
-    let (all, mut at) = (Uint8Array::new_with_length(received), 0);
-    for chunk in chunks {
-        all.set(&chunk, at);
-        at += chunk.length();
+    if url.to_lowercase().ends_with(".sofa") {
+        let mut head = [0u8; 8];
+        if view.length() < 8 {
+            return Err((error(&format!("Invalid SOFA file from {url}: too short ({len} bytes)")), false, 0));
+        }
+        view.subarray(0, 8).copy_to(&mut head);
+        if &head != HDF5_MAGIC {
+            return Err((error(&format!("Invalid SOFA file from {url}: missing HDF5 header")), false, 0));
+        }
     }
-    Ok(all.buffer().into())
+    Ok(bytes)
+}
+
+async fn fetch_bytes(url: &str, shown: Option<&Shown>) -> R {
+    const MAX_ATTEMPTS: usize = 3;
+    const BACKOFF_MS: [u32; 2] = [500, 1500];
+    let mut attempt = 0;
+    loop {
+        match fetch_bytes_once(url, shown).await {
+            Ok(bytes) => return Ok(bytes),
+            Err((err, retryable, retry_after)) => {
+                if !retryable || attempt + 1 >= MAX_ATTEMPTS {
+                    return Err(err);
+                }
+                let wait_ms = if retry_after > 0 { (retry_after as u32).saturating_mul(1000) } else { BACKOFF_MS[attempt] };
+                sleep(wait_ms).await;
+                attempt += 1;
+            }
+        }
+    }
 }
 
 thread_local! {
@@ -331,6 +399,7 @@ thread_local! {
     static ROOM_LOAD: Rc<Mutex<()>> = Rc::default();
     static USER_LOAD: Rc<Mutex<()>> = Rc::default();
     static CATALOG: Rc<Mutex<()>> = Rc::default();
+    static LISTENER_SEQ: Cell<u64> = const { Cell::new(0) };
 }
 
 /// Failing is an error: a generation without one of its datasets would sound different.
@@ -1078,6 +1147,8 @@ pub async fn load_listener() {
     if text_value("ashListenerTypeSelect") == "user_sofa" {
         return load_own_listener().await;
     }
+    let seq = LISTENER_SEQ.get().wrapping_add(1);
+    LISTENER_SEQ.set(seq);
     let Some(listener) = chosen_listener() else { return };
     let (code, name, flip) = (listener.str("id"), listener.str("name"), listener.bool("flipPolarity"));
     let (pill, info) = (|t: &str| text_of("ashListenerStatusPill", t), |t: &str| text_of("ashSofaMetaBox", t));
@@ -1101,6 +1172,9 @@ pub async fn load_listener() {
         let key = listener_key(kind, &url, flip);
         match read_listener(kind, &url, &key, &name, flip).await {
             Ok(sofa) => {
+                if LISTENER_SEQ.get() != seq {
+                    return;
+                }
                 sofa.set("loadedKind", kind);
                 sofa.set("loadedListenerKey", format!("{code}|{kind}"));
                 sofa.set("ashParsedKey", key);
@@ -1114,6 +1188,9 @@ pub async fn load_listener() {
             }
             Err(e) => last = J(e),
         }
+    }
+    if LISTENER_SEQ.get() != seq {
+        return;
     }
     pill("SOFA Fetch Failed");
     info(&format!("Could not fetch {name} ({}). Generation is blocked — check the network, or upload the .sofa file.", message(&last.0)));

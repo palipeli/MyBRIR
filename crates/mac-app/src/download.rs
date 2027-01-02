@@ -2,6 +2,7 @@
 //! datasets as files of its own.
 
 use std::sync::OnceLock;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use block2::DynBlock;
 use futures_channel::mpsc::{unbounded, UnboundedSender};
@@ -15,6 +16,76 @@ use webish::net::{Part, Parts, Request};
 
 /// Seconds without a byte after which a download has failed.
 const PATIENCE: f64 = 30.0;
+/// Maximum server-requested wait time we will honor (seconds).
+const MAX_WAIT_SECS: u64 = 900;
+
+fn now_unix_secs() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// Convert a UTC calendar date to Unix days since 1970-01-01 (Howard Hinnant's algorithm).
+fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
+    let y = year - i64::from(month <= 2);
+    let era = y.div_euclid(400);
+    let yoe = (y - era * 400) as u64;
+    let m = month as u64;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + day as u64 - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe as i64 - 719_468
+}
+
+/// Parse RFC 7231 IMF-fixdate (e.g. `Wed, 21 Oct 2026 07:28:00 GMT`) into Unix epoch seconds.
+fn parse_http_date(raw: &str) -> Option<u64> {
+    let after_day = raw.trim().split_once(',').map_or(raw.trim(), |(_, rest)| rest.trim());
+    let mut parts = after_day.split_whitespace();
+    let day: u32 = parts.next()?.parse().ok()?;
+    let month: u32 = match parts.next()? {
+        "Jan" => 1, "Feb" => 2, "Mar" => 3, "Apr" => 4, "May" => 5, "Jun" => 6,
+        "Jul" => 7, "Aug" => 8, "Sep" => 9, "Oct" => 10, "Nov" => 11, "Dec" => 12,
+        _ => return None,
+    };
+    let year: i64 = parts.next()?.parse().ok()?;
+    let time = parts.next()?;
+    let tz = parts.next()?;
+    if tz != "GMT" || parts.next().is_some() || !(1..=31).contains(&day) || year < 1970 {
+        return None;
+    }
+    let mut hms = time.split(':');
+    let h: u64 = hms.next()?.parse().ok()?;
+    let m: u64 = hms.next()?.parse().ok()?;
+    let s: u64 = hms.next()?.parse().ok()?;
+    if hms.next().is_some() || h > 23 || m > 59 || s > 60 {
+        return None;
+    }
+    let days = days_from_civil(year, month, day);
+    if days < 0 {
+        return None;
+    }
+    Some(days as u64 * 86_400 + h * 3_600 + m * 60 + s)
+}
+
+/// Parse `Retry-After` as either delta-seconds or HTTP-date, clamped to `1..=MAX_WAIT_SECS`.
+fn parse_retry_after(raw: &str, now_secs: u64) -> Option<u64> {
+    let t = raw.trim();
+    if let Ok(secs) = t.parse::<u64>() {
+        return Some(secs.clamp(1, MAX_WAIT_SECS));
+    }
+    let target = parse_http_date(t)?;
+    Some(target.saturating_sub(now_secs).clamp(1, MAX_WAIT_SECS))
+}
+
+/// Determine rate-limit wait seconds from `Retry-After` or GitHub `X-RateLimit-*` headers.
+fn parse_rate_limit_wait(retry_after: Option<&str>, remaining: Option<&str>, reset: Option<&str>, now_secs: u64) -> Option<u64> {
+    if let Some(ra) = retry_after.and_then(|v| parse_retry_after(v, now_secs)) {
+        return Some(ra);
+    }
+    if remaining.is_some_and(|v| v.trim() == "0") {
+        if let Some(epoch) = reset.and_then(|v| v.trim().parse::<u64>().ok()) {
+            return Some(epoch.saturating_sub(now_secs).clamp(1, MAX_WAIT_SECS));
+        }
+    }
+    None
+}
 
 define_class!(
     // One for each request; called on a queue of macOS's.
@@ -43,7 +114,12 @@ define_class!(
             let says = |k: &str| r.downcast_ref::<NSHTTPURLResponse>()?.valueForHTTPHeaderField(&NSString::from_str(k)).map(|v| v.to_string());
             // A weak tag does not promise the same bytes.
             let tag = says("ETag").filter(|t| !t.starts_with("W/")).or_else(|| says("Last-Modified"));
-            let wait = says("Retry-After").and_then(|t| t.trim().parse().ok());
+            let wait = parse_rate_limit_wait(
+                says("Retry-After").as_deref(),
+                says("X-RateLimit-Remaining").as_deref(),
+                says("X-RateLimit-Reset").as_deref(),
+                now_unix_secs(),
+            );
             let _ = self.ivars().unbounded_send(Part::Head { status: status as u16, length, tag, wait });
             go_on.call((NSURLSessionResponseDisposition::Allow,));
         }
@@ -187,5 +263,19 @@ mod tests {
         for line in ["range: bytes=5-", "if-range: \"x\"", "accept-encoding: identity", "user-agent: audio-dataset-client"] {
             assert!(asked.contains(line), "{line} is not in {asked}");
         }
+    }
+
+    #[test]
+    fn rate_limit_headers_are_parsed() {
+        assert_eq!(parse_retry_after("7", 1000), Some(7));
+        assert_eq!(parse_retry_after(" 0 ", 1000), Some(1));
+        assert_eq!(parse_retry_after("9999", 1000), Some(MAX_WAIT_SECS));
+        let target = parse_http_date("Wed, 21 Oct 2026 07:28:00 GMT").unwrap();
+        assert_eq!(parse_retry_after("Wed, 21 Oct 2026 07:28:00 GMT", target - 42), Some(42));
+        assert_eq!(parse_retry_after("Wed, 21 Oct 2026 07:28:00 GMT", target + 10), Some(1));
+        assert_eq!(parse_retry_after("not a date", 1000), None);
+        assert_eq!(parse_rate_limit_wait(None, Some("0"), Some("1035"), 1000), Some(35));
+        assert_eq!(parse_rate_limit_wait(None, Some("5"), Some("1035"), 1000), None);
+        assert_eq!(parse_rate_limit_wait(Some("12"), Some("0"), Some("1035"), 1000), Some(12));
     }
 }

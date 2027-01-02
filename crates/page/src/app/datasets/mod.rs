@@ -359,6 +359,7 @@ fn next_tick() {
 fn ended(key: &str, s: &State) {
     let what = title(key);
     let failed = s.failed.len();
+    LOOKED.with_borrow_mut(|l| l.remove(key));
     let text = if let Some(why) = &s.stopped {
         format!("Stopped at {why}")
     } else if failed > 0 {
@@ -693,7 +694,8 @@ fn draw_row(el: &J, key: &str, h: &Have, state: Option<&State>, updated: bool) {
     let act = |name: &str| el.find(&format!("[data-act=\"{name}\"]"));
     hide(&act("cancel"), state.is_none());
     hide(&act("get"), state.is_some() || h.files == h.all);
-    set(&act("get"), if h.files > 0 { "Go on" } else { "Download" });
+    let failed_note = OPEN.with_borrow(|o| o.notes.contains_key(key));
+    set(&act("get"), if failed_note { "Retry failed" } else if h.files > 0 { "Resume" } else { "Download" });
     hide(&act("remove"), state.is_some() || h.files == 0);
     let bar = el.find(".data-bar");
     hide(&bar, state.is_none());
@@ -752,16 +754,22 @@ fn remove(key: String) {
         if !sure(format!("Remove {} of “{}” ({})? {again}", files(h.files), title(&key), size(h.bytes))).await || running(&key) {
             return;
         }
-        let mut failed = None;
-        for i in items(&key) {
-            for p in [i.to.clone(), bulk::beside(&i.to, "part"), bulk::beside(&i.to, "tag")] {
-                if let Err(e) = std::fs::remove_file(&p) {
-                    if e.kind() != std::io::ErrorKind::NotFound {
-                        failed = Some(format!("{}: {e}", i.name));
+        let targets: Vec<(String, PathBuf)> = items(&key).into_iter().map(|i| (i.name, i.to)).collect();
+        let (tx, rx) = futures_channel::oneshot::channel();
+        std::thread::spawn(move || {
+            let mut failed = None;
+            for (name, to) in targets {
+                for p in [to.clone(), bulk::beside(&to, "part"), bulk::beside(&to, "tag")] {
+                    if let Err(e) = std::fs::remove_file(&p) {
+                        if e.kind() != std::io::ErrorKind::NotFound {
+                            failed = Some(format!("{name}: {e}"));
+                        }
                     }
                 }
             }
-        }
+            let _ = tx.send(failed);
+        });
+        let failed = rx.await.ok().flatten();
         if let Some(e) = &failed {
             toast(&format!("Not removed: {e}"), "error");
         }

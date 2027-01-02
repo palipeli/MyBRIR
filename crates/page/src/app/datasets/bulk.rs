@@ -85,6 +85,8 @@ enum End {
 
 /// Tries without a single new byte.
 const TRIES: u32 = 5;
+/// Separate budget for explicit server rate-limit waits so they do not burn transient error retries.
+const MAX_RATE_WAITS: u32 = 6;
 
 impl Bulk {
     pub fn new(loader: Loader, lanes: usize, pause: Duration) -> Bulk {
@@ -257,7 +259,7 @@ impl One<'_> {
         if let Some(p) = part.parent() {
             std::fs::create_dir_all(p).map_err(|e| End::All(e.to_string()))?;
         }
-        let (mut tries, mut anew) = (0, false);
+        let (mut tries, mut rate_waits, mut anew) = (0u32, 0u32, false);
         loop {
             // Another file was told to wait.
             let held = *self.all.0.hold.lock().unwrap_or_else(|e| e.into_inner());
@@ -284,16 +286,22 @@ impl One<'_> {
                 },
                 Some(x) => x,
             };
-            tries = if length(&part) > before { 1 } else { tries + 1 };
-            if tries >= TRIES {
-                return Err(End::All(why));
-            }
             match wait {
                 Some(time) => {
+                    rate_waits += 1;
+                    if rate_waits > MAX_RATE_WAITS {
+                        return Err(End::All(format!("rate limited repeatedly: {why}")));
+                    }
                     *self.all.0.hold.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now() + time);
                     self.pause(time, format!("the server asks to wait {} s", time.as_secs_f64().ceil()))?;
                 }
-                None => self.pause(self.all.0.pause * (1 << (tries - 1)), format!("trying again: {why}"))?,
+                None => {
+                    tries = if length(&part) > before { 1 } else { tries + 1 };
+                    if tries >= TRIES {
+                        return Err(End::All(why));
+                    }
+                    self.pause(self.all.0.pause * (1 << (tries - 1)), format!("trying again: {why}"))?;
+                }
             }
         }
     }
@@ -324,7 +332,9 @@ impl One<'_> {
             206 if from > 0 => {}
             // Asked for more than there is.
             416 => {
-                std::fs::remove_file(part).map_err(disk)?;
+                let _ = std::fs::remove_file(part);
+                let _ = std::fs::remove_file(tag);
+                self.count(0);
                 return Ok(Some(("the server has another file now".into(), None)));
             }
             403 | 429 | 503 if status == 429 || wait.is_some() => {
@@ -664,6 +674,50 @@ mod tests {
         assert!(b.state("g").unwrap().all_files == 2);
         let s = done(&b);
         assert_eq!((s.files, s.open, s.all_bytes, s.failed.as_slice()), (1, 0, 400_000, &["bad: it is not a SOFA file".to_string()][..]));
+        std::fs::remove_dir_all(f).unwrap();
+    }
+
+    #[test]
+    fn rate_limits_do_not_burn_retry_budget() {
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        let f = folder("ratelimit");
+        let b = Bulk::new(Arc::new(|r: &Request| {
+            let n = CALLS.fetch_add(1, Relaxed);
+            if n < 6 {
+                let (tx, rx) = unbounded();
+                tx.unbounded_send(Part::Head { status: 429, length: None, tag: None, wait: Some(0) }).unwrap();
+                return rx;
+            }
+            whole(r, usize::MAX)
+        }), 1, SOON);
+        b.add("g", items(&f, 1)).unwrap();
+        let s = done(&b);
+        assert_eq!((s.files, s.failed.len(), s.stopped.is_none()), (1, 0, true), "{s:?}");
+        std::fs::remove_dir_all(f).unwrap();
+    }
+
+    #[test]
+    fn http_416_clears_part_and_tag_and_recovers() {
+        static FIRST: AtomicUsize = AtomicUsize::new(0);
+        let f = folder("r416");
+        let list = items(&f, 1);
+        std::fs::create_dir_all(list[0].to.parent().unwrap()).unwrap();
+        std::fs::write(beside(&list[0].to, "part"), vec![0u8; 100]).unwrap();
+        std::fs::write(beside(&list[0].to, "tag"), "\"old\"").unwrap();
+        let b = Bulk::new(Arc::new(|r: &Request| {
+            if FIRST.fetch_add(1, Relaxed) == 0 {
+                let (tx, rx) = unbounded();
+                tx.unbounded_send(Part::Head { status: 416, length: None, tag: None, wait: None }).unwrap();
+                return rx;
+            }
+            assert_eq!(r.from, 0, "must restart from 0 after 416 cleared .part/.tag");
+            assert!(r.tag.is_none(), "must drop stale .tag after 416");
+            whole(r, usize::MAX)
+        }), 1, SOON);
+        b.add("g", list.clone()).unwrap();
+        let s = done(&b);
+        assert_eq!((s.files, s.failed.len(), s.stopped.is_none()), (1, 0, true), "{s:?}");
+        assert!(!beside(&list[0].to, "part").exists() && !beside(&list[0].to, "tag").exists());
         std::fs::remove_dir_all(f).unwrap();
     }
 }

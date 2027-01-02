@@ -88,8 +88,8 @@ pub fn fetch(url: &str) -> Option<JsValue> {
     let url = url.to_string();
     Some(promise::future_to_promise(async move {
         let mut parts = network(&Request::plain(&url));
-        let (status, length) = match parts.next().await {
-            Some(Part::Head { status, length, .. }) => (status, length),
+        let (status, length, wait) = match parts.next().await {
+            Some(Part::Head { status, length, wait, .. }) => (status, length, wait),
             Some(Part::Failed(e)) => return Err(error(&e)),
             _ => return Err(error("No answer")),
         };
@@ -99,10 +99,17 @@ pub fn fetch(url: &str) -> Option<JsValue> {
         r.set("status", status as u32);
         r.set("url", url.as_str());
         let headers = plain();
-        headers.set("get", method(move |_, a| Ok(match length {
-            Some(n) if a.first().is_some_and(|k| k.text().eq_ignore_ascii_case("content-length")) => n.to_string().into(),
-            _ => JsValue::Null,
-        })));
+        headers.set("get", method(move |_, a| {
+            let Some(k) = a.first() else { return Ok(JsValue::Null) };
+            let name = k.text();
+            Ok(if name.eq_ignore_ascii_case("content-length") {
+                length.map_or(JsValue::Null, |n| n.to_string().into())
+            } else if name.eq_ignore_ascii_case("retry-after") {
+                wait.map_or(JsValue::Null, |n| n.to_string().into())
+            } else {
+                JsValue::Null
+            })
+        }));
         r.set("headers", headers);
         for k in ["arrayBuffer", "text"] {
             let parts = parts.clone();
