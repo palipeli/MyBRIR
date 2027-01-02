@@ -7,8 +7,8 @@ use mac_core::scope::Analyser;
 use super::{capture, engine, live, pipeline, settings, sound, undo};
 use crate::{args, js::*};
 
-/// Limiter lookahead latency in milliseconds (matches `capture.rs`).
-const LIMITER_MS: f32 = 6.0;
+/// Limiter lookahead latency in milliseconds (matches `capture.rs` and `briq`).
+const LIMITER_MS: f32 = mac_core::sound::LIMITER_MS as f32;
 
 /// Live DSP and latency telemetry for the menu bar header.
 #[derive(Clone, PartialEq, Debug)]

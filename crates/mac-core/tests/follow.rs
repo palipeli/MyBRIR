@@ -157,7 +157,7 @@ impl Stage {
             self.now += 0.01;
             {
                 let mut w = self.world.borrow_mut();
-                let n = w.block.unwrap_or(512);
+                let n = w.block.unwrap_or(256);
                 if !w.stalls {
                     if let Some(m) = &mut w.mixer {
                         m.process(&mut vec![0.1; n], &mut vec![0.1; n]);
@@ -459,27 +459,27 @@ fn power_efficiency_switches_background_block_after_grace() {
     let mut s = Stage::new(Permission::Granted);
     s.world.borrow_mut().playing = true;
     s.tell(Event::Enable(true));
-    assert_eq!(s.world.borrow().opened.last().unwrap().1, 512);
-    // Loud background mode with 2048-frame buffer: waits 5 s grace period, then resizes in place.
-    s.tell(Event::Settings(Box::new(Settings { background: true, bg_block: 2048, ..Settings::default() })));
+    assert_eq!(s.world.borrow().opened.last().unwrap().1, 256);
+    // Loud background mode with 1024-frame buffer: waits 5 s grace period, then resizes in place.
+    s.tell(Event::Settings(Box::new(Settings { background: true, bg_block: 1024, ..Settings::default() })));
     s.pass(3.0);
     assert_eq!(s.world.borrow().resized, Vec::<usize>::new());
     assert_eq!(s.world.borrow().opened.len(), 1);
     s.pass(3.0);
-    assert_eq!(s.world.borrow().resized, vec![2048]);
+    assert_eq!(s.world.borrow().resized, vec![1024]);
     assert_eq!((s.world.borrow().opened.len(), s.world.borrow().open), (1, 1), "must never close/unmute route on resize");
-    // Returning to foreground shrinks back to 512 in place without reopening.
-    s.tell(Event::Settings(Box::new(Settings { background: false, bg_block: 2048, ..Settings::default() })));
+    // Returning to foreground shrinks back to 256 in place without reopening.
+    s.tell(Event::Settings(Box::new(Settings { background: false, bg_block: 1024, ..Settings::default() })));
     s.pass(0.2);
-    assert_eq!(s.world.borrow().resized, vec![2048, 512]);
+    assert_eq!(s.world.borrow().resized, vec![1024, 256]);
     assert_eq!((s.world.borrow().opened.len(), s.world.borrow().open), (1, 1), "must never close/unmute route on shrink");
     // Quiet audio switches opportunistically after 2 s.
     s.world.borrow_mut().level = 0.0;
-    s.tell(Event::Settings(Box::new(Settings { background: true, bg_block: 2048, ..Settings::default() })));
+    s.tell(Event::Settings(Box::new(Settings { background: true, bg_block: 1024, ..Settings::default() })));
     s.pass(1.5);
-    assert_eq!(s.world.borrow().resized, vec![2048, 512]);
+    assert_eq!(s.world.borrow().resized, vec![1024, 256]);
     s.pass(1.0);
-    assert_eq!(s.world.borrow().resized, vec![2048, 512, 2048]);
+    assert_eq!(s.world.borrow().resized, vec![1024, 256, 1024]);
     assert_eq!((s.world.borrow().opened.len(), s.world.borrow().open), (1, 1));
 }
 
@@ -488,18 +488,18 @@ fn shrink_waits_for_effects_ring_out_before_resizing() {
     let mut s = Stage::new(Permission::Granted);
     s.world.borrow_mut().playing = true;
     let apo = std::sync::Arc::new(load_apo("Preamp: -12 dB\nFilter 1: ON PK Fc 1000 Hz Gain 3 dB Q 1.0"));
-    s.tell(Event::Settings(Box::new(Settings { apo: apo.clone(), background: false, bg_block: 2048, ..Settings::default() })));
+    s.tell(Event::Settings(Box::new(Settings { apo: apo.clone(), background: false, bg_block: 1024, ..Settings::default() })));
     s.tell(Event::Enable(true));
-    assert_eq!(s.world.borrow().opened.last().unwrap().1, 512);
-    // Enter background and switch to 2048 in place.
-    s.tell(Event::Settings(Box::new(Settings { apo: apo.clone(), background: true, bg_block: 2048, ..Settings::default() })));
+    assert_eq!(s.world.borrow().opened.last().unwrap().1, 256);
+    // Enter background and switch to 1024 in place.
+    s.tell(Event::Settings(Box::new(Settings { apo: apo.clone(), background: true, bg_block: 1024, ..Settings::default() })));
     s.pass(5.5);
-    assert_eq!(s.world.borrow().resized, vec![2048]);
+    assert_eq!(s.world.borrow().resized, vec![1024]);
     assert_eq!((s.world.borrow().opened.len(), s.world.borrow().open), (1, 1));
     // Return to foreground: route stays open and shrinks cleanly after ring-out finishes.
-    s.tell(Event::Settings(Box::new(Settings { apo, background: false, bg_block: 2048, ..Settings::default() })));
+    s.tell(Event::Settings(Box::new(Settings { apo, background: false, bg_block: 1024, ..Settings::default() })));
     s.pass(0.5);
-    assert_eq!(s.world.borrow().resized, vec![2048, 512]);
+    assert_eq!(s.world.borrow().resized, vec![1024, 256]);
     assert_eq!((s.world.borrow().opened.len(), s.world.borrow().open), (1, 1));
 }
 
@@ -513,25 +513,25 @@ fn overload_gaps_step_up_block_in_place_and_restore_after_cooldown() {
         }
     };
     s.world.borrow_mut().playing = true;
+    s.tell(Event::Block(128));
     s.tell(Event::Enable(true));
-    assert_eq!(s.world.borrow().opened.last().unwrap().1, 512);
+    assert_eq!(s.world.borrow().opened.last().unwrap().1, 128);
     // First callback must have been seen before fault delta triggers step-up.
     tick(&mut s, 1.0);
-    // Simulate a real gap (underrun): steps 512 -> 1024 immediately without closing route.
-    s.world.borrow_mut().gaps = 1;
-    tick(&mut s, 1.0);
-    assert_eq!(s.world.borrow().resized, vec![1024]);
-    assert_eq!((s.world.borrow().opened.len(), s.world.borrow().open), (1, 1));
-    // A second gap steps 1024 -> 2048.
-    s.world.borrow_mut().gaps = 2;
-    tick(&mut s, 1.0);
-    assert_eq!(s.world.borrow().resized, vec![1024, 2048]);
-    // After 45 s clean, steps back down 2048 -> 1024.
-    tick(&mut s, 46.0);
-    assert_eq!(s.world.borrow().resized, vec![1024, 2048, 1024]);
-    // After another 45 s clean, steps back down 1024 -> 512.
-    tick(&mut s, 46.0);
-    assert_eq!(s.world.borrow().resized, vec![1024, 2048, 1024, 512]);
+    // Real gaps step 128 -> 256 -> 512 -> 1024 -> 2048 without closing the route.
+    for (gap, want) in [(1, 256), (2, 512), (3, 1024), (4, 2048)] {
+        s.world.borrow_mut().gaps = gap;
+        tick(&mut s, 1.0);
+        assert_eq!(*s.world.borrow().resized.last().unwrap(), want);
+        assert_eq!((s.world.borrow().opened.len(), s.world.borrow().open), (1, 1));
+    }
+    assert_eq!(s.world.borrow().resized, vec![256, 512, 1024, 2048]);
+    // Each 45 s clean cooldown steps down one notch back to 128.
+    for want in [1024, 512, 256, 128] {
+        tick(&mut s, 48.0);
+        assert_eq!(*s.world.borrow().resized.last().unwrap(), want);
+    }
+    assert_eq!(s.world.borrow().resized, vec![256, 512, 1024, 2048, 1024, 512, 256, 128]);
     assert_eq!((s.world.borrow().opened.len(), s.world.borrow().open), (1, 1));
 }
 
@@ -547,15 +547,15 @@ fn resize_failure_is_reported_and_desk_stays_synced() {
     s.world.borrow_mut().playing = true;
     s.world.borrow_mut().resize_err = Some("device refused".into());
     s.tell(Event::Enable(true));
-    s.tell(Event::Settings(Box::new(Settings { background: true, bg_block: 2048, ..Settings::default() })));
+    s.tell(Event::Settings(Box::new(Settings { background: true, bg_block: 1024, ..Settings::default() })));
     tick(&mut s, 6.0);
     assert!(matches!(s.follow.status(s.now), Status::Error(ref e) if e.contains("device refused")));
-    assert_eq!(s.follow.report(s.now).facts.unwrap().block, 512);
+    assert_eq!(s.follow.report(s.now).facts.unwrap().block, 256);
     // Clearing the failure allows the retry after the 5 s backoff and clears the error status.
     s.world.borrow_mut().resize_err = None;
     tick(&mut s, 6.0);
-    assert_eq!(s.world.borrow().resized, vec![2048]);
-    assert_eq!(s.follow.report(s.now).facts.unwrap().block, 2048);
+    assert_eq!(s.world.borrow().resized, vec![1024]);
+    assert_eq!(s.follow.report(s.now).facts.unwrap().block, 1024);
     assert!(matches!(s.follow.status(s.now), Status::Playing { .. }));
 }
 

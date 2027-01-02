@@ -77,17 +77,20 @@ pub struct Stats {
     pub odd: AtomicBool,
 }
 
-pub(crate) const MAX_FRAMES: usize = 4096;
-/// Baseline frames that stay in the queue for a callback that comes late (1.33 ms @ 48 kHz).
-const RESERVE: usize = 64;
+pub(crate) const MAX_FRAMES: usize = 2048;
+/// Baseline frames that stay in the queue for a callback that comes late (0.67 ms @ 48 kHz).
+const RESERVE: usize = 32;
 /// Upper cap for adaptive reserve after repeated underruns (21.3 ms @ 48 kHz).
 const MAX_RESERVE: usize = 1024;
 /// Step down size when decaying adaptive reserve back toward `RESERVE`.
 const RESERVE_STEP: usize = 64;
 /// Clean seconds required before stepping adaptive reserve down one notch.
 const RESERVE_DECAY_SECS: usize = 15;
-/// Skip 1 Hz latency trims smaller than this to avoid micro-crossfade clicks.
-const TRIM_DEADBAND: usize = 128;
+/// Skip latency trims smaller than this to avoid micro-crossfade clicks (1.0 ms @ 48 kHz).
+const TRIM_DEADBAND: usize = 48;
+/// Fast initial trim window right after start/resize (0.25 s @ 48 kHz), then 1.0 s steady state.
+const FIRST_TRIM_FRAMES: usize = 12_000;
+const STEADY_TRIM_FRAMES: usize = 48_000;
 /// Fade-out length when an unexpected/odd buffer shape arrives.
 const ODD_FADE_FRAMES: usize = 64;
 /// Fade-in / fade-out length on ring-buffer refill (4 ms @ 48 kHz).
@@ -155,6 +158,8 @@ struct Client {
     /// Least that was left in the queue after a read, and the reads counted for it.
     least: usize,
     reads: u32,
+    /// False until the first fast trim window (`0.25 s`) completes after start or resize.
+    settled: bool,
     /// Last callback frame count (resets latency-trim window on live buffer resize).
     last_frames: usize,
     /// Apply a smooth fade-in on the next normal read from the queue.
@@ -282,7 +287,7 @@ impl Route {
         route.channels = inputs.last().copied().unwrap_or(0);
         let split = wiring != Wiring::Joined;
         let wide = route.channels.max(1) as usize;
-        let (feed, queue) = RingBuffer::new(8 * MAX_FRAMES * wide);
+        let (feed, queue) = RingBuffer::new(4 * MAX_FRAMES * wide);
         if split {
             let out_buf = hal::clamp_buffer(output.id, buffer);
             route.feed = Box::into_raw(Box::new(Feed { queue: feed, stats: route.stats.clone() }));
@@ -309,6 +314,7 @@ impl Route {
             last_out: [0.0; 2],
             least: usize::MAX,
             reads: 0,
+            settled: false,
             last_frames: 0,
             fade_in: false,
             trim_tail: vec![0.0; if split { TRIM_FADE * wide } else { 0 }],
@@ -618,8 +624,8 @@ fn trim_spare(least: usize, ready: usize, want: usize, reserve_frames: usize, ch
 
 /// Frames needed in the split queue before transitioning from stopped to flowing.
 #[inline(always)]
-fn startup_need(has_flowed: bool, want: usize, reserve_frames: usize, channels: usize) -> usize {
-    if !has_flowed { 2 * want } else { want + reserve_frames * channels }
+fn startup_need(_has_flowed: bool, want: usize, reserve_frames: usize, channels: usize) -> usize {
+    want + reserve_frames * channels
 }
 
 unsafe extern "C-unwind" fn callback(
@@ -632,7 +638,7 @@ unsafe extern "C-unwind" fn callback(
     client: *mut c_void,
 ) -> i32 {
     let began = mach_absolute_time();
-    let Client { process, stats, left, right, next, queue, held, channels, flowing, has_flowed, reserve, last_out, least, reads, last_frames, fade_in, trim_tail, trim_len } = &mut *(client as *mut Client);
+    let Client { process, stats, left, right, next, queue, held, channels, flowing, has_flowed, reserve, last_out, least, reads, settled, last_frames, fade_in, trim_tail, trim_len } = &mut *(client as *mut Client);
     let outs = buffers(output);
     let Some(first) = outs.first().filter(|b| b.mNumberChannels > 0) else { return 0 };
     let frames = first.mDataByteSize as usize / 4 / first.mNumberChannels as usize;
@@ -643,7 +649,7 @@ unsafe extern "C-unwind" fn callback(
         let want = frames * *channels;
         if frames != *last_frames {
             *last_frames = frames;
-            (*least, *reads) = (usize::MAX, 0);
+            (*least, *reads, *settled) = (usize::MAX, 0, false);
         }
         let mut ready = queue.slots();
         let wait_frames = (ready / *channels) as u64;
@@ -653,13 +659,14 @@ unsafe extern "C-unwind" fn callback(
         }
         let need = startup_need(*has_flowed, want, reserve.frames, *channels);
         if !*flowing && ready >= need {
-            (*flowing, *has_flowed, *least, *reads) = (true, true, usize::MAX, 0);
+            (*flowing, *has_flowed, *least, *reads, *settled) = (true, true, usize::MAX, 0, false);
         }
-        // What is never needed within a second is only delay: it goes, with a short crossfade.
+        // Shed startup overshoot after 0.25 s, then check excess delay every 1.0 s.
         if *flowing && ready >= want {
             *least = (*least).min(ready.saturating_sub(want));
             *reads += 1;
-            if *reads as usize * frames >= 48000 {
+            let window = if *settled { STEADY_TRIM_FRAMES } else { FIRST_TRIM_FRAMES };
+            if *reads as usize * frames >= window {
                 let spare = trim_spare(*least, ready, want, reserve.frames, *channels);
                 if spare > 0 {
                     let fade = (TRIM_FADE * *channels).min(spare).min(want).min(trim_tail.len());
@@ -682,10 +689,12 @@ unsafe extern "C-unwind" fn callback(
                     }
                     stats.trims.store(stats.trims.load(Relaxed) + 1, Relaxed);
                 }
-                if let Some(new_reserve) = reserve.on_clean_second() {
-                    stats.reserve.store(new_reserve as u64, Relaxed);
+                if *settled {
+                    if let Some(new_reserve) = reserve.on_clean_second() {
+                        stats.reserve.store(new_reserve as u64, Relaxed);
+                    }
                 }
-                (*least, *reads) = (usize::MAX, 0);
+                (*least, *reads, *settled) = (usize::MAX, 0, true);
             }
         }
         let held = &mut held[..want];
@@ -874,6 +883,7 @@ mod tests {
         for _ in 0..30 {
             assert_eq!(r.on_clean_second(), None);
         }
+        assert_eq!(r.on_underrun(), 64);
         assert_eq!(r.on_underrun(), 128);
         assert_eq!(r.on_underrun(), 256);
         assert_eq!(r.on_underrun(), 512);
@@ -893,23 +903,23 @@ mod tests {
 
     #[test]
     fn trim_deadband_skips_micro_drift() {
-        // Excess of 32 frames (64 stereo floats) is below TRIM_DEADBAND (128 frames): skipped.
+        // Excess of 16 frames is below TRIM_DEADBAND (48 frames): skipped.
         let want = 512 * 2;
-        assert_eq!(trim_spare((RESERVE + 32) * 2, want + 512 * 2, want, RESERVE, 2), 0);
-        // Excess of 127 frames: still skipped.
-        assert_eq!(trim_spare((RESERVE + 127) * 2, want + 512 * 2, want, RESERVE, 2), 0);
-        // Excess of 128 frames: trimmed cleanly.
-        assert_eq!(trim_spare((RESERVE + 128) * 2, want + 512 * 2, want, RESERVE, 2), 128 * 2);
+        assert_eq!(trim_spare((RESERVE + 16) * 2, want + 512 * 2, want, RESERVE, 2), 0);
+        // Excess of 47 frames: still skipped.
+        assert_eq!(trim_spare((RESERVE + 47) * 2, want + 512 * 2, want, RESERVE, 2), 0);
+        // Excess of 48 frames: trimmed cleanly.
+        assert_eq!(trim_spare((RESERVE + 48) * 2, want + 512 * 2, want, RESERVE, 2), 48 * 2);
         // Respects expanded adaptive reserve.
-        assert_eq!(trim_spare((256 + 64) * 2, want + 1024 * 2, want, 256, 2), 0);
-        assert_eq!(trim_spare((256 + 128) * 2, want + 1024 * 2, want, 256, 2), 128 * 2);
+        assert_eq!(trim_spare((256 + 32) * 2, want + 1024 * 2, want, 256, 2), 0);
+        assert_eq!(trim_spare((256 + 48) * 2, want + 1024 * 2, want, 256, 2), 48 * 2);
     }
 
     #[test]
     fn initial_fill_cushion_survives_early_output_callbacks() {
         let want = 512 * 2;
-        // Even after many output calls, while `has_flowed` is false the 2-block startup cushion holds.
-        assert_eq!(startup_need(false, want, RESERVE, 2), 2 * want);
+        // Single-block startup cushion + reserve (halved vs old 2 * want).
+        assert_eq!(startup_need(false, want, RESERVE, 2), want + RESERVE * 2);
         assert_eq!(startup_need(true, want, RESERVE, 2), want + RESERVE * 2);
         assert_eq!(startup_need(true, want, 256, 2), want + 256 * 2);
     }

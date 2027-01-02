@@ -6,6 +6,9 @@ use crate::chain::{self, needs_rebuild, Options};
 use briq::{compiler::{compile_program, Compiled}, Engine, MAX_CHANNELS, MAX_FRAMES};
 use serde_json::{json, Value};
 
+/// Output limiter look-ahead delay in milliseconds (single source of truth with `briq`).
+pub const LIMITER_MS: f64 = briq::LIMITER_DELAY_SECONDS * 1e3;
+
 use crate::brir::{Brir, Impulse, Reading, Samples, Window};
 
 /// Everything the sound depends on. Cheap to clone.
@@ -280,7 +283,7 @@ impl Program {
         let both_ways = paths[1].iter().chain(&paths[2]).any(|&x| x != 0.0);
         paths.iter_mut().for_each(|p| p.truncate(frames));
         let samples: Vec<f32> = if both_ways { paths.concat() } else { [&paths[0][..], &paths[3]].concat() };
-        Ok(Some(Program { fixed: true, ..Program::new(chain::folded(both_ways), Some(Impulse { samples: Samples::aside(samples), frames }), rate, step)? }))
+        Ok(Some(Program { fixed: true, ..Program::new(chain::folded(both_ways, step as i64), Some(Impulse { samples: Samples::aside(samples), frames }), rate, step)? }))
     }
 
     /// Processor time for a tenth of a second of sound, the best of some tries.

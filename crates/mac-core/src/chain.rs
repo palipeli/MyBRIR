@@ -71,7 +71,7 @@ pub fn latency_of(v: &Value) -> Option<i64> {
 
 /// Convolver block in frames: the app's setting, else the preset's.
 pub fn latency(setting: Option<i64>, stage: Option<&Value>) -> i64 {
-    setting.or_else(|| latency_of(stage?)).unwrap_or(1024)
+    setting.or_else(|| latency_of(stage?)).unwrap_or(256)
 }
 
 /// Settings of the app that the chain depends on.
@@ -255,8 +255,8 @@ fn reverb(id: String, channel: &str, mode: &str, latency: i64, wet: f64, dry_on:
 }
 
 /// A whole chain as one impulse response, with its input: nothing dry, nothing scaled.
-pub fn folded(both_ways: bool) -> Vec<Value> {
-    vec![reverb("folded".into(), "all", if both_ways { "trueStereo" } else { "independent" }, 1024, 0.0, false, 0.0, 0.0)]
+pub fn folded(both_ways: bool, latency: i64) -> Vec<Value> {
+    vec![reverb("folded".into(), "all", if both_ways { "trueStereo" } else { "independent" }, latency, 0.0, false, 0.0, 0.0)]
 }
 
 /// What a running node cannot take over.

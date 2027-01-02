@@ -198,16 +198,12 @@ pub fn stop() {
     show_status("Stopping…", "waits");
 }
 
-/// Frames of a callback, by the latency setting and the room's own.
+/// Frames of a callback, by the latency setting (halved across every mode; `InStep(128)` adds 0 ms).
 pub fn block() -> usize {
-    let preset = state().get("preset");
-    let stage = super::brir::ir_stage(&preset).map(|s| s.lt.value());
-    let setting = mac_core::chain::latency_of(&prefs().get("irLatency").value());
     match value_of("liveLatencyHintSelect").as_str() {
-        "balanced" => 512,
-        "playback" => 1024,
-        // A longer one costs less and adds nothing to a room of that latency.
-        _ => mac_core::chain::latency(setting, stage.as_ref()).clamp(256, 512) as usize,
+        "balanced" => 256,
+        "playback" => 512,
+        _ => 128,
     }
 }
 

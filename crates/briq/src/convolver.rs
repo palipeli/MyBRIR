@@ -646,9 +646,9 @@ pub struct Step {
 impl Step {
     fn cost(&self) -> f64 {
         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-        let base = 20.0 + 1.8 * ((self.block / 512) as f64).log2();
+        let base = 20.0 + 1.8 * (self.block as f64 / 512.0).log2();
         #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
-        let base = 36.0 + 3.5 * ((self.block / 512) as f64).log2();
+        let base = 36.0 + 3.5 * (self.block as f64 / 512.0).log2();
         base + 12.0 * self.full as f64 + 5.2 * (self.partitions - self.full) as f64
     }
 }
@@ -840,6 +840,11 @@ mod tests {
         }
         let steps = |frames, latency, quiet| build_ladder(frames, latency, quiet).iter().map(|s| (s.block, s.offset, s.partitions, s.full)).collect::<Vec<_>>();
         assert_eq!(steps(63000, 512, 12300), [(512, 0, 3, 3), (2048, 1536, 3, 3), (8192, 7680, 7, 1)]);
+        // Low-latency 128- and 256-frame ladders must escalate into larger stages (no -inf cost bug).
+        let l128 = build_ladder(26424, 128, 26424);
+        assert!(l128.len() >= 3 && l128.last().unwrap().block >= 2048, "l128={l128:?}");
+        let l256 = build_ladder(26424, 256, 26424);
+        assert!(l256.len() >= 3 && l256.last().unwrap().block >= 2048, "l256={l256:?}");
     }
 
     /// Noise that dies away, as a long room: what is in half precision is as good as the rest, for a loud and for a soft sound, in step

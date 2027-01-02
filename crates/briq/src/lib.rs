@@ -32,6 +32,7 @@ mod convolver;
 mod fft;
 mod half;
 mod limiter;
+pub use limiter::DELAY_SECONDS as LIMITER_DELAY_SECONDS;
 use convolver::Timing;
 
 // talc dynamic WASM allocator (replaces dlmalloc in the shipped build;
@@ -187,7 +188,8 @@ const MIN_STEP: usize = 256;
 
 fn timing(latency: usize, host_block: usize) -> Timing {
     let steps = host_block.is_power_of_two() && (convolver::DIRECT_HEAD..=MAX_FRAMES).contains(&host_block);
-    if steps && host_block >= latency.clamp(convolver::DIRECT_HEAD, MIN_STEP) {
+    // Allow InStep(128) even when preset asks for 256/512/1024 so low-latency mode never adds +21.3 ms.
+    if steps && (host_block >= latency.clamp(convolver::DIRECT_HEAD, MIN_STEP) || host_block == convolver::DIRECT_HEAD) {
         Timing::InStep(host_block)
     } else {
         Timing::Latency(latency)
@@ -2874,7 +2876,7 @@ mod alloc_guard_tests {
             let db = 10.0 * (error / power).log10();
             assert!(db < -120.0, "host block {host}: {db:.1} dB");
         }
-        assert_eq!(timing(1024, 128), Timing::Latency(1024));
+        assert_eq!(timing(1024, 128), Timing::InStep(128));
         assert_eq!(timing(0, 128), Timing::InStep(128));
         assert_eq!(timing(1024, 480), Timing::Latency(1024));
     }

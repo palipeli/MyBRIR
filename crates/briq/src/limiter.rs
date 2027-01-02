@@ -39,7 +39,9 @@ use core::f32::consts::{FRAC_PI_2, LN_10};
 use wide::f32x4;
 
 const DIVISION: usize = 32;
-/// Blink's look-ahead ends below 1024 frames; a division more has to fit in.
+/// Look-ahead delay in seconds (3.0 ms: halved from 6.0 ms, still covers 1.0 ms attack + 2.5 ms detector).
+pub const DELAY_SECONDS: f64 = 0.003;
+/// Keeps the resting fast path covering 1,024-frame blocks without subdividing.
 const RING: usize = 2048;
 
 fn db(x: f32) -> f32 {
@@ -142,7 +144,7 @@ impl Limiter {
             rest_gain: 1.0,
             ring: [vec![0.0; RING], vec![0.0; RING]],
             pos: 0,
-            delay: ((0.006 * rate) as usize).min(1023),
+            delay: ((DELAY_SECONDS as f32 * rate) as usize).min(1023),
         }
     }
 

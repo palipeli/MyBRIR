@@ -300,7 +300,9 @@ const RESIZE_RETRY: f64 = 5.0;
 
 fn step_up_block(current: usize) -> Option<usize> {
     match current {
-        ..=511 => Some(512),
+        ..=127 => Some(128),
+        128..=255 => Some(256),
+        256..=511 => Some(512),
         512..=1023 => Some(1024),
         1024..=2047 => Some(2048),
         _ => None,
@@ -311,6 +313,8 @@ fn step_down_block(current: usize, floor: usize) -> Option<usize> {
     let next = match current {
         1025.. => 1024,
         513..=1024 => 512,
+        257..=512 => 256,
+        129..=256 => 128,
         _ => return None,
     };
     (next > floor).then_some(next)
@@ -320,7 +324,7 @@ impl<S: System> Follow<S> {
     /// `scope` sees all that is played.
     pub fn new(system: S, settings: Settings, scope: Arc<Scope>) -> Follow<S> {
         Follow {
-            system, settings, capture: Capture::default(), looking: None, around: None, enabled: false, asleep: false, block: 512, forced: None, misfits: 0, open: None, memo: None, alert: 0.0, wait: 0.0, failures: 0, tried: None, hurry: 0.0, error: None,
+            system, settings, capture: Capture::default(), looking: None, around: None, enabled: false, asleep: false, block: 256, forced: None, misfits: 0, open: None, memo: None, alert: 0.0, wait: 0.0, failures: 0, tried: None, hurry: 0.0, error: None,
             pending: false, calm: 0.0, bg_due: None, chain_error: None, scope,
         }
     }

@@ -324,8 +324,8 @@ pub fn output() -> Output {
 /// Desired background callback block size from Power efficiency settings (`0` = keep foreground size).
 pub fn bg_block() -> usize {
     SOUND.with_borrow(|s| match s.power_mode.as_str() {
-        "balanced" => 1024,
-        "max" => 2048,
+        "balanced" => 512,
+        "max" => 1024,
         _ => 0,
     })
 }

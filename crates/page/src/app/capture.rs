@@ -178,8 +178,8 @@ fn show_permission() {
     id("capAllowBtn").set("hidden", around.permission == Permission::Granted);
 }
 
-/// Milliseconds that the limiter looks ahead.
-const LIMITER_MS: f64 = 6.0;
+/// Milliseconds that the limiter looks ahead (from `mac_core::sound::LIMITER_MS`).
+const LIMITER_MS: f64 = mac_core::sound::LIMITER_MS;
 
 /// The way from an app to the ear, as Core Audio tells it, and our own part of it.
 fn show_delay() {

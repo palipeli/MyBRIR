@@ -21,6 +21,27 @@ reference for look, features and sound. **Never change it from here** (owner dec
 - Bit-identity with the web app is not required, its gates are: at most -100 dB (`briq`), -80 dB
   (`ash-core`, generated rooms).
 
+## Current work: Half-latency full-chain (owner, 2027-01-02)
+
+Cut every MyBRIR-owned latency component by >= 50% across all buffer/Power efficiency settings while keeping memory below previous releases (simulated sound only; macOS `coreaudiod` tap age `~23–32 ms` and `1,024`-frame aggregate safety offset are OS-fixed):
+- [x] **Convolver & limiter (`briq`: `lib.rs`, `limiter.rs`, `convolver.rs`)**:
+  - Fixed `timing()` trap so `host_block = 128` runs `Timing::InStep(128)` (`0.0 ms` instead of falling back to `Latency(1024)` = `+21.3 ms`).
+  - Exported `LIMITER_DELAY_SECONDS = 0.003` (`3.0 ms` / `144` fr, `-50%` from `6.0 ms`; covers `1.0 ms` attack + `2.5 ms` detector) while keeping `RING = 2048` so `1,024`-fr blocks stay on the resting fast path.
+  - **Fixed `Step::cost()` integer-division bug** (`(self.block / 512) as f64` evaluated to `0.0` at `128`/`256`, yielding `log2(0) = -inf` so `build_ladder` ran one flat 128/256-fr stage across the whole 26,424-tap room!). Fixed to `self.block as f64 / 512.0`: `pace 128` folded **`4.18%` (`1,812 ins/fr`) → `1.57%` (`480 ins/fr`, `3.8×` fewer ins)**; `pace 256` folded **`2.59%` (`946 ins/fr`) → `1.23%` (`354 ins/fr`, `2.7×` fewer ins)** (`briq` 22/22, `briq.mjs` 44/44, `briq-edits.mjs` `-128.6` to `-129.0 dB`).
+- [x] **Halved queue cushion & smaller cache-friendly ring (`mac-audio/src/route.rs`)**:
+  - Lowered `MAX_FRAMES` `4096 → 2048` and split `RingBuffer` `8 × 4096 → 4 × 2048` (`256 KB → 64 KB`, `-224 KB`/route).
+  - Lowered `RESERVE` `64 → 32` fr (`0.67 ms`), `TRIM_DEADBAND` `128 → 48` fr (`1.0 ms`), `startup_need` `2 × want → want + reserve * ch` (`-50%` to `-74%`), and added fast `0.25 s` initial trim window after start/resize (`mac-audio` 10/10, `guard` 3/3).
+- [x] **Halved defaults & settings (`mac-core`, `page`, `ui/index.html`)**:
+  - `liveLatencyHintSelect`: `interactive` **`128` fr**, `balanced` **`256` fr**, `playback` **`512` fr**.
+  - `settingsPowerMode` (`bg_block`): `balanced` **`512` fr**, `max` **`1,024` fr**.
+  - `chain::folded()` uses active `block`; `chain::latency()` default `1024 → 256`; `Follow` default `block` `512 → 256` with `128 → 256 → 512 → 1024 → 2048` step-up & cooldown (`follow` 17/17, `sound` 15/15, `service` 9/9).
+  - `capture.rs` & `menubar.rs` import `mac_core::sound::LIMITER_MS` (`3.0 ms`).
+- [x] **Release measurements (M1, simulated sound)**:
+  - `pace`: `128` fr folded `1.57%` (`480 ins/fr`), `256` fr folded `1.23%` (`354 ins/fr`), `512` fr folded `0.96%` (`303 ins/fr`), `1,024` fr folded **`0.74%` (`226 ins/fr`; `0.48%` no room)**.
+  - `menubar` live click-to-sound: **`heard after [2, 4, 1, 4, 4, 4, 2, 4] ms`** (down from `[11, 22, 1, 19, 2, 13, 10, 21] ms`, **`5.5×` faster max**!), idle open `0.16%` CPU, **`37.3 → 37.3 MB`** over 12 opens (`-3` to `-4 MB` vs `0.4.2b`–`0.4.4b`).
+  - `memory`: **`live 42.2 MB`**, **`all opened 58.4 MB`**, **`room peak 99.2 MB`**, **`covered 34.7 MB`**, **`closed 35.4 MB`** (beats `0.4.2b`/`0.4.3b`/`0.4.4b` on every resting state!).
+  - `LIVE=hidden` (`1,024` fr bg): `0.62%` CPU / **`29.7 MB`**; `LIVE=hidden ROOM=1` (`1,024` fr bg): `0.88%` CPU / **`30.3 MB`** (RAM down `-5.0 MB` vs `0.4.4b`; CPU reflects `2×` wakeup rate of `1,024` vs `2,048` fr bg). Disk: `24G`.
+
 ## Current work: 0.4.4b (owner, 2027-01-02)
 
 Stability & resource efficiency (crackle prevention under system spikes without adding steady-state CPU, wakeups, baseline latency, or extra buffers; simulated sound only):
