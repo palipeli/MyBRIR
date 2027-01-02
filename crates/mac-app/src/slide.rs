@@ -27,10 +27,10 @@ const LONG: f64 = 256.0;
 const AHEAD: f64 = 640.0;
 
 /// So many of them are left when the next ones are drawn: that takes some frames.
-const SOON: f64 = 192.0;
+const SOON: f64 = 128.0;
 
 /// What has gone out of view stays for so long, for one who goes back.
-const BEHIND: f64 = 128.0;
+const BEHIND: f64 = 256.0;
 
 /// After the last movement. Long enough for a mouse wheel's next click, and for a finger that is put down again.
 const LINGERS: Duration = Duration::from_millis(400);
@@ -207,7 +207,7 @@ impl Slides {
             self.spare = Pool::default();
         } else {
             // One comes in at one end when another has gone at the other one.
-            self.spare.keep(2 * covered + 3);
+            self.spare.keep(2 * covered + 4);
         }
     }
 

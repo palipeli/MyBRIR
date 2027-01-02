@@ -81,7 +81,15 @@ Checklist (tick only when verified, measured, committed, and pushed):
     - `smooth` synthetic rapid sweeps: `menu sweep` (5/sec) **`10.53% avg / 14.50% peak CPU`**; `tab/drawer sweep` **`10.38% avg / 16.31% peak CPU`**. Honest note: the `<= 3%` max target is **not** met under continuous 3–5/sec full-window sweeps because each single frame takes ~`10–14 ms` (`14 ms / 200 ms = 7%` floor; ~`0.9%` at 1 switch/1.5 s).
     - `sweep SIZE=0` follow-up frame time (`then X ms at most`): `dark live` `3.9 -> 0.4 ms`, `spatial` `3.0 -> 0.5 ms`, `surround` `3.1 -> 0.5 ms`, `peq` `3.6 -> 0.5 ms`, `Room drawer` `4.0 -> 0.6 ms` (`56/56`, `0` faults; one `94.4 ms` cold outlier on `dark live` first open — recheck in P8).
     - `drawn`: 100% pass (0 px diff, 0 clashes). Disk: `27G`.
-- [ ] **P5. Scrolling smoothness without CPU spikes**
+- [x] **P5. Scrolling smoothness without CPU spikes**
+  - Post-P4 `MYBRIR_WHY=1 smooth` confirmed **zero** `Some("animations")` wakeups anywhere during scrolling. Remaining whole frames during scroll are normal strip refills (`whole: None scrolled`, `1.6–6.8 ms`) when `AHEAD` (`640 px`, matching `peq_island::REACH = 400 × 1.6 = 640 px` and `headphones::MORE = 14 × 30 × 1.6 = 672 px`) reaches `SOON`, plus occasional `live_island` 1 Hz tick and direction-reversal `BEHIND`.
+  - Tuned `crates/mac-app/src/slide.rs`: `SOON: 192.0 -> 128.0` (`+14%` runway per refill while keeping >10–20 frames lookahead), `BEHIND: 128.0 -> 256.0` (keeps 1 extra strip on scroll reversal), and `spare.keep(2 * covered + 4)` (recycles the extra behind-strip `IOSurface`).
+  - `release` measurements (M1, simulated sound, vs P4):
+    - `the list of filters`: `60 fps`, `19 whole`, `0 gaps`, `0.1 ms` median / `0.2 ms` p90 / **`16.8 -> 13.7 ms`** max (`-18.5%`), steps `6.0 px` (`0%` uneven), main **`6.33% -> 5.15%`** (`-18.6%`), wakeups **`192 -> 161/s`**, `148.3 -> 133.7 M ins/s`.
+    - `the headphones`: `60 fps`, `11 whole`, `0 gaps`, `0.1 ms` median / `0.2 ms` p90 / `8.6 ms` max, main `3.95%`, wakeups **`191 -> 170/s`**, `90.2 -> 89.1 M ins/s`.
+    - `the settings`: `60 fps`, `12 whole`, `0 gaps`, `0.1 ms` median / `0.2 ms` p90 / `7.7 ms` max, main **`5.31% -> 3.86%`** (`-27.3%`), wakeups **`193 -> 157/s`**, `156.1 -> 130.3 M ins/s`.
+    - `smooth` menus/sweeps also dropped: `first` `9.2 ms max`, `next` `7.8 ms max`, `effects` `8.9 ms max`; `menu sweep` `9.76% avg / 13.22% peak`, `tab/drawer sweep` `8.89% avg / 11.11% peak`.
+  - Gates: `filmed` (`600 looks`, `1584 px @ 12 px/fr`), `drawn` (0 px diff, 0 clashes), `headphones` (100% pass). Note: `MYBRIR_PROOF=1 smooth` compares `next` (with `kept.further = 640 px` off-screen pre-render) against `anew` (without `further`), so command counts differ while scrolling; pixel-level `drawn` verifies `0 of 5184000 pixels differ`. Disk: `27G`.
 - [ ] **P6. Downloadable contents handling & failure recovery**
 - [ ] **P7. Menu bar visual polish, symmetry & live DSP/latency telemetry**
 - [ ] **P8. Deep usability testing, iteration & 0.4.2b release (`VERSION` bump)**
