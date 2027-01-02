@@ -169,9 +169,6 @@ pub fn start() {
         return toast("Nothing is captured during a blind test: end it, or leave its page first.", "error");
     }
     win().call("stopSpatial", &[]);
-    if let Err(e) = engine::ensure() {
-        return toast(&format!("The capture failed: {}", message(&e)), "error");
-    }
     audio_el().call("pause", &[]);
     set("wantActive", true);
     show_status("Starting…", "waits");
@@ -179,7 +176,13 @@ pub fn start() {
     sound::begin();
     sound::send(Event::Block(block()));
     sound::send(Event::Capture(Box::new(capture::wish())));
-    engine::apply();
+    let had_ctx = engine::ctx().is_some();
+    if let Err(e) = engine::ensure() {
+        return toast(&format!("The capture failed: {}", message(&e)), "error");
+    }
+    if had_ctx {
+        engine::apply();
+    }
     sound::send(Event::Enable(true));
     wave::begins();
     spawn(sync_wake_lock());

@@ -108,6 +108,8 @@ pub struct State {
     backdrops: RefCell<[Backdrop; 2]>,
     /// Cached fitted/greyscaled backdrop images keyed by source picture to avoid 16 MB re-decodes on theme toggles.
     backdrop_images: RefCell<[Option<(Picture, Option<CFRetained<objc2_core_graphics::CGImage>>)>; 2]>,
+    /// Background-prewarmed inactive theme backdrop, consumed on switch and dropped when idle/hidden.
+    warm_backdrop: std::sync::Arc<std::sync::Mutex<Option<(Picture, Option<PreparedBackdrop>)>>>,
     /// Shows the picture, below the page.
     picture: Retained<objc2_quartz_core::CALayer>,
     /// Time spent on frames, for measurements.
@@ -981,6 +983,7 @@ impl PageView {
         s.tiles.borrow_mut().rest();
         s.lives.borrow_mut().rest();
         s.veils.borrow_mut().rest();
+        s.slides.borrow_mut().rest();
         RESTS.set(objc2::rc::Weak::from(self));
         give_back_soon();
         rest_later();
@@ -1218,6 +1221,24 @@ impl State {
         }
     }
 
+    /// Pre-decode the inactive theme wallpaper on a background thread so toggling themes never stalls the click.
+    pub fn warm_backdrop(&self) {
+        let Some(dark) = self.shown.get() else { return };
+        let other = (!dark) as usize;
+        let pic = self.backdrops.borrow()[other].picture.clone();
+        if pic == Picture::None || self.backdrop_images.borrow()[other].as_ref().is_some_and(|(p, _)| *p == pic) {
+            return;
+        }
+        if self.warm_backdrop.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|(p, _)| *p == pic) {
+            return;
+        }
+        let slot = self.warm_backdrop.clone();
+        std::thread::spawn(move || {
+            let prepared = objc2::rc::autoreleasepool(|_| decode_prepared(&pic));
+            *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some((pic, prepared));
+        });
+    }
+
     fn put_backdrop(&self, layer: &objc2_quartz_core::CALayer, dark: bool) {
         let b = self.backdrops.borrow();
         let b = &b[dark as usize];
@@ -1225,18 +1246,18 @@ impl State {
         let image = match cached {
             Some(img) => img,
             None => {
-                let picture = match &b.picture {
-                    Picture::File(path) => NSImage::initWithContentsOfFile(NSImage::alloc(), &NSString::from_str(path)),
-                    Picture::Bytes(bytes) => NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(bytes)),
-                    Picture::None => None,
+                let warmed = {
+                    let mut w = self.warm_backdrop.lock().unwrap_or_else(|e| e.into_inner());
+                    if w.as_ref().is_some_and(|(p, _)| *p == b.picture) {
+                        w.take().map(|(_, p)| p)
+                    } else {
+                        None
+                    }
                 };
-                // SAFETY: no proposed area, context or hints are given; a layer takes an image as its contents.
-                let decoded = picture.and_then(|p| unsafe { p.CGImageForProposedRect_context_hints(std::ptr::null_mut(), None, None) });
-                let small = decoded.as_deref().and_then(fitted);
-                let plain = small.as_deref().and_then(grey);
-                let img = plain.or(small);
-                self.backdrop_images.borrow_mut()[dark as usize] = Some((b.picture.clone(), img.clone()));
-                img
+                let prepared = warmed.unwrap_or_else(|| decode_prepared(&b.picture));
+                let small = prepared.and_then(to_cgimage);
+                self.backdrop_images.borrow_mut()[dark as usize] = Some((b.picture.clone(), small.clone()));
+                small
             }
         };
         let [r, g, bl] = b.colour;
@@ -1270,19 +1291,88 @@ pub enum Picture {
     None,
 }
 
+enum PreparedBackdrop {
+    Grey { w: usize, h: usize, data: std::sync::Arc<dyn AsRef<[u8]> + Send + Sync> },
+    Rgba { w: usize, h: usize, data: Vec<u8> },
+}
+
+fn decode_prepared(pic: &Picture) -> Option<PreparedBackdrop> {
+    let picture = match pic {
+        Picture::File(path) => NSImage::initWithContentsOfFile(NSImage::alloc(), &NSString::from_str(path)),
+        Picture::Bytes(bytes) => NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(bytes)),
+        Picture::None => None,
+    };
+    // SAFETY: no proposed area, context or hints are given; a layer takes an image as its contents.
+    let decoded = picture.and_then(|p| unsafe { p.CGImageForProposedRect_context_hints(std::ptr::null_mut(), None, None) });
+    decoded.as_deref().and_then(prepare_backdrop)
+}
+
 /// No more pixels than 1,920 a side: a photograph would take 50 MB and more. It lies behind everything, and softly.
-fn fitted(image: &objc2_core_graphics::CGImage) -> Option<CFRetained<objc2_core_graphics::CGImage>> {
+/// Draws the image once into a single buffer, converting greyscale images to 1 byte/pixel (`set_aside`).
+fn prepare_backdrop(image: &objc2_core_graphics::CGImage) -> Option<PreparedBackdrop> {
     use objc2_core_graphics::*;
-    let (w, h) = (CGImage::width(Some(image)) as f64, CGImage::height(Some(image)) as f64);
-    let k = (1920.0 / w.max(h)).min(1.0);
-    let (w, h) = ((w * k).round().max(1.0), (h * k).round().max(1.0));
-    // SAFETY: the context has memory of its own; the name is a constant of the framework.
+    let (sw, sh) = (CGImage::width(Some(image)) as f64, CGImage::height(Some(image)) as f64);
+    let k = (1920.0 / sw.max(sh)).min(1.0);
+    let (w, h) = ((sw * k).round().max(1.0) as usize, (sh * k).round().max(1.0) as usize);
+    let mut pixels = vec![0u8; w * h * 4];
+    // SAFETY: the buffer is sized for w * h * 4 bytes and outlives the context.
     unsafe {
         let space = CGColorSpace::with_name(Some(kCGColorSpaceSRGB));
-        let c = CGBitmapContextCreate(std::ptr::null_mut(), w as usize, h as usize, 8, 0, space.as_deref(), CGImageAlphaInfo::NoneSkipLast.0)?;
+        let c = CGBitmapContextCreate(pixels.as_mut_ptr().cast(), w, h, 8, 4 * w, space.as_deref(), CGImageAlphaInfo::NoneSkipLast.0)?;
         CGContext::set_interpolation_quality(Some(&c), CGInterpolationQuality::High);
-        CGContext::draw_image(Some(&c), CGRect { origin: CGPoint { x: 0.0, y: 0.0 }, size: CGSize { width: w, height: h } }, Some(image));
-        CGBitmapContextCreateImage(Some(&c))
+        CGContext::draw_image(Some(&c), CGRect { origin: CGPoint { x: 0.0, y: 0.0 }, size: CGSize { width: w as f64, height: h as f64 } }, Some(image));
+    }
+    // The picture was compressed: a step of colour here and there is no colour.
+    let is_grey = !pixels.chunks_exact(4).any(|p| p[0].abs_diff(p[1]) > 2 || p[1].abs_diff(p[2]) > 2);
+    if is_grey {
+        let curve: [u8; 256] = std::array::from_fn(|i| {
+            let x = i as f64 / 255.0;
+            let light = if x <= 0.04045 { x / 12.92 } else { ((x + 0.055) / 1.055).powf(2.4) };
+            (255.0 * light.powf(1.0 / 2.2)).round() as u8
+        });
+        let levels: Vec<u8> = pixels.chunks_exact(4).map(|p| curve[p[1] as usize]).collect();
+        drop(pixels);
+        // 2.7 MB that macOS can take back. Core Graphics reads them where they are, and lets go of them at the end.
+        return Some(PreparedBackdrop::Grey { w, h, data: mac_core::deck::set_aside(&levels).ok()? });
+    }
+    Some(PreparedBackdrop::Rgba { w, h, data: pixels })
+}
+
+fn to_cgimage(prepared: PreparedBackdrop) -> Option<CFRetained<objc2_core_graphics::CGImage>> {
+    use objc2_core_graphics::*;
+    match prepared {
+        PreparedBackdrop::Grey { w, h, data } => {
+            let len = w * h;
+            let held = Box::new(data);
+            let at = (**held).as_ref().as_ptr();
+            unsafe extern "C-unwind" fn gone(held: *mut std::ffi::c_void, _: std::ptr::NonNull<std::ffi::c_void>, _: usize) {
+                // SAFETY: the box from below, once.
+                drop(unsafe { Box::from_raw(held.cast::<std::sync::Arc<dyn AsRef<[u8]> + Send + Sync>>()) });
+            }
+            // SAFETY: the bytes live until `gone` is called.
+            let provider = unsafe { CGDataProvider::with_data(Box::into_raw(held).cast(), at.cast(), len, Some(gone)) }?;
+            // SAFETY: one byte for each of w x h pixels, and no decode array.
+            unsafe {
+                let space = CGColorSpace::with_name(Some(kCGColorSpaceGenericGrayGamma2_2));
+                CGImage::new(w, h, 8, 8, w, space.as_deref(), CGBitmapInfo(CGImageAlphaInfo::None.0), Some(&provider), std::ptr::null(), true, CGColorRenderingIntent::RenderingIntentDefault)
+            }
+        }
+        PreparedBackdrop::Rgba { w, h, data } => {
+            let len = data.len();
+            let held = Box::new(data);
+            let at = held.as_ptr();
+            unsafe extern "C-unwind" fn gone_rgba(held: *mut std::ffi::c_void, _: std::ptr::NonNull<std::ffi::c_void>, _: usize) {
+                // SAFETY: the box from below, once.
+                drop(unsafe { Box::from_raw(held.cast::<Vec<u8>>()) });
+            }
+            // SAFETY: the bytes live until `gone_rgba` is called.
+            let provider = unsafe { CGDataProvider::with_data(Box::into_raw(held).cast(), at.cast(), len, Some(gone_rgba)) }?;
+            // SAFETY: four bytes per pixel, matching the context above.
+            unsafe {
+                let space = CGColorSpace::with_name(Some(kCGColorSpaceSRGB));
+                CGImage::new(w, h, 8, 32, 4 * w, space.as_deref(), CGBitmapInfo(CGImageAlphaInfo::NoneSkipLast.0), Some(&provider), std::ptr::null(), true, CGColorRenderingIntent::RenderingIntentDefault)
+            }
+        }
     }
 }
 
@@ -1383,6 +1473,15 @@ fn rest_later() {
                 if let Ok(mut x) = v.ivars().veils.try_borrow_mut() {
                     x.rest();
                 }
+                if let Ok(mut sl) = v.ivars().slides.try_borrow_mut() {
+                    sl.rest();
+                }
+                if let Some(dark) = v.ivars().shown.get() {
+                    if let Ok(mut imgs) = v.ivars().backdrop_images.try_borrow_mut() {
+                        imgs[(!dark) as usize] = None;
+                    }
+                    *v.ivars().warm_backdrop.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                }
             }
             compact_later(20);
             give_back_soon();
@@ -1414,45 +1513,7 @@ pub fn give_back_in(seconds: u64) {
     });
 }
 
-/// A picture without colour with one byte for a pixel, not four: the background's was 11 MB. `None` if
-/// it has colour. The system's grey has another curve than sRGB, so the levels are put on that.
-fn grey(image: &objc2_core_graphics::CGImage) -> Option<CFRetained<objc2_core_graphics::CGImage>> {
-    use objc2_core_graphics::*;
-    let (w, h) = (CGImage::width(Some(image)), CGImage::height(Some(image)));
-    let all = CGRect { origin: CGPoint { x: 0.0, y: 0.0 }, size: CGSize { width: w as f64, height: h as f64 } };
-    let mut pixels = vec![0u8; w * h * 4];
-    // SAFETY: the memory is as large as said, and outlives the context.
-    unsafe {
-        let space = CGColorSpace::with_name(Some(kCGColorSpaceSRGB));
-        let c = CGBitmapContextCreate(pixels.as_mut_ptr().cast(), w, h, 8, 4 * w, space.as_deref(), CGImageAlphaInfo::NoneSkipLast.0)?;
-        CGContext::draw_image(Some(&c), all, Some(image));
-    }
-    // The picture was compressed: a step of colour here and there is no colour.
-    if pixels.chunks_exact(4).any(|p| p[0].abs_diff(p[1]) > 2 || p[1].abs_diff(p[2]) > 2) {
-        return None;
-    }
-    let curve: Vec<u8> = (0..256).map(|i| {
-        let x = i as f64 / 255.0;
-        let light = if x <= 0.04045 { x / 12.92 } else { ((x + 0.055) / 1.055).powf(2.4) };
-        (255.0 * light.powf(1.0 / 2.2)).round() as u8
-    }).collect();
-    let levels: Vec<u8> = pixels.chunks_exact(4).map(|p| curve[p[1] as usize]).collect();
-    drop(pixels);
-    // 2.7 MB that macOS can take back. Core Graphics reads them where they are, and lets go of them at the end.
-    let held = Box::new(mac_core::deck::set_aside(&levels).ok()?);
-    let (at, len) = ((**held).as_ref().as_ptr(), levels.len());
-    unsafe extern "C-unwind" fn gone(held: *mut std::ffi::c_void, _: std::ptr::NonNull<std::ffi::c_void>, _: usize) {
-        // SAFETY: the box from below, once.
-        drop(unsafe { Box::from_raw(held.cast::<std::sync::Arc<dyn AsRef<[u8]> + Send + Sync>>()) });
-    }
-    // SAFETY: the bytes live until `gone` is called.
-    let provider = unsafe { CGDataProvider::with_data(Box::into_raw(held).cast(), at.cast(), len, Some(gone)) }?;
-    // SAFETY: one byte for each of w x h pixels, and no decode array.
-    unsafe {
-        let space = CGColorSpace::with_name(Some(kCGColorSpaceGenericGrayGamma2_2));
-        CGImage::new(w, h, 8, 8, w, space.as_deref(), CGBitmapInfo(CGImageAlphaInfo::None.0), Some(&provider), std::ptr::null(), true, CGColorRenderingIntent::RenderingIntentDefault)
-    }
-}
+
 
 /// Opens the window. The app runs until `NSApplication::run` ends.
 pub fn open(mtm: MainThreadMarker, doc: BaseDocument, logic: Box<dyn Logic>, title: &str, pictures: [String; 2], size: (f64, f64)) -> (Retained<NSWindow>, Retained<PageView>) {
@@ -1479,7 +1540,7 @@ pub fn open(mtm: MainThreadMarker, doc: BaseDocument, logic: Box<dyn Logic>, tit
     let [light, dark] = pictures.map(Picture::File);
     let backdrops = RefCell::new([Backdrop { picture: light, strength: 1.0, colour: [0.965, 0.961, 0.957] }, Backdrop { picture: dark, strength: 1.0, colour: [0.071; 3] }]);
     let state = State {
-        behind: behind.clone(), picture: picture.clone(), backdrops, backdrop_images: RefCell::default(), shown: Cell::new(None),
+        behind: behind.clone(), picture: picture.clone(), backdrops, backdrop_images: RefCell::default(), warm_backdrop: std::sync::Arc::default(), shown: Cell::new(None),
         doc: RefCell::new(doc), logic: RefCell::new(logic), frame: RefCell::default(), res: RefCell::default(), tiles: RefCell::default(), lives: RefCell::default(), slides: RefCell::default(), veils: RefCell::default(), kept: RefCell::default(), room: RefCell::default(), painter: RefCell::default(),
         sized: Cell::new(Instant::now()), size: Cell::new(Size { width: 0.0, height: 0.0, scale: 2.0, dark: true }), buttons: Cell::new(MouseEventButtons::None), begun: Instant::now(), link: RefCell::default(), due: Cell::new(false), changed: Cell::new(true), last: Cell::default(), until: Cell::new(Instant::now()), spent: Cell::default(), away: Cell::new(false), covered: Cell::default(), small: RefCell::default(), looked: Cell::new(Instant::now()), hint: RefCell::default(), said: RefCell::default(), marked: RefCell::default(),
     };
@@ -1530,6 +1591,8 @@ impl PageView {
         s.slides.borrow_mut().clear(off);
         s.veils.borrow_mut().clear(off);
         crate::tiles::empty_old(off);
+        *s.backdrop_images.borrow_mut() = [None, None];
+        *s.warm_backdrop.lock().unwrap_or_else(|e| e.into_inner()) = None;
         s.frame.take();
         s.room.take();
         if s.painter.borrow_mut().rest(true) {

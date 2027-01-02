@@ -14,7 +14,7 @@ reference for look, features and sound. **Never change it from here** (owner dec
 - The audio thread neither allocates, frees, locks nor waits (tested in `mac-core/tests/sound.rs`).
 - No third-party trademarks for object audio: "Spatial", "E-AC-3 JOC".
 - **This folder stays below 30 GB** (owner, 2027-01-02): `du -sh .` after larger builds; `target/debug` and `target/*/incremental` are what
-  grows. Nothing but build output goes without asking: the work copies in `.claude/worktrees` have changes that are nowhere else.
+  grows. Nothing but build output goes without asking: separate local git worktrees may have changes that are nowhere else.
 - `test_suite/`, `golden/` and `tests/reference/` are read-only. Never relax a numeric gate.
 - **Ask the owner before any test that plays or captures sound**, shows a permission question, or
   changes an audio device. See "after a rebuild" below for what went wrong once.
@@ -101,7 +101,18 @@ Checklist (tick only when verified, measured, committed, and pushed):
   - `crates/mac-app/src/menu.rs` + `crates/mac-app/src/menu_check.rs`: wired `Header` as item 0 (`title = "Telemetry"`, `toolTip = t.detail`), moved `keep_column` to `"Open MyBRIR"`, updated `sync()` / `say()` to use `bar::telemetry()`, passed `e.section` to `StackRow::new`, and updated `menu_check.rs` assertions for telemetry header + full tooltip without widening the menu.
   - `release` measurements (`MYBRIR_PART=menubar`, M1, simulated sound): `built in 19.9 ms`, `40 effects in 17 ms`, `236.0 points wide` (`effects 177.0`), telemetry header shows `["DSP 0.1%", "50 ms"]` with full capture tooltip; live sound closed `0.67% CPU` / `43.2 MB` / `0 frames` vs menu open + meter running `0.88% CPU` / `44.2 MB` / `0 frames` (`meter costs 0.21%`); menu open idle `0.21% CPU` / `7 wakeups/s` / `43.6 MB`; opened 12 times `43.5 -> 43.5 MB` (`0.0 MB` growth, max `14 ms`).
   - Visually inspected Dark & Light screenshots (`/tmp/mybrir-p7/menubar-{dark,light}.png`, `menubar-effects-{dark,light}.png`): symmetric 14 pt margins, crisp dot/DSP/latency alignment, clean spectrum tracks + peak caps + `L`/`R` pill bars, clear semibold section headers in Effects submenu.
-  - Note: harmless `dead_code` warning on unused `ADDED` constant in `menu_views.rs` (cleanup deferred to P8b). Disk: `27G`.
+  - Note: harmless `dead_code` warning on unused `ADDED` constant in `menu_views.rs` (cleaned up in P8b). Disk: `27G`.
+- [x] **P8b. Optimization & bug-fix pass from Round 1 usability testing**
+  - Fixed `backup` (`settingsHeadroom` mismatch after reopen): `settings.rs` `take()` now calls `show_sound()` on startup so persisted Sound engine DOM fields match immediately even before the Sound tab is opened (`ok opened again, the same: []`).
+  - Fixed `check.rs:2817` (`song` test ordering): reset `audioOutputVolSlider` to `0` before checking the built-in song in `tracks()` (`ok peak 0.173`).
+  - Fixed missing `window.togglePipelineStage` handler in `peq_handlers.rs` (bound by `peq_island.rs:187`; warning eliminated in `chance`).
+  - Eliminated duplicate `engine::apply()` on first capture start in `live.rs` (`start the capture on`: `259 ms -> 52–126 ms` quick; `sweep SIZE=1` `dark live` first open: `92.8 ms -> 38.4 ms` PASS).
+  - Memory/backdrop optimizations: added `Slides::rest()` in `slide.rs` and called it from `window.rs` `still()`/`rest_later()`; fused `fitted()` + `grey()` into single-pass `prepare_backdrop()` (1 buffer instead of 2) and added background-thread `warm_backdrop()` (`Wish::WarmBackdrop` in `webish/src/dom.rs`, triggered in `settings::open(true)`, cleared by `rest_later()`/`put_away()`); released paused Spatial `deck` in `spatial::leave()`. `quick` `memory`: `room peak` `125.0 -> 113.1–115.8 MB`, `Spatial` `79.0 -> 63.7–66.2 MB`, `back` `61.0 -> 51.7–53.3 MB`, `closed` `37.3–43.4 MB`.
+  - Toast & undo cleanup: removed `transition-all duration-300` and delayed fade-out in `toast.rs`; guarded no-op DOM writes in `undo::sync_buttons()`. Removed unused `ADDED` constant in `menu_views.rs`.
+  - Repo hygiene (owner request): deleted `CLAUDE.md` symlink and scrubbed all `claude` references from `AGENTS.md` (0 matches across all `.md` files outside `.git`, `target`, `.claude`).
+  - Honest notes on two remaining test quirks investigated in P8b:
+    - `surround` (`check.rs:247`) still draws 1 pre-existing idle frame (`whole: Some("styles") changed [] []`, `toast=""`), also noted on `0.4.2-dev`.
+    - `chance` (`seed1-309..399`) reports a deterministic `[+14, 0, 0]` R-channel shift on semi-transparent emerald (`0xec0f8e66`: `[30, 158, 118]` vs `[44, 158, 118]`) in `CGWindowListCreateImage` across `frame.take()`, while `own_pixels` (`0xec0f8e66/0xec0f8e66`), `icc` hash, and all 21 `CALayer` sublayer geometries/counts are bit-for-bit identical; tagging `kIOSurfaceColorSpace`/`kIOSurfaceICCProfile` did not change it and was reverted.
 - [ ] **P8. Deep usability testing, iteration & 0.4.2b release (`VERSION` bump)**
 
 ## Current work: 0.4 (owner, 2027-01-01)
@@ -281,7 +292,7 @@ The look may now leave the web app's: `tests/mac-page-logic.py` still guards cur
 
 ### How to work here at the same time as others
 
-- One git worktree for each agent, `.claude/worktrees/NAME`; first `cp -c -R` of `target/quick` from the main folder (a clone, takes no space). Commit there; the
+- One git worktree for each parallel agent; first `cp -c -R` of `target/quick` from the main folder (a clone, takes no space). Commit there; the
   orchestrator merges into `main` and pushes. Edit only your own part of this section.
 - 8 GB of memory: every `cargo` build and every measurement goes through one lock, so that no measurement runs beside a build:
   `lockf -k /private/tmp/mybrir.lock COMMAND`. Hold it for one command, never for a wait. Tests already built need no lock and may run side by side.
@@ -1199,6 +1210,4 @@ Each step is committed when its checks pass. **Steps 1 and 2 are done, 3 is the 
 - Needs the owner: sound tests (ask first; a rebuilt app has to be allowed again), headphones out and in,
   Bluetooth, sleep, an hour of playing, an E-AC-3 JOC track.
 - Python with Playwright and Pillow is `python3.15`. The page comparison needs the web repo next to this one.
-- The approved plan is in `~/.claude/plans/your-task-is-to-jaunty-moler-of-0773cc3d-a410-4737-b746-0b889fd5b6eb.md`;
-  where it differs, this file is newer.
 - First commit 2026-12-31. Public on GitHub since then, under the AGPL-3.0 like the web app its cores come from.

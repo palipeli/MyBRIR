@@ -475,6 +475,14 @@ fn toggle_section(window: &Window, section_idx: usize, checked: bool) {
     recalc(window);
 }
 
+fn toggle_stage(window: &Window, stage_idx: usize, checked: bool) {
+    let Some(preset) = get_preset(window) else { return };
+    let Some(pipe) = get_pipeline(&preset) else { return };
+    let Some(stage) = stage_at(&pipe, stage_idx) else { return };
+    obj_set(&stage, "enabled", &JsValue::from_bool(checked));
+    recalc(window);
+}
+
 fn rename_section(window: &Window, section_idx: usize, new_name: &str) {
     let Some(preset) = get_preset(window) else { return };
     let Some(pipe) = get_pipeline(&preset) else { return };
@@ -1065,6 +1073,17 @@ pub fn init(window: &Window) -> bool {
         }) as Box<dyn FnMut(f64, JsValue) -> JsValue>);
         let v: JsValue = cb.as_ref().unchecked_ref::<js_sys::Function>().clone().into();
         reg(window, "toggleSectionEnabled", v);
+        cb.forget();
+    }
+    // togglePipelineStage(stageIdx, checked)
+    {
+        let w = window.clone();
+        let cb = Closure::wrap(Box::new(move |s: f64, checked: JsValue| {
+            toggle_stage(&w, s as usize, js_truthy(&checked));
+            JsValue::UNDEFINED
+        }) as Box<dyn FnMut(f64, JsValue) -> JsValue>);
+        let v: JsValue = cb.as_ref().unchecked_ref::<js_sys::Function>().clone().into();
+        reg(window, "togglePipelineStage", v);
         cb.forget();
     }
     // renameSection(sectionIdx, newName)

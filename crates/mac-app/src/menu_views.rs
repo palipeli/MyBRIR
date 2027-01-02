@@ -30,8 +30,6 @@ const LR_LABEL: f64 = 14.0;
 const BESIDE: f64 = 86.0;
 /// Of the menu itself (owner, 2027-01-01: a third less than it was). The stack's own menu is as wide as its names.
 pub const WIDTH: f64 = 236.0;
-/// What macOS adds to a view's width in a menu that has entries with an arrow or a key, and then stretches the view by.
-const ADDED: f64 = 10.0;
 
 fn rect(x: f64, y: f64, w: f64, h: f64) -> CGRect {
     CGRect { origin: CGPoint { x, y }, size: CGSize { width: w, height: h } }

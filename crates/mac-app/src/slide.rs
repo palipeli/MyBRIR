@@ -166,6 +166,11 @@ impl Slides {
         self.moved.clear();
     }
 
+    /// Nothing moves any more: release spare strip surfaces.
+    pub fn rest(&mut self) {
+        self.spare.keep(0);
+    }
+
     /// Something has layers of its own.
     pub fn any(&self) -> bool {
         !self.all.is_empty()

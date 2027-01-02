@@ -467,6 +467,7 @@ fn open(on: bool) {
     layer.class("hidden", !on);
     id("settingsBtn").call("setAttribute", args!["aria-expanded", if on { "true" } else { "false" }]);
     if on {
+        win().call("warmBackdrop", &[]);
         shown();
     } else {
         datasets::shown(false);
@@ -562,6 +563,7 @@ fn take(pictures: bool) {
     SOUND.set(limited(read(OUTPUT)));
     let look = NOW.with_borrow(Clone::clone);
     apply(&look, pictures);
+    show_sound();
     if look.picture.iter().any(|p| p == "file") {
         spawn(async move {
             for i in 0..2 {

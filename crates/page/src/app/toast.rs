@@ -32,13 +32,13 @@ fn make(text: &str, kind: &str, replace: Option<&str>, button: Option<(&str, Box
         _ => "bg-sky-500/[0.18] border-sky-300/40 text-sky-100",
     };
     let el = create("div");
-    el.set("className", format!("pointer-events-auto lg-pill px-4 py-2.5 text-xs font-medium shadow-2xl transition-all duration-300 max-w-sm {style}"));
+    el.set("className", format!("pointer-events-auto lg-pill px-4 py-2.5 text-xs font-medium shadow-2xl max-w-sm {style}"));
     let look = move |el: &J, opacity: &str, transform: &str| {
         let s = el.get("style");
         s.set("opacity", opacity);
         s.set("transform", transform);
     };
-    look(&el, "0", "translateY(10px) scale(0.96)");
+    look(&el, "1", "translateY(0) scale(1)");
     el.set("textContent", text);
     let stays = if button.is_some() { 8000 } else { 3600 };
     if let Some((name, act)) = button {
@@ -58,13 +58,8 @@ fn make(text: &str, kind: &str, replace: Option<&str>, button: Option<(&str, Box
         el.set("id", name);
     }
     container.call("appendChild", args![&el]);
-    let shown = el.clone();
-    after(20, move || look(&shown, "1", "translateY(0) scale(1)"));
     after(stays, move || {
-        look(&el, "0", "translateY(8px) scale(0.96)");
-        after(260, move || {
-            el.call("remove", &[]);
-        });
+        el.call("remove", &[]);
     });
 }
 

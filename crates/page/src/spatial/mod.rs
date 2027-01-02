@@ -1974,6 +1974,9 @@ pub fn leave() -> bool {
     if player.visible.get() || strips::seen() {
         return false;
     }
+    if player.phase.get() == Phase::Paused {
+        player.release();
+    }
     if player.phase.get() != Phase::Playing {
         output::end();
     }

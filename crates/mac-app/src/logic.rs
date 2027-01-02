@@ -302,6 +302,10 @@ impl Page {
                 dom::wish(Wish::Theme(text(a, 0)));
                 Ok(JsValue::Undefined)
             }));
+            w.set("warmBackdrop", method(move |_, _| {
+                dom::wish(Wish::WarmBackdrop);
+                Ok(JsValue::Undefined)
+            }));
             // Theme, "own", "none" or a file, strength, red, green, blue.
             w.set("setBackdrop", method(move |_, a| {
                 let n = |i: usize| a.get(i).map_or(0.0, JsValue::number);
@@ -469,6 +473,7 @@ impl Logic for Page {
                     Wish::Open(what) => open(&what),
                     Wish::Theme(theme) => set_theme(&theme),
                     Wish::Backdrop(b) => set_backdrop(view, b),
+                    Wish::WarmBackdrop => view.state().warm_backdrop(),
                     Wish::Ask(text, field, answer) => {
                         promise::settle(&answer, Ok(ask(&text, field.as_deref()).map_or(JsValue::Null, Into::into)));
                         view.run();

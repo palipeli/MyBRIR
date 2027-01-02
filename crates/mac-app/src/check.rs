@@ -2804,6 +2804,8 @@ fn tracks(app: &NSApplication, view: &PageView, dir: &str, part: &dyn Fn(&str, f
     }).fold(0f32, f32::max);
     let said = || page(view, || id("toastContainer").get("textContent").text());
     press("uiTabBtn-mushra");
+    // Earlier parts of the full check drag this slider to -60 dB.
+    slide("audioOutputVolSlider", "0");
     page(view, || ::page::listen(true));
     wait(app, 0.6);
     // The app's own track, also where there is no project: `MYBRIR_PART=song`.

@@ -195,13 +195,19 @@ fn sync_buttons() {
         for (name, stack, verb, keys) in [("undoBtn", &h.undo, "Undo", "Ctrl/Cmd+Z"), ("redoBtn", &h.redo, "Redo", "Ctrl+Shift+Z")] {
             let button = id(name);
             let top = stack.last();
-            button.set("disabled", top.is_none());
-            button.class("opacity-40", top.is_none());
-            button.class("pointer-events-none", top.is_none());
-            button.set("title", match top {
+            let off = top.is_none();
+            if button.bool("disabled") != off {
+                button.set("disabled", off);
+                button.class("opacity-40", off);
+                button.class("pointer-events-none", off);
+            }
+            let title = match top {
                 Some(step) => format!("{verb}: {} ({keys})", step.label),
                 None => format!("{verb} ({keys}) — nothing to {}", verb.to_lowercase()),
-            });
+            };
+            if button.str("title") != title {
+                button.set("title", title);
+            }
         }
     });
 }

@@ -801,6 +801,8 @@ pub enum Wish {
     /// "light" or "dark"; anything else follows the system.
     Theme(String),
     Backdrop(Backdrop),
+    /// Pre-decode the inactive theme wallpaper on a background thread when Settings opens.
+    WarmBackdrop,
 }
 
 /// What lies behind the page in one theme.
