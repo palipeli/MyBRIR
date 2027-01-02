@@ -39,8 +39,8 @@ use core::f32::consts::{FRAC_PI_2, LN_10};
 use wide::f32x4;
 
 const DIVISION: usize = 32;
-/// Look-ahead delay in seconds (3.0 ms: halved from 6.0 ms, still covers 1.0 ms attack + 2.5 ms detector).
-pub const DELAY_SECONDS: f64 = 0.003;
+/// Look-ahead delay in seconds (1.5 ms: halved from 3.0 ms / -75% vs 0.4.4b; covers 1.0 ms attack).
+pub const DELAY_SECONDS: f64 = 0.0015;
 /// Keeps the resting fast path covering 1,024-frame blocks without subdividing.
 const RING: usize = 2048;
 
@@ -362,5 +362,25 @@ mod tests {
     fn holds_the_level_down() {
         let (_, out) = run(|_| 4.0, 48000);
         assert!(out[24000..].iter().all(|x| x.abs() < 1.2));
+    }
+
+    #[test]
+    fn clamps_step_transient_across_block_sizes() {
+        for block in [128usize, 256, 512, 1024] {
+            let mut limiter = Limiter::new(vec![-0.5, 20.0, 0.001, 0.06], 48000.0);
+            assert_eq!(limiter.delay(), 72);
+            let n = 48000;
+            let x: Vec<f32> = (0..n).map(|i| if i >= 4800 { 4.0 * (i as f32 * 0.13).sin() } else { 0.1 * (i as f32 * 0.13).sin() }).collect();
+            let (mut l, mut r) = (x.clone(), x);
+            for (l, r) in l.chunks_mut(block).zip(r.chunks_mut(block)) {
+                limiter.process(l, r);
+            }
+            assert!(l == r);
+            // Steady-state after initial attack settles stays bounded below ~1.2.
+            assert!(l[9600..].iter().all(|v| v.abs() < 1.2), "block {block} exceeded bound");
+            // Even during the step transient, peak stays far below unattenuated 4.0.
+            let peak = l[4800..9600].iter().fold(0.0f32, |m, v| m.max(v.abs()));
+            assert!(peak < 2.2, "block {block} transient peak {peak}");
+        }
     }
 }

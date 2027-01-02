@@ -466,6 +466,7 @@ const INTO: f32 = 1.0 / 64.0;
 /// The spectra of a stage. For each tile of bins those of all partitions lie one after the other, so a run reads straight stretches of
 /// memory, which are on their way before they are needed.
 pub struct Spectra {
+    pairs: usize,
     /// Partitions in single precision, and those after them in half.
     full: usize,
     late: usize,
@@ -494,7 +495,150 @@ impl Spectra {
                 late_ir.extend(p[tile..tile + TILE].chunks_exact(2).map(|two| -> [H; 4] { core::array::from_fn(|i| half::narrow(v::mul(two[0][i], v::splat(up)), v::mul(two[1][i], v::splat(up)))) }));
             }
         }
-        Spectra { full, late, ir, late_ir, input: vec![[zero(); 2]; pairs * full], late_input: vec![[half::zero(); 2]; pairs * late / 2], back: 1.0 / (up * INTO), turn: 0 }
+        Spectra { pairs, full, late, ir, late_ir, input: vec![[zero(); 2]; pairs * full], late_input: vec![[half::zero(); 2]; pairs * late / 2], back: 1.0 / (up * INTO), turn: 0 }
+    }
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    pub fn tile_count(&self) -> usize {
+        self.pairs / TILE
+    }
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    pub fn push_zero_split(&mut self) {
+        let (full, late, tiles) = (self.full, self.late, self.pairs / TILE);
+        let (slot, late_slot) = (self.turn % full.max(1), self.turn % late.max(1));
+        self.turn += 1;
+        let into = v::splat(INTO);
+        for tile in 0..tiles {
+            unsafe {
+                let x = self.input.as_mut_ptr().add(tile * full * TILE);
+                let lx = self.late_input.as_mut_ptr().add(tile * late * TILE / 2);
+                if late > 0 {
+                    if full > 0 {
+                        let low = |x: V| v::within(v::mul(x, into), 65504.0);
+                        let old = x.add(slot * TILE);
+                        for k in 0..TILE / 2 {
+                            let ([a, b], [c, d]) = (*old.add(2 * k), *old.add(2 * k + 1));
+                            *lx.add(late_slot * TILE / 2 + k) = [half::narrow(low(a), low(c)), half::narrow(low(b), low(d))];
+                        }
+                    } else {
+                        for k in 0..TILE / 2 {
+                            *lx.add(late_slot * TILE / 2 + k) = [half::zero(); 2];
+                        }
+                    }
+                }
+                if full > 0 {
+                    for k in 0..TILE {
+                        *x.add(slot * TILE + k) = [zero(); 2];
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    pub fn push_input_split(&mut self, re: &[f32], im: &[f32]) {
+        let (full, late, tiles) = (self.full, self.late, self.pairs / TILE);
+        let (slot, late_slot) = (self.turn % full.max(1), self.turn % late.max(1));
+        self.turn += 1;
+        let into = v::splat(INTO);
+        let (rp, ip) = (re.as_ptr(), im.as_ptr());
+        for tile in 0..tiles {
+            let base = tile * TILE * 4;
+            unsafe {
+                let x = self.input.as_mut_ptr().add(tile * full * TILE);
+                let lx = self.late_input.as_mut_ptr().add(tile * late * TILE / 2);
+                if late > 0 {
+                    let low = |x: V| v::within(v::mul(x, into), 65504.0);
+                    if full > 0 {
+                        let old = x.add(slot * TILE);
+                        for k in 0..TILE / 2 {
+                            let ([a, b], [c, d]) = (*old.add(2 * k), *old.add(2 * k + 1));
+                            *lx.add(late_slot * TILE / 2 + k) = [half::narrow(low(a), low(c)), half::narrow(low(b), low(d))];
+                        }
+                    } else {
+                        for k in 0..TILE / 2 {
+                            let off = base + 8 * k;
+                            let (a, b) = (v::load_u(rp.add(off)), v::load_u(ip.add(off)));
+                            let (c, d) = (v::load_u(rp.add(off + 4)), v::load_u(ip.add(off + 4)));
+                            *lx.add(late_slot * TILE / 2 + k) = [half::narrow(low(a), low(c)), half::narrow(low(b), low(d))];
+                        }
+                    }
+                }
+                if full > 0 {
+                    for k in 0..TILE {
+                        let off = base + 4 * k;
+                        *x.add(slot * TILE + k) = [v::load_u(rp.add(off)), v::load_u(ip.add(off))];
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    pub fn mac_tiles_split(&self, tile_range: core::ops::Range<usize>, re: &mut [f32], im: &mut [f32], c_re: &mut [f32], c_im: &mut [f32]) {
+        const SIDE: usize = 4;
+        const AHEAD: usize = 2;
+        let (full, late) = (self.full, self.late);
+        let last_turn = self.turn.wrapping_sub(1);
+        let (slot, late_slot) = (last_turn % full.max(1), last_turn % late.max(1));
+        let back = v::splat(self.back);
+        let (rp, ip, crp, cip) = (re.as_mut_ptr(), im.as_mut_ptr(), c_re.as_mut_ptr(), c_im.as_mut_ptr());
+        for tile in tile_range {
+            unsafe {
+                let (x, h) = (self.input.as_ptr().add(tile * full * TILE), self.ir.as_ptr().add(tile * full * TILE));
+                let (lx, lh) = (self.late_input.as_ptr().add(tile * late * TILE / 2), self.late_ir.as_ptr().add(tile * late * TILE / 2));
+                half::fetch(x.wrapping_add(AHEAD * full * TILE), full * TILE);
+                half::fetch(h.wrapping_add(AHEAD * full * TILE), full * TILE);
+                half::fetch(lx.wrapping_add(AHEAD * late * TILE / 2), late * TILE / 2);
+                half::fetch(lh.wrapping_add(AHEAD * late * TILE / 2), late * TILE / 2);
+                let base = tile * TILE * 4;
+                let mut sums = [[zero(); 4]; TILE];
+                if full > 0 {
+                    for (at, sums) in sums.chunks_exact_mut(SIDE).enumerate() {
+                        let mut q = [[zero(); 4]; SIDE];
+                        for part in 0..full {
+                            let from = if slot >= part { slot - part } else { slot + full - part };
+                            let (x, h) = (x.add(from * TILE + at * SIDE), h.add(part * TILE + at * SIDE));
+                            for k in 0..SIDE {
+                                let ([xr, xi], [ar, ai, cr, ci], [s0, s1, s2, s3]) = (*x.add(k), *h.add(k), q[k]);
+                                let (s0, s1, s2, s3) = (v::madd_relaxed(xr, ar, s0), v::madd_relaxed(xr, ai, s1), v::madd_relaxed(xr, cr, s2), v::madd_relaxed(xr, ci, s3));
+                                q[k] = [v::nmadd_relaxed(xi, ai, s0), v::madd_relaxed(xi, ar, s1), v::nmadd_relaxed(xi, ci, s2), v::madd_relaxed(xi, cr, s3)];
+                            }
+                        }
+                        sums.copy_from_slice(&q);
+                    }
+                }
+                if late > 0 {
+                    for (at, sums) in sums.chunks_exact_mut(SIDE).enumerate() {
+                        let mut q = [[zero(); 4]; SIDE];
+                        for part in 0..late {
+                            let from = if late_slot >= part { late_slot - part } else { late_slot + late - part };
+                            let (x, h) = (lx.add((from * TILE + at * SIDE) / 2), lh.add((part * TILE + at * SIDE) / 2));
+                            for k in 0..SIDE / 2 {
+                                let ([xr, xi], [ar, ai, cr, ci]) = (*x.add(k), *h.add(k));
+                                let [s0, s1, s2, s3] = q[2 * k];
+                                let (s0, s1, s2, s3) = (half::madd_low(xr, ar, s0), half::madd_low(xr, ai, s1), half::madd_low(xr, cr, s2), half::madd_low(xr, ci, s3));
+                                q[2 * k] = [half::nmadd_low(xi, ai, s0), half::madd_low(xi, ar, s1), half::nmadd_low(xi, ci, s2), half::madd_low(xi, cr, s3)];
+                                let [s0, s1, s2, s3] = q[2 * k + 1];
+                                let (s0, s1, s2, s3) = (half::madd_high(xr, ar, s0), half::madd_high(xr, ai, s1), half::madd_high(xr, cr, s2), half::madd_high(xr, ci, s3));
+                                q[2 * k + 1] = [half::nmadd_high(xi, ai, s0), half::madd_high(xi, ar, s1), half::nmadd_high(xi, ci, s2), half::madd_high(xi, cr, s3)];
+                            }
+                        }
+                        for (s, q) in sums.iter_mut().zip(q) {
+                            *s = core::array::from_fn(|i| v::madd_relaxed(q[i], back, s[i]));
+                        }
+                    }
+                }
+                for (k, [ar, ai, cr, ci]) in sums.into_iter().enumerate() {
+                    let off = base + 4 * k;
+                    v::store_u(rp.add(off), ar);
+                    v::store_u(ip.add(off), ai);
+                    v::store_u(crp.add(off), cr);
+                    v::store_u(cip.add(off), ci);
+                }
+            }
+        }
     }
 
     /// Forgets the input.
@@ -704,6 +848,615 @@ pub fn add_scaled_split(out: &mut [[V; 4]], which: usize, (re, im): (f32, f32), 
         let (hr, hi) = unsafe { (v::load_u(h_re.as_ptr().add(4 * i)), v::load_u(h_im.as_ptr().add(4 * i))) };
         o[2 * which] = v::add(o[2 * which], v::nmadd(im, hi, v::mul(re, hr)));
         o[2 * which + 1] = v::add(o[2 * which + 1], v::madd(im, hr, v::mul(re, hi)));
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Real-FFT (vDSP_fft_zrip) topology-aware split-complex kernels (Apple silicon)
+// ---------------------------------------------------------------------------
+
+/// Effective convolution topology detected from routing paths and IR equality.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RealTopo {
+    /// Identical IR on L and R with no cross-paths (1 IR spectrum per partition).
+    Mono,
+    /// Independent L and R IRs with no cross-paths (2 IR spectra per partition).
+    Independent,
+    /// Full 2x2 matrix LL, LR, RL, RR (4 IR spectra per partition).
+    TrueStereo,
+}
+
+/// Deinterleaves `src` (`2 * k` real samples) into split-complex `(re, im)` for `vDSP_fft_zrip`.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[inline]
+pub fn load_real_split(src: &[f32], re: &mut [f32], im: &mut [f32]) {
+    let half = re.len().min(im.len()).min(src.len() / 2);
+    use simd::*;
+    let sp = src.as_ptr();
+    let rp = re.as_mut_ptr();
+    let ip = im.as_mut_ptr();
+    let mut i = 0;
+    while i + 4 <= half {
+        // SAFETY: `i + 4 <= half` guarantees 8 floats in `src` and 4 each in `re`/`im`.
+        unsafe {
+            let a = v128_load(sp.add(2 * i).cast());
+            let b = v128_load(sp.add(2 * i + 4).cast());
+            v128_store(rp.add(i).cast(), i32x4_shuffle::<0, 2, 4, 6>(a, b));
+            v128_store(ip.add(i).cast(), i32x4_shuffle::<1, 3, 5, 7>(a, b));
+        }
+        i += 4;
+    }
+    while i < half {
+        re[i] = src[2 * i];
+        im[i] = src[2 * i + 1];
+        i += 1;
+    }
+}
+
+/// Interleaves split-complex `(re, im)` and accumulates directly into `out` (overlap-save second half).
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[inline]
+pub fn unload_real_split_add(re: &[f32], im: &[f32], out: &mut [f32]) {
+    let half = re.len().min(im.len()).min(out.len() / 2);
+    use simd::*;
+    let rp = re.as_ptr();
+    let ip = im.as_ptr();
+    let op = out.as_mut_ptr();
+    let mut i = 0;
+    while i + 4 <= half {
+        // SAFETY: `i + 4 <= half` guarantees 4 floats each in `re`/`im` and 8 in `out`.
+        unsafe {
+            let rv = v128_load(rp.add(i).cast());
+            let iv = v128_load(ip.add(i).cast());
+            let e0 = i32x4_shuffle::<0, 4, 1, 5>(rv, iv);
+            let e1 = i32x4_shuffle::<2, 6, 3, 7>(rv, iv);
+            v128_store(op.add(2 * i).cast(), f32x4_add(v128_load(op.add(2 * i).cast()), e0));
+            v128_store(op.add(2 * i + 4).cast(), f32x4_add(v128_load(op.add(2 * i + 4).cast()), e1));
+        }
+        i += 4;
+    }
+    while i < half {
+        out[2 * i] += re[i];
+        out[2 * i + 1] += im[i];
+        i += 1;
+    }
+}
+
+/// Copies `n = 2 * half` samples starting at wraparound offset `from` of `hist` into split `(re, im)`.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[inline]
+pub fn load_real_ring(hist: &[f32], from: usize, re: &mut [f32], im: &mut [f32]) {
+    let n = 2 * re.len();
+    let first = n.min(hist.len() - from);
+    if first == n {
+        load_real_split(&hist[from..from + n], re, im);
+    } else if first & 1 == 0 {
+        let h1 = first / 2;
+        load_real_split(&hist[from..from + first], &mut re[..h1], &mut im[..h1]);
+        load_real_split(&hist[..n - first], &mut re[h1..], &mut im[h1..]);
+    } else {
+        let mask = hist.len() - 1;
+        for i in 0..re.len() {
+            re[i] = hist[(from + 2 * i) & mask];
+            im[i] = hist[(from + 2 * i + 1) & mask];
+        }
+    }
+}
+
+/// Tiled, fp16fml-capable real-FFT spectrum storage.
+/// `pairs = half / 4` (must be divisible by `TILE = 8`, true for all blocks >= 64).
+/// Bin 0 stores real `(DC, Nyquist)` in separate full-precision arrays and is zeroed in
+/// the tiled complex arrays so all SIMD MAC loops are 100% branch-free.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub struct SpectraReal {
+    pub topo: RealTopo,
+    pairs: usize,
+    full: usize,
+    late: usize,
+    /// Shared input history ring (L and R side-by-side: `[xl_r, xl_i, xr_r, xr_i]`).
+    input: Vec<[V; 4]>,
+    late_input: Vec<[H; 4]>,
+    /// Input bin-0 `(DC, Nyquist)` ring, length `full + late`, `[l_dc, l_nyq, r_dc, r_nyq]`.
+    in_b0: Vec<[f32; 4]>,
+    /// IR bin-0 `(DC, Nyquist)` per partition: `[ll_dc, ll_nyq, rr_dc, rr_nyq]` (unused lanes 0 for Mono).
+    ir_b0: Vec<[f32; 4]>,
+    /// Topology-specialized tiled IR spectra (`Mono` or `Independent`; `TrueStereo` uses `Spectra`).
+    ir_mono: Vec<[V; 2]>,
+    late_ir_mono: Vec<[H; 2]>,
+    ir_indep: Vec<[V; 4]>,
+    late_ir_indep: Vec<[H; 4]>,
+    back: f32,
+    turn: usize,
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+impl SpectraReal {
+    /// `parts`: per-partition split-complex spectra for `[L, R]` (each `(re, im)` of length `half`).
+    /// For `Mono`, only index 0 (`LL`) is read. For `Independent`, indices 0 (`LL`) and 1 (`RR`).
+    pub fn new(topo: RealTopo, parts: &[[(Vec<f32>, Vec<f32>); 2]], full: usize) -> SpectraReal {
+        debug_assert!(matches!(topo, RealTopo::Mono | RealTopo::Independent));
+        let half = parts[0][0].0.len();
+        let pairs = half / 4;
+        debug_assert!(pairs % TILE == 0);
+        let total = parts.len();
+        let late = total - full;
+
+        // Extract exact bin-0 (DC, Nyquist) for every partition.
+        let ir_b0: Vec<[f32; 4]> = parts.iter().map(|p| {
+            [p[0].0[0], p[0].1[0], p[1].0[0], p[1].1[0]]
+        }).collect();
+
+        // Compute scale factor `up` from the active late-partition IR bins (excluding bin 0).
+        let mut most = 1e-20f32;
+        let active_chs: &[usize] = match topo {
+            RealTopo::Mono => &[0],
+            RealTopo::Independent => &[0, 1],
+            RealTopo::TrueStereo => unreachable!("TrueStereo uses complex Spectra"),
+        };
+        for p in &parts[full..] {
+            for &ch in active_chs {
+                for (&r, &i) in p[ch].0.iter().zip(&p[ch].1).skip(1) {
+                    most = most.max(r.abs()).max(i.abs());
+                }
+            }
+        }
+        let up = 2f32.powi((4096.0 / most).log2().floor().min(100.0) as i32);
+        let up_v = v::splat(up);
+
+        let load_q = |p: &(Vec<f32>, Vec<f32>), q: usize| -> (V, V) {
+            let off = 4 * q;
+            // SAFETY: `off + 4 <= half`.
+            let (mut r, mut i) = unsafe { (v::load_u(p.0.as_ptr().add(off)), v::load_u(p.1.as_ptr().add(off))) };
+            if q == 0 {
+                // Zero bin 0 in tiled arrays; bin 0 is accumulated exactly via `ir_b0` / `in_b0`.
+                let mut ra = v::array(r);
+                let mut ia = v::array(i);
+                ra[0] = 0.0;
+                ia[0] = 0.0;
+                r = v::from(ra);
+                i = v::from(ia);
+            }
+            (r, i)
+        };
+
+        let (mut ir_mono, mut late_ir_mono) = (Vec::new(), Vec::new());
+        let (mut ir_indep, mut late_ir_indep) = (Vec::new(), Vec::new());
+
+        match topo {
+            RealTopo::Mono => {
+                ir_mono.reserve_exact(pairs * full);
+                late_ir_mono.reserve_exact(pairs * late / 2);
+                for tile in (0..pairs).step_by(TILE) {
+                    for p in &parts[..full] {
+                        for k in 0..TILE {
+                            let (r, i) = load_q(&p[0], tile + k);
+                            ir_mono.push([r, i]);
+                        }
+                    }
+                    for p in &parts[full..] {
+                        for k in 0..TILE / 2 {
+                            let (r0, i0) = load_q(&p[0], tile + 2 * k);
+                            let (r1, i1) = load_q(&p[0], tile + 2 * k + 1);
+                            late_ir_mono.push([
+                                half::narrow(v::mul(r0, up_v), v::mul(r1, up_v)),
+                                half::narrow(v::mul(i0, up_v), v::mul(i1, up_v)),
+                            ]);
+                        }
+                    }
+                }
+            }
+            RealTopo::Independent => {
+                ir_indep.reserve_exact(pairs * full);
+                late_ir_indep.reserve_exact(pairs * late / 2);
+                for tile in (0..pairs).step_by(TILE) {
+                    for p in &parts[..full] {
+                        for k in 0..TILE {
+                            let (lr, li) = load_q(&p[0], tile + k);
+                            let (rr, ri) = load_q(&p[1], tile + k);
+                            ir_indep.push([lr, li, rr, ri]);
+                        }
+                    }
+                    for p in &parts[full..] {
+                        for k in 0..TILE / 2 {
+                            let (lr0, li0) = load_q(&p[0], tile + 2 * k);
+                            let (lr1, li1) = load_q(&p[0], tile + 2 * k + 1);
+                            let (rr0, ri0) = load_q(&p[1], tile + 2 * k);
+                            let (rr1, ri1) = load_q(&p[1], tile + 2 * k + 1);
+                            late_ir_indep.push([
+                                half::narrow(v::mul(lr0, up_v), v::mul(lr1, up_v)),
+                                half::narrow(v::mul(li0, up_v), v::mul(li1, up_v)),
+                                half::narrow(v::mul(rr0, up_v), v::mul(rr1, up_v)),
+                                half::narrow(v::mul(ri0, up_v), v::mul(ri1, up_v)),
+                            ]);
+                        }
+                    }
+                }
+            }
+            RealTopo::TrueStereo => unreachable!("TrueStereo uses complex Spectra"),
+        }
+
+        SpectraReal {
+            topo,
+            pairs,
+            full,
+            late,
+            input: vec![[zero(); 4]; pairs * full],
+            late_input: vec![[half::zero(); 4]; pairs * late / 2],
+            in_b0: vec![[0.0; 4]; full + late],
+            ir_b0,
+            ir_mono,
+            late_ir_mono,
+            ir_indep,
+            late_ir_indep,
+            back: 1.0 / (up * INTO),
+            turn: 0,
+        }
+    }
+
+    pub fn tile_count(&self) -> usize {
+        self.pairs / TILE
+    }
+
+    pub fn clear(&mut self) {
+        self.input.fill([zero(); 4]);
+        self.late_input.fill([half::zero(); 4]);
+        self.in_b0.fill([0.0; 4]);
+        self.turn = 0;
+    }
+
+    /// Pushes an all-zero input window (for `skip_run`).
+    pub fn push_zero(&mut self) {
+        let (full, late, tiles) = (self.full, self.late, self.pairs / TILE);
+        let (slot, late_slot) = (self.turn % full.max(1), self.turn % late.max(1));
+        let b0_len = self.in_b0.len();
+        self.in_b0[self.turn % b0_len] = [0.0; 4];
+        self.turn += 1;
+        for tile in 0..tiles {
+            unsafe {
+                let x = self.input.as_mut_ptr().add(tile * full * TILE);
+                let lx = self.late_input.as_mut_ptr().add(tile * late * TILE / 2);
+                if late > 0 {
+                    if full > 0 {
+                        let old = x.add(slot * TILE);
+                        for k in 0..TILE / 2 {
+                            let [a0, a1, a2, a3] = *old.add(2 * k);
+                            let [b0, b1, b2, b3] = *old.add(2 * k + 1);
+                            let low = |v: V| v::within(v::mul(v, v::splat(INTO)), 65504.0);
+                            *lx.add(late_slot * TILE / 2 + k) = [
+                                half::narrow(low(a0), low(b0)),
+                                half::narrow(low(a1), low(b1)),
+                                half::narrow(low(a2), low(b2)),
+                                half::narrow(low(a3), low(b3)),
+                            ];
+                        }
+                    } else {
+                        for k in 0..TILE / 2 {
+                            *lx.add(late_slot * TILE / 2 + k) = [half::zero(); 4];
+                        }
+                    }
+                }
+                if full > 0 {
+                    for k in 0..TILE {
+                        *x.add(slot * TILE + k) = [zero(); 4];
+                    }
+                }
+            }
+        }
+    }
+
+    /// Pushes a new spectrum into the ring slot and advances `turn`.
+    pub fn push_input(&mut self, re_l: &[f32], im_l: &[f32], re_r: &[f32], im_r: &[f32]) {
+        let (full, late, tiles) = (self.full, self.late, self.pairs / TILE);
+        let (slot, late_slot) = (self.turn % full.max(1), self.turn % late.max(1));
+        let b0_len = self.in_b0.len();
+        self.in_b0[self.turn % b0_len] = [re_l[0], im_l[0], re_r[0], im_r[0]];
+        self.turn += 1;
+        let into = v::splat(INTO);
+        let (rlp, ilp, rrp, irp) = (re_l.as_ptr(), im_l.as_ptr(), re_r.as_ptr(), im_r.as_ptr());
+        for tile in 0..tiles {
+            let base = tile * TILE * 4;
+            unsafe {
+                let x = self.input.as_mut_ptr().add(tile * full * TILE);
+                let lx = self.late_input.as_mut_ptr().add(tile * late * TILE / 2);
+                if late > 0 {
+                    let low = |x: V| v::within(v::mul(x, into), 65504.0);
+                    if full > 0 {
+                        let old = x.add(slot * TILE);
+                        for k in 0..TILE / 2 {
+                            let [a0, a1, a2, a3] = *old.add(2 * k);
+                            let [b0, b1, b2, b3] = *old.add(2 * k + 1);
+                            *lx.add(late_slot * TILE / 2 + k) = [
+                                half::narrow(low(a0), low(b0)),
+                                half::narrow(low(a1), low(b1)),
+                                half::narrow(low(a2), low(b2)),
+                                half::narrow(low(a3), low(b3)),
+                            ];
+                        }
+                    } else {
+                        for k in 0..TILE / 2 {
+                            let off = base + 8 * k;
+                            *lx.add(late_slot * TILE / 2 + k) = [
+                                half::narrow(low(v::load_u(rlp.add(off))), low(v::load_u(rlp.add(off + 4)))),
+                                half::narrow(low(v::load_u(ilp.add(off))), low(v::load_u(ilp.add(off + 4)))),
+                                half::narrow(low(v::load_u(rrp.add(off))), low(v::load_u(rrp.add(off + 4)))),
+                                half::narrow(low(v::load_u(irp.add(off))), low(v::load_u(irp.add(off + 4)))),
+                            ];
+                        }
+                    }
+                }
+                if full > 0 {
+                    for k in 0..TILE {
+                        let off = base + 4 * k;
+                        *x.add(slot * TILE + k) = [
+                            v::load_u(rlp.add(off)),
+                            v::load_u(ilp.add(off)),
+                            v::load_u(rrp.add(off)),
+                            v::load_u(irp.add(off)),
+                        ];
+                    }
+                }
+            }
+        }
+    }
+
+    /// Computes exact scalar bin-0 `(DC, Nyquist)` output for the most recently pushed input.
+    #[inline]
+    fn bin0(&self) -> (f32, f32, f32, f32) {
+        let b0_len = self.in_b0.len();
+        let cur = self.turn.wrapping_sub(1) % b0_len;
+        let (mut l_dc, mut l_nyq, mut r_dc, mut r_nyq) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+        match self.topo {
+            RealTopo::Mono => {
+                for part in 0..b0_len {
+                    let from = if cur >= part { cur - part } else { cur + b0_len - part };
+                    let x = self.in_b0[from];
+                    let h = self.ir_b0[part];
+                    l_dc += x[0] * h[0];
+                    l_nyq += x[1] * h[1];
+                    r_dc += x[2] * h[0];
+                    r_nyq += x[3] * h[1];
+                }
+            }
+            RealTopo::Independent => {
+                for part in 0..b0_len {
+                    let from = if cur >= part { cur - part } else { cur + b0_len - part };
+                    let x = self.in_b0[from];
+                    let h = self.ir_b0[part];
+                    l_dc += x[0] * h[0];
+                    l_nyq += x[1] * h[1];
+                    r_dc += x[2] * h[2];
+                    r_nyq += x[3] * h[3];
+                }
+            }
+            RealTopo::TrueStereo => unreachable!("TrueStereo uses complex Spectra"),
+        }
+        (l_dc, l_nyq, r_dc, r_nyq)
+    }
+
+    /// Computes MACs over `tile_range` for the most recently pushed input (for sliced/staggered stages).
+    /// When `tile_range.start == 0`, writes exact bin-0 `(DC, Nyquist)`.
+    pub fn mac_tiles(&self, tile_range: core::ops::Range<usize>, re_l: &mut [f32], im_l: &mut [f32], re_r: &mut [f32], im_r: &mut [f32]) {
+        const SIDE: usize = 4;
+        const AHEAD: usize = 2;
+        let (full, late) = (self.full, self.late);
+        let last_turn = self.turn.wrapping_sub(1);
+        let (slot, late_slot) = (last_turn % full.max(1), last_turn % late.max(1));
+        let back = v::splat(self.back);
+        let (rlp, ilp, rrp, irp) = (re_l.as_mut_ptr(), im_l.as_mut_ptr(), re_r.as_mut_ptr(), im_r.as_mut_ptr());
+        for tile in tile_range.clone() {
+            let base = tile * TILE * 4;
+            let mut sums = [[zero(); 4]; TILE];
+            unsafe {
+                let x = self.input.as_ptr().add(tile * full * TILE);
+                let lx = self.late_input.as_ptr().add(tile * late * TILE / 2);
+                half::fetch(x.wrapping_add(AHEAD * full * TILE), full * TILE);
+                half::fetch(lx.wrapping_add(AHEAD * late * TILE / 2), late * TILE / 2);
+                self.mac_one_tile(tile, slot, late_slot, x, lx, back, &mut sums);
+                for (k, [lr, li, rr, ri]) in sums.into_iter().enumerate() {
+                    let off = base + 4 * k;
+                    v::store_u(rlp.add(off), lr);
+                    v::store_u(ilp.add(off), li);
+                    v::store_u(rrp.add(off), rr);
+                    v::store_u(irp.add(off), ri);
+                }
+            }
+        }
+        if tile_range.start == 0 && !tile_range.is_empty() {
+            let (l_dc, l_nyq, r_dc, r_nyq) = self.bin0();
+            re_l[0] = l_dc;
+            im_l[0] = l_nyq;
+            re_r[0] = r_dc;
+            im_r[0] = r_nyq;
+        }
+    }
+
+    /// Fused push + MAC across all tiles in a single cache-hot pass (for unsliced stages).
+    pub fn products_all(&mut self, re_l: &mut [f32], im_l: &mut [f32], re_r: &mut [f32], im_r: &mut [f32]) {
+        const AHEAD: usize = 2;
+        let (full, late, tiles) = (self.full, self.late, self.pairs / TILE);
+        let (slot, late_slot) = (self.turn % full.max(1), self.turn % late.max(1));
+        let b0_len = self.in_b0.len();
+        self.in_b0[self.turn % b0_len] = [re_l[0], im_l[0], re_r[0], im_r[0]];
+        self.turn += 1;
+        let (into, back) = (v::splat(INTO), v::splat(self.back));
+        let (rlp, ilp, rrp, irp) = (re_l.as_mut_ptr(), im_l.as_mut_ptr(), re_r.as_mut_ptr(), im_r.as_mut_ptr());
+        for tile in 0..tiles {
+            let base = tile * TILE * 4;
+            let mut sums = [[zero(); 4]; TILE];
+            unsafe {
+                let x = self.input.as_mut_ptr().add(tile * full * TILE);
+                let lx = self.late_input.as_mut_ptr().add(tile * late * TILE / 2);
+                half::fetch(x.wrapping_add(AHEAD * full * TILE), full * TILE);
+                half::fetch(lx.wrapping_add(AHEAD * late * TILE / 2), late * TILE / 2);
+                if late > 0 {
+                    let low = |x: V| v::within(v::mul(x, into), 65504.0);
+                    if full > 0 {
+                        let old = x.add(slot * TILE);
+                        for k in 0..TILE / 2 {
+                            let [a0, a1, a2, a3] = *old.add(2 * k);
+                            let [b0, b1, b2, b3] = *old.add(2 * k + 1);
+                            *lx.add(late_slot * TILE / 2 + k) = [
+                                half::narrow(low(a0), low(b0)),
+                                half::narrow(low(a1), low(b1)),
+                                half::narrow(low(a2), low(b2)),
+                                half::narrow(low(a3), low(b3)),
+                            ];
+                        }
+                    } else {
+                        for k in 0..TILE / 2 {
+                            let off = base + 8 * k;
+                            *lx.add(late_slot * TILE / 2 + k) = [
+                                half::narrow(low(v::load_u(rlp.add(off))), low(v::load_u(rlp.add(off + 4)))),
+                                half::narrow(low(v::load_u(ilp.add(off))), low(v::load_u(ilp.add(off + 4)))),
+                                half::narrow(low(v::load_u(rrp.add(off))), low(v::load_u(rrp.add(off + 4)))),
+                                half::narrow(low(v::load_u(irp.add(off))), low(v::load_u(irp.add(off + 4)))),
+                            ];
+                        }
+                    }
+                }
+                if full > 0 {
+                    for k in 0..TILE {
+                        let off = base + 4 * k;
+                        *x.add(slot * TILE + k) = [
+                            v::load_u(rlp.add(off)),
+                            v::load_u(ilp.add(off)),
+                            v::load_u(rrp.add(off)),
+                            v::load_u(irp.add(off)),
+                        ];
+                    }
+                }
+                self.mac_one_tile(tile, slot, late_slot, x, lx, back, &mut sums);
+                for (k, [lr, li, rr, ri]) in sums.into_iter().enumerate() {
+                    let off = base + 4 * k;
+                    v::store_u(rlp.add(off), lr);
+                    v::store_u(ilp.add(off), li);
+                    v::store_u(rrp.add(off), rr);
+                    v::store_u(irp.add(off), ri);
+                }
+            }
+        }
+        let (l_dc, l_nyq, r_dc, r_nyq) = self.bin0();
+        re_l[0] = l_dc;
+        im_l[0] = l_nyq;
+        re_r[0] = r_dc;
+        im_r[0] = r_nyq;
+    }
+
+    #[inline(always)]
+    unsafe fn mac_one_tile(&self, tile: usize, slot: usize, late_slot: usize, x: *const [V; 4], lx: *const [H; 4], back: V, sums: &mut [[V; 4]; TILE]) {
+        const SIDE: usize = 4;
+        const AHEAD: usize = 2;
+        let (full, late) = (self.full, self.late);
+        match self.topo {
+            RealTopo::Mono => {
+                let h = self.ir_mono.as_ptr().add(tile * full * TILE);
+                let lh = self.late_ir_mono.as_ptr().add(tile * late * TILE / 2);
+                half::fetch(h.wrapping_add(AHEAD * full * TILE), full * TILE);
+                half::fetch(lh.wrapping_add(AHEAD * late * TILE / 2), late * TILE / 2);
+                if full > 0 {
+                    for (at, s) in sums.chunks_exact_mut(SIDE).enumerate() {
+                        let mut q = [[zero(); 4]; SIDE];
+                        for part in 0..full {
+                            let from = if slot >= part { slot - part } else { slot + full - part };
+                            let (xp, hp) = (x.add(from * TILE + at * SIDE), h.add(part * TILE + at * SIDE));
+                            for k in 0..SIDE {
+                                let ([xlr, xli, xrr, xri], [hr, hi], [s0, s1, s2, s3]) = (*xp.add(k), *hp.add(k), q[k]);
+                                let s0 = v::nmadd_relaxed(xli, hi, v::madd_relaxed(xlr, hr, s0));
+                                let s1 = v::madd_relaxed(xli, hr, v::madd_relaxed(xlr, hi, s1));
+                                let s2 = v::nmadd_relaxed(xri, hi, v::madd_relaxed(xrr, hr, s2));
+                                let s3 = v::madd_relaxed(xri, hr, v::madd_relaxed(xrr, hi, s3));
+                                q[k] = [s0, s1, s2, s3];
+                            }
+                        }
+                        s.copy_from_slice(&q);
+                    }
+                }
+                if late > 0 {
+                    for (at, s) in sums.chunks_exact_mut(SIDE).enumerate() {
+                        let mut q = [[zero(); 4]; SIDE];
+                        for part in 0..late {
+                            let from = if late_slot >= part { late_slot - part } else { late_slot + late - part };
+                            let (xp, hp) = (lx.add((from * TILE + at * SIDE) / 2), lh.add((part * TILE + at * SIDE) / 2));
+                            for k in 0..SIDE / 2 {
+                                let ([xlr, xli, xrr, xri], [hr, hi]) = (*xp.add(k), *hp.add(k));
+                                let [s0, s1, s2, s3] = q[2 * k];
+                                q[2 * k] = [
+                                    half::nmadd_low(xli, hi, half::madd_low(xlr, hr, s0)),
+                                    half::madd_low(xli, hr, half::madd_low(xlr, hi, s1)),
+                                    half::nmadd_low(xri, hi, half::madd_low(xrr, hr, s2)),
+                                    half::madd_low(xri, hr, half::madd_low(xrr, hi, s3)),
+                                ];
+                                let [s0, s1, s2, s3] = q[2 * k + 1];
+                                q[2 * k + 1] = [
+                                    half::nmadd_high(xli, hi, half::madd_high(xlr, hr, s0)),
+                                    half::madd_high(xli, hr, half::madd_high(xlr, hi, s1)),
+                                    half::nmadd_high(xri, hi, half::madd_high(xrr, hr, s2)),
+                                    half::madd_high(xri, hr, half::madd_high(xrr, hi, s3)),
+                                ];
+                            }
+                        }
+                        for (s, q) in s.iter_mut().zip(q) {
+                            *s = core::array::from_fn(|i| v::madd_relaxed(q[i], back, s[i]));
+                        }
+                    }
+                }
+            }
+            RealTopo::Independent => {
+                let h = self.ir_indep.as_ptr().add(tile * full * TILE);
+                let lh = self.late_ir_indep.as_ptr().add(tile * late * TILE / 2);
+                half::fetch(h.wrapping_add(AHEAD * full * TILE), full * TILE);
+                half::fetch(lh.wrapping_add(AHEAD * late * TILE / 2), late * TILE / 2);
+                if full > 0 {
+                    for (at, s) in sums.chunks_exact_mut(SIDE).enumerate() {
+                        let mut q = [[zero(); 4]; SIDE];
+                        for part in 0..full {
+                            let from = if slot >= part { slot - part } else { slot + full - part };
+                            let (xp, hp) = (x.add(from * TILE + at * SIDE), h.add(part * TILE + at * SIDE));
+                            for k in 0..SIDE {
+                                let ([xlr, xli, xrr, xri], [hlr, hli, hrr, hri], [s0, s1, s2, s3]) = (*xp.add(k), *hp.add(k), q[k]);
+                                let s0 = v::nmadd_relaxed(xli, hli, v::madd_relaxed(xlr, hlr, s0));
+                                let s1 = v::madd_relaxed(xli, hlr, v::madd_relaxed(xlr, hli, s1));
+                                let s2 = v::nmadd_relaxed(xri, hri, v::madd_relaxed(xrr, hrr, s2));
+                                let s3 = v::madd_relaxed(xri, hrr, v::madd_relaxed(xrr, hri, s3));
+                                q[k] = [s0, s1, s2, s3];
+                            }
+                        }
+                        s.copy_from_slice(&q);
+                    }
+                }
+                if late > 0 {
+                    for (at, s) in sums.chunks_exact_mut(SIDE).enumerate() {
+                        let mut q = [[zero(); 4]; SIDE];
+                        for part in 0..late {
+                            let from = if late_slot >= part { late_slot - part } else { late_slot + late - part };
+                            let (xp, hp) = (lx.add((from * TILE + at * SIDE) / 2), lh.add((part * TILE + at * SIDE) / 2));
+                            for k in 0..SIDE / 2 {
+                                let ([xlr, xli, xrr, xri], [hlr, hli, hrr, hri]) = (*xp.add(k), *hp.add(k));
+                                let [s0, s1, s2, s3] = q[2 * k];
+                                q[2 * k] = [
+                                    half::nmadd_low(xli, hli, half::madd_low(xlr, hlr, s0)),
+                                    half::madd_low(xli, hlr, half::madd_low(xlr, hli, s1)),
+                                    half::nmadd_low(xri, hri, half::madd_low(xrr, hrr, s2)),
+                                    half::madd_low(xri, hrr, half::madd_low(xrr, hri, s3)),
+                                ];
+                                let [s0, s1, s2, s3] = q[2 * k + 1];
+                                q[2 * k + 1] = [
+                                    half::nmadd_high(xli, hli, half::madd_high(xlr, hlr, s0)),
+                                    half::madd_high(xli, hlr, half::madd_high(xlr, hli, s1)),
+                                    half::nmadd_high(xri, hri, half::madd_high(xrr, hrr, s2)),
+                                    half::madd_high(xri, hrr, half::madd_high(xrr, hri, s3)),
+                                ];
+                            }
+                        }
+                        for (s, q) in s.iter_mut().zip(q) {
+                            *s = core::array::from_fn(|i| v::madd_relaxed(q[i], back, s[i]));
+                        }
+                    }
+                }
+            }
+            RealTopo::TrueStereo => unreachable!("TrueStereo uses complex Spectra"),
+        }
     }
 }
 

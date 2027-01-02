@@ -17,6 +17,9 @@ use wide::f32x4;
 
 #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
 use crate::fft::Twiddles;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+use crate::fft::{self, RealTopo, Spectra, SpectraReal, V};
+#[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
 use crate::fft::{self, Spectra, V};
 
 /// Shared Accelerate vDSP complex FFT setup on Apple silicon macOS.
@@ -46,6 +49,7 @@ extern "C" {
     fn vDSP_create_fftsetup(log2n: usize, radix: i32) -> *mut core::ffi::c_void;
     fn vDSP_destroy_fftsetup(setup: *mut core::ffi::c_void);
     fn vDSP_fft_zip(setup: *const core::ffi::c_void, c: *const DSPSplitComplex, stride: isize, log2n: usize, dir: i32);
+    fn vDSP_fft_zrip(setup: *const core::ffi::c_void, c: *const DSPSplitComplex, stride: isize, log2n: usize, dir: i32);
 }
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
@@ -73,13 +77,24 @@ impl Vdsp {
         vdsp
     }
 
+    /// Complex in-place FFT of length `re.len()` (`dir`: 1 = forward, -1 = inverse).
     #[inline(always)]
-    fn fft(&self, re: &mut [f32], im: &mut [f32], dir: i32) {
+    fn fft_complex(&self, re: &mut [f32], im: &mut [f32], dir: i32) {
         let log2n = re.len().trailing_zeros() as usize;
         debug_assert!(re.len().is_power_of_two() && re.len() == im.len() && log2n <= self.max_log2n);
         let split = DSPSplitComplex { realp: re.as_mut_ptr(), imagp: im.as_mut_ptr() };
         // SAFETY: pointers are valid for `re.len()` floats; `setup` covers `log2n`.
         unsafe { vDSP_fft_zip(self.setup, &split, 1, log2n, dir) };
+    }
+
+    /// Real-to-complex in-place FFT of length `n = 2 * re.len()` (`dir`: 1 = forward, -1 = inverse).
+    #[inline(always)]
+    fn fft_real(&self, re: &mut [f32], im: &mut [f32], dir: i32) {
+        let log2n = (2 * re.len()).trailing_zeros() as usize;
+        debug_assert!(re.len().is_power_of_two() && re.len() == im.len() && log2n <= self.max_log2n);
+        let split = DSPSplitComplex { realp: re.as_mut_ptr(), imagp: im.as_mut_ptr() };
+        // SAFETY: pointers are valid for `re.len()` floats; `setup` covers `log2n`.
+        unsafe { vDSP_fft_zrip(self.setup, &split, 1, log2n, dir) };
     }
 }
 
@@ -133,6 +148,12 @@ pub struct Path {
 /// paths together are A Z + B R, whose inverse transform is left + i right. Since
 /// B R at k is the conjugate of C Z at -k, with C[-k] = conj(B[k]), Z alone is kept:
 /// the products A Z and C Z are summed side by side, and mirrored once at the end.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+enum StageKind {
+    Real(SpectraReal),
+    Complex(Spectra),
+}
+
 struct Stage {
     block: usize,
     offset: usize,
@@ -143,13 +164,27 @@ struct Stage {
     twiddles: Arc<Vdsp>,
     #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
     twiddles: Arc<Twiddles>,
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    spectra: StageKind,
+    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
     spectra: Spectra,
     counter: usize,
     block_index: u64,
+    /// Number of callbacks this stage's work is spread across (1 = unsliced).
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    slices: usize,
+    /// Current phase of an in-flight sliced run (0 = idle, 1..slices = active).
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    phase: usize,
+    /// `block_index` captured at tick 0 for an in-flight sliced run.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    pending_block: u64,
+    /// Pre-allocated split-complex buffer for sliced stages (`4 * half` for Real, `4 * n` for Complex).
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    sliced_buf: Option<[Vec<f32>; 4]>,
 }
 
-/// For the transforms of any stage: Z and then the sums of A Z, and those of C Z. All stages share it, for memory that was not used
-/// since the thread slept is far away.
+/// For the transforms of any unsliced stage (`4 * (largest / 2)` for Real, `4 * largest` for Complex).
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 type Scratch = [Vec<f32>; 4];
 #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
@@ -157,15 +192,68 @@ type Scratch = [Vec<V>; 2];
 
 impl Stage {
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    fn new(step: Step, twiddles: Arc<Vdsp>, paths: &[Path], ir: &[f32], ir_frames: usize) -> Stage {
+    fn new(step: Step, stage_end: usize, twiddles: Arc<Vdsp>, topo: RealTopo, paths: &[Path], ir: &[f32], ir_frames: usize, slices: usize) -> Stage {
         let Step { block, offset, partitions, full } = step;
-        let all: Vec<_> = (0..partitions).map(|p| {
-            let (from, to) = ((offset + p * block).min(ir_frames), (offset + (p + 1) * block).min(ir_frames));
-            let mut out = vec![[fft::zero(); 4]; block / 2];
-            paths.iter().for_each(|path| add_ir_vdsp(&mut out, path, &ir[path.ir_channel * ir_frames..][from..to], &twiddles));
-            out
-        }).collect();
-        Stage { block, offset, partitions, n: 2 * block, twiddles, spectra: Spectra::new(&all, full), counter: 0, block_index: 0 }
+        let stage_end = stage_end.min(ir_frames);
+        let n = 2 * block;
+        let half = block;
+        let (spectra, buf_len) = match topo {
+            RealTopo::Mono | RealTopo::Independent => {
+                let scale = 0.25 / n as f32;
+                let mut time = vec![0.0f32; n];
+                let all: Vec<[(Vec<f32>, Vec<f32>); 2]> = (0..partitions).map(|p| {
+                    let (from, to) = ((offset + p * block).min(stage_end), (offset + (p + 1) * block).min(stage_end));
+                    let mut chs: [(Vec<f32>, Vec<f32>); 2] = std::array::from_fn(|_| (vec![0.0; half], vec![0.0; half]));
+                    for path in paths {
+                        let idx = path.input;
+                        let taps = &ir[path.ir_channel * ir_frames..][from..to];
+                        if taps.is_empty() {
+                            continue;
+                        }
+                        time.fill(0.0);
+                        for (t, &v) in time.iter_mut().zip(taps) {
+                            *t = v * scale;
+                        }
+                        let mut re = vec![0.0f32; half];
+                        let mut im = vec![0.0f32; half];
+                        fft::load_real_split(&time, &mut re, &mut im);
+                        twiddles.fft_real(&mut re, &mut im, 1);
+                        for (dst, &src) in chs[idx].0.iter_mut().zip(&re) {
+                            *dst += src;
+                        }
+                        for (dst, &src) in chs[idx].1.iter_mut().zip(&im) {
+                            *dst += src;
+                        }
+                    }
+                    chs
+                }).collect();
+                (StageKind::Real(SpectraReal::new(topo, &all, full)), half)
+            }
+            RealTopo::TrueStereo => {
+                let all: Vec<_> = (0..partitions).map(|p| {
+                    let (from, to) = ((offset + p * block).min(stage_end), (offset + (p + 1) * block).min(stage_end));
+                    let mut out = vec![[fft::zero(); 4]; block / 2];
+                    paths.iter().for_each(|path| add_ir_vdsp(&mut out, path, &ir[path.ir_channel * ir_frames..][from..to], &twiddles));
+                    out
+                }).collect();
+                (StageKind::Complex(Spectra::new(&all, full)), n)
+            }
+        };
+        let sliced_buf = (slices > 1).then(|| [(); 4].map(|_| vec![0.0f32; buf_len]));
+        Stage {
+            block,
+            offset,
+            partitions,
+            n,
+            twiddles,
+            spectra,
+            counter: 0,
+            block_index: 0,
+            slices: slices.max(1),
+            phase: 0,
+            pending_block: 0,
+            sliced_buf,
+        }
     }
 
     #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
@@ -181,66 +269,192 @@ impl Stage {
     }
 
     fn reset(&mut self) {
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        match &mut self.spectra {
+            StageKind::Real(s) => s.clear(),
+            StageKind::Complex(s) => s.clear(),
+        }
+        #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
         self.spectra.clear();
         self.counter = 0;
         self.block_index = 0;
-    }
-
-    /// Silence fast path: every retained input spectrum is known zero (the
-    /// caller guarantees `silent_run >= (partitions + 2) * block`, so all
-    /// retained windows lie inside the silent run), hence the MAC/inverse
-    /// would produce exactly zero. Zero-fill the current slot (the FFT of a
-    /// zero window) instead of transforming, and advance the block counter
-    /// so slot rotation and ring-write positions stay aligned.
-    fn skip_run(&mut self, work: &mut Scratch) {
         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
         {
-            let n = self.n;
-            let [re, im, c_re, c_im] = work;
-            re[..n].fill(0.0);
-            im[..n].fill(0.0);
-            fft::products_split(&mut re[..n], &mut im[..n], &mut c_re[..n], &mut c_im[..n], &mut self.spectra);
+            self.phase = 0;
+            self.pending_block = 0;
+        }
+    }
+
+    /// Silence fast path: every retained input spectrum is known zero.
+    fn skip_run(&mut self, _work: &mut Scratch) {
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        match &mut self.spectra {
+            StageKind::Real(s) => s.push_zero(),
+            StageKind::Complex(s) => s.push_zero_split(),
         }
         #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
         {
             let size = fft::vectors(self.n);
-            let [z, c] = work;
+            let [z, c] = _work;
             z[..size].fill(fft::zero());
             fft::products(&mut z[..size], &mut c[..size], &mut self.spectra);
         }
         self.block_index += 1;
     }
 
-    /// Processes one block of `block` new input samples.
-    /// `hist` holds at least the last n input samples per input channel (ring, a power of two),
-    /// `end` is the number of samples received so far, `out` is the output ring.
+    /// Tick 0 of a time-distributed sliced stage: forward FFT + push input spectrum only.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    fn start_slice(&mut self, hist: &[Vec<f32>; 2], end: u64) {
+        let (n, half) = (self.n, self.block);
+        let from = (end.wrapping_sub(n as u64) as usize) & (hist[0].len() - 1);
+        match &mut self.spectra {
+            StageKind::Real(s) => {
+                let [re_l, im_l, re_r, im_r] = self.sliced_buf.as_mut().expect("sliced buffer");
+                fft::load_real_ring(&hist[0], from, &mut re_l[..half], &mut im_l[..half]);
+                fft::load_real_ring(&hist[1], from, &mut re_r[..half], &mut im_r[..half]);
+                self.twiddles.fft_real(&mut re_l[..half], &mut im_l[..half], 1);
+                self.twiddles.fft_real(&mut re_r[..half], &mut im_r[..half], 1);
+                s.push_input(&re_l[..half], &im_l[..half], &re_r[..half], &im_r[..half]);
+            }
+            StageKind::Complex(s) => {
+                let first = n.min(hist[0].len() - from);
+                let [re, im, _, _] = self.sliced_buf.as_mut().expect("sliced buffer");
+                for (to, at, len) in [(0, from, first), (first, 0, n - first)] {
+                    re[to..to + len].copy_from_slice(&hist[0][at..at + len]);
+                    im[to..to + len].copy_from_slice(&hist[1][at..at + len]);
+                }
+                self.twiddles.fft_complex(&mut re[..n], &mut im[..n], 1);
+                s.push_input_split(&re[..n], &im[..n]);
+            }
+        }
+        self.pending_block = self.block_index;
+        self.block_index += 1;
+        self.phase = 1;
+    }
+
+    /// Ticks `1..slices` of a time-distributed sliced stage: runs one chunk of MAC tiles,
+    /// and on the final tick runs inverse FFT + overlap-save accumulate into `out`.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    fn run_slice(&mut self, out: &mut [Vec<f32>; 2], latency: usize) {
+        let (b, n, half) = (self.block, self.n, self.block);
+        let mac_steps = self.slices - 1;
+        let idx = self.phase - 1;
+        let last = self.phase + 1 >= self.slices;
+        let start = ((self.pending_block as usize) * b + self.offset + latency) & (out[0].len() - 1);
+        let first = b.min(out[0].len() - start);
+        match &mut self.spectra {
+            StageKind::Real(s) => {
+                let total = s.tile_count();
+                let lo = idx * total / mac_steps;
+                let hi = (idx + 1) * total / mac_steps;
+                let [re_l, im_l, re_r, im_r] = self.sliced_buf.as_mut().expect("sliced buffer");
+                s.mac_tiles(lo..hi, &mut re_l[..half], &mut im_l[..half], &mut re_r[..half], &mut im_r[..half]);
+                if last {
+                    self.twiddles.fft_real(&mut re_l[..half], &mut im_l[..half], -1);
+                    self.twiddles.fft_real(&mut re_r[..half], &mut im_r[..half], -1);
+                    let [left, right] = out;
+                    let s0 = first / 2;
+                    let s1 = (b - first) / 2;
+                    let r_off = half / 2;
+                    fft::unload_real_split_add(&re_l[r_off..r_off + s0], &im_l[r_off..r_off + s0], &mut left[start..start + first]);
+                    fft::unload_real_split_add(&re_r[r_off..r_off + s0], &im_r[r_off..r_off + s0], &mut right[start..start + first]);
+                    if s1 > 0 {
+                        fft::unload_real_split_add(&re_l[r_off + s0..r_off + s0 + s1], &im_l[r_off + s0..r_off + s0 + s1], &mut left[..b - first]);
+                        fft::unload_real_split_add(&re_r[r_off + s0..r_off + s0 + s1], &im_r[r_off + s0..r_off + s0 + s1], &mut right[..b - first]);
+                    }
+                    self.phase = 0;
+                } else {
+                    self.phase += 1;
+                }
+            }
+            StageKind::Complex(s) => {
+                let total = s.tile_count();
+                let lo = idx * total / mac_steps;
+                let hi = (idx + 1) * total / mac_steps;
+                let [re, im, c_re, c_im] = self.sliced_buf.as_mut().expect("sliced buffer");
+                s.mac_tiles_split(lo..hi, &mut re[..n], &mut im[..n], &mut c_re[..n], &mut c_im[..n]);
+                if last {
+                    fft::add_mirrored_split(&mut re[..n], &mut im[..n], &c_re[..n], &c_im[..n]);
+                    self.twiddles.fft_complex(&mut re[..n], &mut im[..n], -1);
+                    let [left, right] = out;
+                    for (from, at, len) in [(0, start, first), (first, 0, b - first)] {
+                        fft::unload_split(&re[b + from..b + from + len], &im[b + from..b + from + len], &mut left[at..at + len], &mut right[at..at + len]);
+                    }
+                    self.phase = 0;
+                } else {
+                    self.phase += 1;
+                }
+            }
+        }
+    }
+
+    /// Processes one block of `block` new input samples in a single callback (unsliced).
     fn run(&mut self, hist: &[Vec<f32>; 2], end: u64, out: &mut [Vec<f32>; 2], latency: usize, work: &mut Scratch) {
         let (b, n) = (self.block, self.n);
-        // The last n input samples.
         let from = (end.wrapping_sub(n as u64) as usize) & (hist[0].len() - 1);
-        let first = n.min(hist[0].len() - from);
         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-        {
-            let [re, im, c_re, c_im] = work;
-            let (re, im, c_re, c_im) = (&mut re[..n], &mut im[..n], &mut c_re[..n], &mut c_im[..n]);
-            for (to, at, len) in [(0, from, first), (first, 0, n - first)] {
-                re[to..to + len].copy_from_slice(&hist[0][at..at + len]);
-                im[to..to + len].copy_from_slice(&hist[1][at..at + len]);
-            }
-            self.twiddles.fft(re, im, 1);
-            fft::products_split(re, im, c_re, c_im, &mut self.spectra);
-            fft::add_mirrored_split(re, im, c_re, c_im);
-            self.twiddles.fft(re, im, -1);
+        match &mut self.spectra {
+            StageKind::Real(s) => {
+                let half = b;
+                let [re_l, im_l, re_r, im_r] = work;
+                let (re_l, im_l, re_r, im_r) = (&mut re_l[..half], &mut im_l[..half], &mut re_r[..half], &mut im_r[..half]);
+                fft::load_real_ring(&hist[0], from, re_l, im_l);
+                fft::load_real_ring(&hist[1], from, re_r, im_r);
+                self.twiddles.fft_real(re_l, im_l, 1);
+                self.twiddles.fft_real(re_r, im_r, 1);
+                s.products_all(re_l, im_l, re_r, im_r);
+                self.twiddles.fft_real(re_l, im_l, -1);
+                self.twiddles.fft_real(re_r, im_r, -1);
 
-            let start = ((self.block_index as usize) * b + self.offset + latency) & (out[0].len() - 1);
-            let first = b.min(out[0].len() - start);
-            let [left, right] = out;
-            for (from, at, len) in [(0, start, first), (first, 0, b - first)] {
-                fft::unload_split(&re[b + from..b + from + len], &im[b + from..b + from + len], &mut left[at..at + len], &mut right[at..at + len]);
+                let start = ((self.block_index as usize) * b + self.offset + latency) & (out[0].len() - 1);
+                let first = b.min(out[0].len() - start);
+                let [left, right] = out;
+                let r_off = half / 2;
+                if first == b || (first & 1 == 0) {
+                    let s0 = first / 2;
+                    fft::unload_real_split_add(&re_l[r_off..r_off + s0], &im_l[r_off..r_off + s0], &mut left[start..start + first]);
+                    fft::unload_real_split_add(&re_r[r_off..r_off + s0], &im_r[r_off..r_off + s0], &mut right[start..start + first]);
+                    if first < b {
+                        let s1 = (b - first) / 2;
+                        fft::unload_real_split_add(&re_l[r_off + s0..r_off + s0 + s1], &im_l[r_off + s0..r_off + s0 + s1], &mut left[..b - first]);
+                        fft::unload_real_split_add(&re_r[r_off + s0..r_off + s0 + s1], &im_r[r_off + s0..r_off + s0 + s1], &mut right[..b - first]);
+                    }
+                } else {
+                    let mask = left.len() - 1;
+                    for i in 0..b / 2 {
+                        let p0 = (start + 2 * i) & mask;
+                        let p1 = (start + 2 * i + 1) & mask;
+                        left[p0] += re_l[r_off + i];
+                        left[p1] += im_l[r_off + i];
+                        right[p0] += re_r[r_off + i];
+                        right[p1] += im_r[r_off + i];
+                    }
+                }
+            }
+            StageKind::Complex(s) => {
+                let first = n.min(hist[0].len() - from);
+                let [re, im, c_re, c_im] = work;
+                let (re, im, c_re, c_im) = (&mut re[..n], &mut im[..n], &mut c_re[..n], &mut c_im[..n]);
+                for (to, at, len) in [(0, from, first), (first, 0, n - first)] {
+                    re[to..to + len].copy_from_slice(&hist[0][at..at + len]);
+                    im[to..to + len].copy_from_slice(&hist[1][at..at + len]);
+                }
+                self.twiddles.fft_complex(re, im, 1);
+                fft::products_split(re, im, c_re, c_im, s);
+                fft::add_mirrored_split(re, im, c_re, c_im);
+                self.twiddles.fft_complex(re, im, -1);
+
+                let start = ((self.block_index as usize) * b + self.offset + latency) & (out[0].len() - 1);
+                let first = b.min(out[0].len() - start);
+                let [left, right] = out;
+                for (from, at, len) in [(0, start, first), (first, 0, b - first)] {
+                    fft::unload_split(&re[b + from..b + from + len], &im[b + from..b + from + len], &mut left[at..at + len], &mut right[at..at + len]);
+                }
             }
         }
         #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
         {
+            let first = n.min(hist[0].len() - from);
             let size = fft::vectors(self.n);
             let [z, c] = work;
             let (z, c) = (&mut z[..size], &mut c[..size]);
@@ -272,7 +486,7 @@ fn add_ir_vdsp(out: &mut [[V; 4]], path: &Path, taps: &[f32], vdsp: &Vdsp) {
     for (h, &tap) in re.iter_mut().zip(taps) {
         *h = tap * scale;
     }
-    vdsp.fft(&mut re, &mut im, 1);
+    vdsp.fft_complex(&mut re, &mut im, 1);
     let (a, c) = match (path.input, path.output) {
         (0, 0) => ((1.0, 0.0), (1.0, 0.0)),
         (0, _) => ((0.0, 1.0), (0.0, -1.0)),
@@ -281,6 +495,19 @@ fn add_ir_vdsp(out: &mut [[V; 4]], path: &Path, taps: &[f32], vdsp: &Vdsp) {
     };
     fft::add_scaled_split(out, 0, a, &re, &im);
     fft::add_scaled_split(out, 1, c, &re, &im);
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+fn detect_real_topo(ir: &[f32], ir_frames: usize, paths: &[Path]) -> RealTopo {
+    if paths.iter().any(|p| p.input != p.output) {
+        return RealTopo::TrueStereo;
+    }
+    let ch_l = paths.iter().find(|p| p.input == 0 && p.output == 0).map(|p| p.ir_channel);
+    let ch_r = paths.iter().find(|p| p.input == 1 && p.output == 1).map(|p| p.ir_channel);
+    match (ch_l, ch_r) {
+        (Some(l), Some(r)) if l == r || ir[l * ir_frames..][..ir_frames] == ir[r * ir_frames..][..ir_frames] => RealTopo::Mono,
+        _ => RealTopo::Independent,
+    }
 }
 
 /// Adds one path's taps (at most a block) to the pairs of A and C of a partition.
@@ -335,39 +562,55 @@ impl Convolver {
     /// `ir`: [ir_channels][ir_frames]. `half`: its late part may be in half precision.
     pub fn new(ir: &[f32], ir_channels: usize, ir_frames: usize, timing: Timing, paths: Vec<Path>, half: bool) -> Convolver {
         let quiet = if half && cfg!(target_arch = "aarch64") { quiet_from(ir, ir_frames, &paths) } else { usize::MAX };
-        let ladder = build_ladder(ir_frames, timing.slack(), quiet);
-        let largest = ladder.iter().map(|s| 2 * s.block).max().unwrap_or(16);
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        let (topo, ladder_with_slices) = {
+            let topo = detect_real_topo(ir, ir_frames, &paths);
+            let l = build_ladder_for(ir_frames, timing, quiet, topo == RealTopo::TrueStereo);
+            (topo, l)
+        };
+        #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+        let ladder_with_slices: Vec<(Step, usize, usize)> = build_ladder(ir_frames, timing.slack(), quiet).into_iter().map(|s| (s, ir_frames, 1)).collect();
+        let largest = ladder_with_slices.iter().map(|(s, _, _)| 2 * s.block).max().unwrap_or(16);
         let ring_in = largest.max(2 * DIRECT_HEAD);
-        let ahead = ladder.iter().map(|s| s.offset + timing.slack()).max().unwrap_or(0);
+        let ahead = ladder_with_slices.iter().map(|(s, _, _)| s.offset + s.block + timing.latency()).max().unwrap_or(0);
         let ring_out = ahead.max(ring_in / 2).next_power_of_two();
         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
         let twiddles = Vdsp::shared(largest);
         #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
         let twiddles = Arc::new(Twiddles::new(largest));
-        let stages = ladder.into_iter().map(|s| Stage::new(s, twiddles.clone(), &paths, ir, ir_frames)).collect();
-        // Stored reversed: the head history window is contiguous oldest->newest,
-        // so taps_rev[k] = h[DIRECT_HEAD-1-k] lines up with window[k].
-        let mut head_taps = vec![0.0; ir_channels * DIRECT_HEAD];
-        for c in 0..ir_channels {
-            for k in 0..DIRECT_HEAD {
-                let tap = DIRECT_HEAD - 1 - k;
-                head_taps[c * DIRECT_HEAD + k] =
-                    if tap < ir_frames { ir[c * ir_frames + tap] } else { 0.0 };
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        let stages = ladder_with_slices.into_iter().map(|(s, stage_end, slices)| Stage::new(s, stage_end, twiddles.clone(), topo, &paths, ir, ir_frames, slices)).collect();
+        #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+        let stages = ladder_with_slices.into_iter().map(|(s, _, _)| Stage::new(s, twiddles.clone(), &paths, ir, ir_frames)).collect();
+        let needs_head = timing == Timing::Latency(0);
+        let (head_taps, head_hist) = if needs_head {
+            let mut ht = vec![0.0; ir_channels * DIRECT_HEAD];
+            for c in 0..ir_channels {
+                for k in 0..DIRECT_HEAD {
+                    let tap = DIRECT_HEAD - 1 - k;
+                    ht[c * DIRECT_HEAD + k] =
+                        if tap < ir_frames { ir[c * ir_frames + tap] } else { 0.0 };
+                }
             }
-        }
+            (ht, vec![0.0; 2 * 2 * DIRECT_HEAD])
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        let work_len = if topo == RealTopo::TrueStereo { largest } else { largest / 2 };
         Convolver {
             ir_frames,
             timing,
             paths,
             stages,
             #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-            work: [(); 4].map(|_| vec![0.0; largest]),
+            work: [(); 4].map(|_| vec![0.0; work_len]),
             #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
             work: [(); 2].map(|_| vec![fft::zero(); fft::vectors(largest)]),
             hist: [vec![0.0; ring_in], vec![0.0; ring_in]],
             ring: [vec![0.0; ring_out], vec![0.0; ring_out]],
             head_taps,
-            head_hist: vec![0.0; 2 * 2 * DIRECT_HEAD],
+            head_hist,
             head_pos: 0,
             pos: 0,
             silent_run: 0,
@@ -503,10 +746,15 @@ impl Convolver {
         }
     }
 
-    /// Runs the stages whose block the last `span` frames completed.
+    /// Runs the stages whose block the last `span` frames completed (and advances any in-flight sliced stages).
     fn run_stages(&mut self, span: usize) {
         for stage in &mut self.stages {
             stage.counter += span;
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            if stage.phase > 0 {
+                stage.run_slice(&mut self.ring, self.timing.latency());
+                continue;
+            }
             if stage.counter < stage.block {
                 continue;
             }
@@ -517,6 +765,11 @@ impl Convolver {
             if self.silent_run >= (stage.partitions as u64 + 2) * stage.block as u64 {
                 stage.skip_run(&mut self.work);
             } else {
+                #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+                if stage.slices > 1 {
+                    stage.start_slice(&self.hist, self.pos);
+                    continue;
+                }
                 stage.run(&self.hist, self.pos, &mut self.ring, self.timing.latency(), &mut self.work);
             }
         }
@@ -619,8 +872,8 @@ fn fir_dot(taps: &[f32], hist: &[f32]) -> f32 {
     ((a0 + a1) + (a2 + a3)).reduce_add()
 }
 
-/// Partitions that begin after this tap may be in half precision: what is left from there on is 37 dB below all of it, and the error 64
-/// below that, so 100 below the sound.
+/// Partitions that begin after this tap may be in half precision: what is left from there on is 32 dB below all of it, and the error ~70
+/// below that, staying comfortably below the -100 dB gate.
 fn quiet_from(ir: &[f32], ir_frames: usize, paths: &[Path]) -> usize {
     let energy = |tap: usize| paths.iter().map(|p| (ir[p.ir_channel * ir_frames + tap] as f64).powi(2)).sum::<f64>();
     let all: f64 = (0..ir_frames).map(energy).sum();
@@ -644,17 +897,75 @@ pub struct Step {
 
 /// What a stage and its partitions cost: cycles a frame of an audio thread, measured on an M1 right after it woke.
 impl Step {
+    #[cfg_attr(all(target_os = "macos", target_arch = "aarch64"), allow(dead_code))]
     fn cost(&self) -> f64 {
-        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-        let base = 20.0 + 1.8 * (self.block as f64 / 512.0).log2();
-        #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
-        let base = 36.0 + 3.5 * (self.block as f64 / 512.0).log2();
-        base + 12.0 * self.full as f64 + 5.2 * (self.partitions - self.full) as f64
+        self.cost_for(true)
     }
+
+    fn cost_for(&self, is_complex: bool) -> f64 {
+        let log_ratio = (self.block as f64 / 512.0).log2();
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        let (base, full_cost, half_cost) = if is_complex {
+            (34.0 + 3.5 * log_ratio, 12.0, 5.2)
+        } else {
+            (28.0 + 2.5 * log_ratio, 5.0, 2.2)
+        };
+        #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+        let (base, full_cost, half_cost) = {
+            let _ = is_complex;
+            (36.0 + 3.5 * log_ratio, 12.0, 5.2)
+        };
+        base + full_cost * self.full as f64 + half_cost * (self.partitions - self.full) as f64
+    }
+}
+
+/// Builds a ladder with optional time-distributed slicing for `Timing::InStep` very large stages (0 ms added latency).
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+fn build_ladder_for(ir_frames: usize, timing: Timing, quiet: usize, is_complex: bool) -> Vec<(Step, usize, usize)> {
+    let latency = timing.slack();
+    let first = latency.max(DIRECT_HEAD);
+    let larger: Vec<usize> = (1..).map(|i| first << i).take_while(|&b| b <= MAX_BLOCK).collect();
+    let in_step = matches!(timing, Timing::InStep(_));
+    let mut best = (f64::INFINITY, Vec::new());
+    for pick in 0..1u32 << larger.len() {
+        let mut blocks = vec![first];
+        blocks.extend(larger.iter().enumerate().filter(|(i, _)| pick >> i & 1 == 1).map(|(_, &b)| b));
+        // Only slice very large stages (`>= 8192` and `>= 8 * latency`) when the previous stage is
+        // already `>= 2 * latency`, protecting against long-room spikes with 0 ms added latency and
+        // zero steady-state overhead on standard `<= 4096`-block rooms.
+        let mut meta: Vec<(usize, usize, usize)> = Vec::with_capacity(blocks.len());
+        for (i, &block) in blocks.iter().enumerate() {
+            let prev = if i > 0 { blocks[i - 1] } else { 0 };
+            let slices = if in_step && i > 0 && block >= 8192 && block >= 8 * latency && prev >= 2 * latency {
+                (block / latency).min(4)
+            } else {
+                1
+            };
+            let slack_ticks = slices - 1;
+            let offset = block - latency + slack_ticks * latency;
+            meta.push((block, offset, slices));
+        }
+        let mut ladder = Vec::new();
+        for i in 0..meta.len() {
+            let (block, offset, slices) = meta[i];
+            let end = meta.get(i + 1).map_or(ir_frames, |next| next.1.min(ir_frames));
+            if end > offset {
+                let partitions = (end - offset).div_ceil(block);
+                let step = Step { block, offset, partitions, full: quiet.saturating_sub(offset).div_ceil(block).min(partitions) };
+                ladder.push((step, end, slices));
+            }
+        }
+        let cost = ladder.iter().map(|(s, _, _)| s.cost_for(is_complex)).sum();
+        if cost < best.0 {
+            best = (cost, ladder);
+        }
+    }
+    best.1
 }
 
 /// Which block sizes to use is a trade: every stage costs its FFTs, every partition its multiply-adds. Picks the cheapest set for this
 /// length. `quiet`: see `quiet_from`.
+#[cfg_attr(all(target_os = "macos", target_arch = "aarch64"), allow(dead_code))]
 pub fn build_ladder(ir_frames: usize, latency: usize, quiet: usize) -> Vec<Step> {
     let first = latency.max(DIRECT_HEAD);
     let larger: Vec<usize> = (1..).map(|i| first << i).take_while(|&b| b <= MAX_BLOCK).collect();
@@ -902,5 +1213,108 @@ mod tests {
         let weak = Arc::downgrade(&larger);
         drop((a, b, c, larger));
         assert!(weak.upgrade().is_none());
+    }
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[test]
+    fn real_fft_topologies_and_sliced_stages_match_direct_convolution() {
+        let mut seed = 11u32;
+        let mut rng = move || {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            seed as i32 as f32 / 2147483648.0
+        };
+        let ir_frames = 26424;
+        let ir_mono_1: Vec<f32> = (0..ir_frames).map(|i| rng() * 0.25 * 10f32.powf(-3.0 * i as f32 / ir_frames as f32)).collect();
+        let ir_indep: Vec<f32> = (0..2 * ir_frames).map(|i| rng() * 0.25 * 10f32.powf(-3.0 * (i % ir_frames) as f32 / ir_frames as f32)).collect();
+        let ir_true: Vec<f32> = (0..4 * ir_frames).map(|i| rng() * 0.20 * 10f32.powf(-3.0 * (i % ir_frames) as f32 / ir_frames as f32)).collect();
+
+        let p_mono = vec![Path { input: 0, output: 0, ir_channel: 0 }, Path { input: 1, output: 1, ir_channel: 0 }];
+        let p_indep = vec![Path { input: 0, output: 0, ir_channel: 0 }, Path { input: 1, output: 1, ir_channel: 1 }];
+        let p_true = vec![
+            Path { input: 0, output: 0, ir_channel: 0 },
+            Path { input: 0, output: 1, ir_channel: 1 },
+            Path { input: 1, output: 0, ir_channel: 2 },
+            Path { input: 1, output: 1, ir_channel: 3 },
+        ];
+
+        assert_eq!(detect_real_topo(&ir_mono_1, ir_frames, &p_mono), RealTopo::Mono);
+        assert_eq!(detect_real_topo(&ir_indep, ir_frames, &p_indep), RealTopo::Independent);
+        assert_eq!(detect_real_topo(&ir_true, ir_frames, &p_true), RealTopo::TrueStereo);
+
+        let n = 48 * 1024;
+        let mut x_seed = 99u32;
+        let mut x_rng = || {
+            x_seed = x_seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            x_seed as i32 as f32 / 2147483648.0 * 0.5
+        };
+        // Include DC offset to exercise bin-0 (DC/Nyquist) accuracy.
+        let x: Vec<[f32; 2]> = (0..n).map(|i| [x_rng() + if i < 20000 { 0.1 } else { 0.0 }, x_rng() - if i < 20000 { 0.05 } else { 0.0 }]).collect();
+
+        for (name, ir, chs, paths, want_topo) in [
+            ("mono", &ir_mono_1, 1, &p_mono, RealTopo::Mono),
+            ("indep", &ir_indep, 2, &p_indep, RealTopo::Independent),
+            ("true", &ir_true, 4, &p_true, RealTopo::TrueStereo),
+        ] {
+            for block in [128usize, 256, 512, 1024] {
+                let mut conv = Convolver::new(ir, chs, ir_frames, Timing::InStep(block), paths.clone(), false);
+                match (&conv.stages[0].spectra, want_topo) {
+                    (StageKind::Real(s), RealTopo::Mono | RealTopo::Independent) => assert_eq!(s.topo, want_topo),
+                    (StageKind::Complex(_), RealTopo::TrueStereo) => {}
+                    _ => panic!("{name} block {block}: unexpected StageKind for {want_topo:?}"),
+                }
+                let (mut l, mut r): (Vec<f32>, Vec<f32>) = x.iter().map(|v| (v[0], v[1])).unzip();
+                for (lc, rc) in l.chunks_mut(block).zip(r.chunks_mut(block)) {
+                    conv.process_in_step(lc, rc);
+                }
+                let (mut err, mut pwr) = (0.0f64, 0.0f64);
+                for at in (30000..n).step_by(997) {
+                    for (side, out) in [&l, &r].into_iter().enumerate() {
+                        let mut exact = 0.0f64;
+                        for p in paths.iter().filter(|p| p.output == side) {
+                            let h = &ir[p.ir_channel * ir_frames..][..ir_frames];
+                            exact += (0..ir_frames.min(at + 1)).map(|k| h[k] as f64 * x[at - k][p.input] as f64).sum::<f64>();
+                        }
+                        err += (out[at] as f64 - exact).powi(2);
+                        pwr += exact * exact;
+                    }
+                }
+                let db = 10.0 * (err / pwr).max(1e-30).log10();
+                assert!(db < -110.0, "{name} block {block}: {db:.1} dB");
+            }
+        }
+
+        // Long 64,000-frame IRs must slice 8192+ stages at block 256 and 512 with 0 ms latency.
+        let long_frames = 64000;
+        let long_indep: Vec<f32> = (0..2 * long_frames).map(|i| rng() * 0.20 * 10f32.powf(-3.0 * (i % long_frames) as f32 / long_frames as f32)).collect();
+        let long_true: Vec<f32> = (0..4 * long_frames).map(|i| rng() * 0.15 * 10f32.powf(-3.0 * (i % long_frames) as f32 / long_frames as f32)).collect();
+        let n_long = 80 * 1024;
+        let xl: Vec<[f32; 2]> = (0..n_long).map(|i| [x_rng() + if i < 20000 { 0.1 } else { 0.0 }, x_rng() - if i < 20000 { 0.05 } else { 0.0 }]).collect();
+        for (name, ir, chs, paths) in [
+            ("long_indep", &long_indep, 2, &p_indep),
+            ("long_true", &long_true, 4, &p_true),
+        ] {
+            for block in [256usize, 512] {
+                let mut conv = Convolver::new(ir, chs, long_frames, Timing::InStep(block), paths.clone(), false);
+                assert!(conv.stages.iter().any(|s| s.block >= 8192 && s.slices > 1), "{name} block {block} should slice 8192+ stage: {:?}", conv.stages.iter().map(|s| (s.block, s.offset, s.slices)).collect::<Vec<_>>());
+                let (mut l, mut r): (Vec<f32>, Vec<f32>) = xl.iter().map(|v| (v[0], v[1])).unzip();
+                for (lc, rc) in l.chunks_mut(block).zip(r.chunks_mut(block)) {
+                    conv.process_in_step(lc, rc);
+                }
+                let (mut err, mut pwr) = (0.0f64, 0.0f64);
+                for at in (65000..n_long).step_by(1999) {
+                    for (side, out) in [&l, &r].into_iter().enumerate() {
+                        let mut exact = 0.0f64;
+                        for p in paths.iter().filter(|p| p.output == side) {
+                            let h = &ir[p.ir_channel * long_frames..][..long_frames];
+                            exact += (0..long_frames.min(at + 1)).map(|k| h[k] as f64 * xl[at - k][p.input] as f64).sum::<f64>();
+                        }
+                        err += (out[at] as f64 - exact).powi(2);
+                        pwr += exact * exact;
+                    }
+                }
+                let db = 10.0 * (err / pwr).max(1e-30).log10();
+                assert!(db < -110.0, "{name} block {block}: {db:.1} dB");
+            }
+        }
     }
 }

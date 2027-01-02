@@ -961,7 +961,8 @@ struct Scratch {
 /// Working memory of `process`, kept between calls: zeroing it on the stack
 /// every call cost more than the short ops themselves.
 struct Work {
-    scratch: Scratch,
+    /// Allocated only when at least one op uses non-direct channel routing.
+    scratch: Option<Box<Scratch>>,
     /// For the cascades.
     pairs: Vec<cascade::V2>,
 }
@@ -1380,7 +1381,7 @@ impl Engine {
                         continue;
                     }
                 }
-                ops[i].process(buf, MAX_CHANNELS, frames, scratch, *sample_rate);
+                ops[i].process(buf, MAX_CHANNELS, frames, scratch.as_deref_mut(), *sample_rate);
                 i += 1;
             }
         }
@@ -1496,8 +1497,9 @@ fn parse_program(bytes: &[u8], ir: &[f32], host_block: usize, half: bool) -> Opt
     let _ = max_frames;
     let tail_frames = ops.iter().map(Op::tail_frames).max().unwrap_or(0);
     let runs = Run::all(&ops);
+    let needs_scratch = ops.iter().any(|op| routed_channels(op.channel_spec(), MAX_CHANNELS) != (0, MAX_CHANNELS));
     let work = Box::new(Work {
-        scratch: Scratch { audio: [0.0; MAX_CHANNELS * MAX_FRAMES] },
+        scratch: needs_scratch.then(|| Box::new(Scratch { audio: [0.0; MAX_CHANNELS * MAX_FRAMES] })),
         pairs: vec![cascade::zero(); if runs.is_empty() { 0 } else { MAX_FRAMES }],
     });
     Some(Engine { sample_rate, ops, runs, work, silent_run: 0, tail_frames })
@@ -1627,9 +1629,24 @@ fn build_op(kind: u32, ch: i32, p: Vec<f64>, fs: f64, ctx: &mut ConvolverCtx) ->
             let convolver =
                 Convolver::new(ctx.ir, ctx.ir_channels, ctx.ir_frames, ctx.timing, paths, ctx.half);
             let latency = ctx.timing.latency();
-            let pre_len = (fs * 0.5).ceil() as usize + 1;
+            let in_step = matches!(ctx.timing, Timing::InStep(_));
             let wet = 10.0f64.powf(p[0] / 20.0);
             let dry = if p[1].is_nan() { 0.0 } else { 10.0f64.powf(p[1] / 20.0) };
+            let alone = ctx.half && in_step && wet == 1.0 && dry == 0.0 && p[2] == 0.0;
+            let (pre_delay, pre_len, dry_delay, dry_len, wet_in, wet_out) = if alone {
+                (Vec::new(), 0, Vec::new(), 0, [Vec::new(), Vec::new()], [Vec::new(), Vec::new()])
+            } else {
+                let pre_len = (fs * 0.5).ceil() as usize + 1;
+                let dry_len = latency + 1;
+                (
+                    vec![0.0; 2 * pre_len],
+                    pre_len,
+                    vec![0.0; 2 * dry_len],
+                    dry_len,
+                    [vec![0.0; MAX_FRAMES], vec![0.0; MAX_FRAMES]],
+                    [vec![0.0; MAX_FRAMES], vec![0.0; MAX_FRAMES]],
+                )
+            };
             Some(Op::Ir {
                 ch,
                 op: IrOp {
@@ -1637,18 +1654,18 @@ fn build_op(kind: u32, ch: i32, p: Vec<f64>, fs: f64, ctx: &mut ConvolverCtx) ->
                     convolver,
                     wet: GainRamp::new(wet),
                     dry: GainRamp::new(dry),
-                    pre_delay: vec![0.0; 2 * pre_len],
+                    pre_delay,
                     pre_len,
                     pre_pos: 0,
                     pre_ramp: DelayRamp::new(0.0),
-                    dry_delay: vec![0.0; 2 * (latency + 1)],
-                    dry_len: latency + 1,
+                    dry_delay,
+                    dry_len,
                     dry_pos: 0,
                     latency,
-                    in_step: matches!(ctx.timing, Timing::InStep(_)),
-                    wet_in: [vec![0.0; MAX_FRAMES], vec![0.0; MAX_FRAMES]],
-                    wet_out: [vec![0.0; MAX_FRAMES], vec![0.0; MAX_FRAMES]],
-                    alone: false,
+                    in_step,
+                    wet_in,
+                    wet_out,
+                    alone,
                 },
             })
         }
@@ -1975,22 +1992,24 @@ impl Op {
         buf: &mut [f32],
         total_channels: usize,
         frames: usize,
-        scratch: &mut Scratch,
+        scratch: Option<&mut Scratch>,
         fs: f64,
     ) {
         let spec = self.channel_spec();
         let (first, count) = routed_channels(spec, total_channels);
         // Full stereo ops run directly on `buf` without gathering/scattering through `scratch`.
         let direct = first == 0 && count == MAX_CHANNELS;
+        let mut scratch = scratch;
         let audio: &mut [f32] = if direct {
             buf
         } else {
+            let s = scratch.as_deref_mut().expect("scratch allocated for non-direct op");
             for c in 0..count {
                 let src = (first + c) * MAX_FRAMES;
                 let dst = c * MAX_FRAMES;
-                scratch.audio[dst..dst + frames].copy_from_slice(&buf[src..src + frames]);
+                s.audio[dst..dst + frames].copy_from_slice(&buf[src..src + frames]);
             }
-            &mut scratch.audio
+            &mut s.audio
         };
         let consumed = match self {
             Op::Volume { gain, .. } => {
@@ -2117,10 +2136,11 @@ impl Op {
             }
         };
         if consumed && !direct {
+            let s = scratch.as_deref().expect("scratch allocated for non-direct op");
             for c in 0..count {
                 let dst = (first + c) * MAX_FRAMES;
                 let src = c * MAX_FRAMES;
-                buf[dst..dst + frames].copy_from_slice(&scratch.audio[src..src + frames]);
+                buf[dst..dst + frames].copy_from_slice(&s.audio[src..src + frames]);
             }
         }
     }
