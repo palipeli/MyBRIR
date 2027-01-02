@@ -217,6 +217,8 @@ struct Open<R> {
     last_faults: (u64, u64, u64),
     /// Most recent callback CPU share (`busy / sound`).
     recent_load: f32,
+    /// Consecutive pulses at or above `PROTECT_LOAD`.
+    high_load_streak: u8,
     /// Timestamp of most recent fault (defers folding under load).
     last_gap_at: Option<f64>,
     /// Gap-triggered in-place block-size protection (`512 -> 1024 -> 2048`), `None` when clean.
@@ -295,6 +297,10 @@ const PROTECT_COOLDOWN: f64 = 45.0;
 const FOLD_GAP_COOL: f64 = 10.0;
 /// Callback CPU share above which `Desk::rest()` is deferred to avoid doubling RT load.
 const FOLD_MAX_LOAD: f32 = 0.50;
+/// Proactive step-up threshold: two consecutive pulses at or above this share raise `protect_block`.
+const PROTECT_LOAD: f32 = 0.65;
+/// Poll faster (`1.0 s`) while load exceeds this threshold or `protect_block` is active.
+const PRESSURE_LOAD: f32 = 0.35;
 /// Backoff before retrying a failed `System::resize`.
 const RESIZE_RETRY: f64 = 5.0;
 
@@ -615,7 +621,7 @@ impl<S: System> Follow<S> {
             let under_pressure = o.recent_load > FOLD_MAX_LOAD || o.last_gap_at.is_some_and(|t| now - t < FOLD_GAP_COOL);
             if under_pressure {
                 self.calm = now + 5.0;
-                let look = if self.settings.background && o.quiet.is_none() { LOOK_BG } else { 1.0 };
+                let look = if self.settings.background && o.quiet.is_none() && o.protect_block.is_none() && o.recent_load <= PRESSURE_LOAD { LOOK_BG } else { 1.0 };
                 return Some(bg_wait.map_or(look, |w| look.min(w)));
             }
             if now < self.calm {
@@ -632,7 +638,7 @@ impl<S: System> Follow<S> {
         match (&self.open, self.pending) {
             (Some(_), true) => Some(0.02),
             (Some(o), false) => {
-                let look = if self.settings.background && o.quiet.is_none() { LOOK_BG } else { 1.0 };
+                let look = if self.settings.background && o.quiet.is_none() && o.protect_block.is_none() && o.recent_load <= PRESSURE_LOAD { LOOK_BG } else { 1.0 };
                 Some(bg_wait.map_or(look, |w| look.min(w)))
             }
             (None, _) => Some((self.wait - now).max(0.01)),
@@ -660,15 +666,19 @@ impl<S: System> Follow<S> {
         if sound > 0.5 {
             let load = (busy / sound) as f32;
             o.recent_load = load;
+            o.high_load_streak = if load >= PROTECT_LOAD { o.high_load_streak.saturating_add(1) } else { 0 };
             self.scope.worked(load, (pulse.gaps - o.work.2) as u32);
             o.work = (pulse.busy, pulse.sound, pulse.gaps);
         }
-        // Gap-triggered in-place overload protection (zero cost when clean).
+        // Gap-triggered and proactive high-load in-place overload protection (zero cost when clean).
         let faults = (pulse.gaps, pulse.underruns, pulse.overruns);
         let saw_fault = o.calls > 0 && (faults.0 > o.last_faults.0 || faults.1 > o.last_faults.1 || faults.2 > o.last_faults.2);
         o.last_faults = faults;
-        if saw_fault {
-            o.last_gap_at = Some(now);
+        if saw_fault || o.high_load_streak >= 2 {
+            if saw_fault {
+                o.last_gap_at = Some(now);
+            }
+            o.high_load_streak = 0;
             o.protect_calm_since = None;
             let floor = if self.settings.background && self.settings.bg_block > self.block { self.settings.bg_block } else { self.block };
             let current = o.protect_block.unwrap_or(o.block).max(floor);
@@ -739,7 +749,7 @@ impl<S: System> Follow<S> {
             (Ok(route), Some(desk)) => {
                 self.open = Some(Open {
                     route, desk, output, calls: 0, block: frames, requested_block: open_block, delay: [0.0; 2], alive: now, heard: now, quiet: None, last_peak: 0.0, work: (0.0, 0.0, 0),
-                    last_faults: (0, 0, 0), recent_load: 0.0, last_gap_at: None, protect_block: None, protect_calm_since: None, resize_retry_at: 0.0,
+                    last_faults: (0, 0, 0), recent_load: 0.0, high_load_streak: 0, last_gap_at: None, protect_block: None, protect_calm_since: None, resize_retry_at: 0.0,
                 });
                 (self.error, self.pending, self.chain_error) = (None, false, chain_error);
                 self.calm = now + self.calm();

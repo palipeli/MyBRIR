@@ -570,5 +570,34 @@ fn folding_is_deferred_while_audio_load_is_high() {
     s.world.borrow_mut().busy_share = 0.75;
     s.pass(6.0);
     assert!(matches!(s.follow.status(s.now), Status::Playing { .. }));
+    assert!(s.world.borrow().resized.contains(&512), "proactive load step-up after 2 high-load pulses: {:?}", s.world.borrow().resized);
+}
+
+#[test]
+fn proactive_high_load_steps_up_before_gaps_and_recovers() {
+    let mut s = Stage::new(Permission::Granted);
+    let tick = |s: &mut Stage, secs: f64| {
+        for _ in 0..secs as usize {
+            s.world.borrow_mut().calls += 1;
+            s.pass(1.0);
+        }
+    };
+    s.world.borrow_mut().playing = true;
+    s.tell(Event::Settings(Box::new(Settings { background: true, bg_block: 0, ..Settings::default() })));
+    s.tell(Event::Block(256));
+    s.tell(Event::Enable(true));
+    assert_eq!(s.world.borrow().opened.last().unwrap().1, 256);
+    // One high-load pulse (>= 0.65) is not enough by itself.
+    s.world.borrow_mut().busy_share = 0.70;
+    tick(&mut s, 1.0);
     assert_eq!(s.world.borrow().resized, Vec::<usize>::new());
+    // Polling speeds up to 1.0 s under pressure (> 0.35), so the second high-load pulse steps up promptly.
+    assert!(s.due.is_some_and(|d| d - s.now <= 1.01), "expected <= 1.0 s poll under pressure, got {:?} (now={})", s.due, s.now);
+    tick(&mut s, 1.0);
+    assert_eq!(s.world.borrow().resized, vec![512]);
+    // Dropping load lets the 45 s cooldown restore 256 in place without closing the route.
+    s.world.borrow_mut().busy_share = 0.15;
+    tick(&mut s, 48.0);
+    assert_eq!(s.world.borrow().resized, vec![512, 256]);
+    assert_eq!((s.world.borrow().opened.len(), s.world.borrow().open), (1, 1));
 }

@@ -255,8 +255,8 @@ fn reverb(id: String, channel: &str, mode: &str, latency: i64, wet: f64, dry_on:
 }
 
 /// A whole chain as one impulse response, with its input: nothing dry, nothing scaled.
-pub fn folded(both_ways: bool, latency: i64) -> Vec<Value> {
-    vec![reverb("folded".into(), "all", if both_ways { "trueStereo" } else { "independent" }, latency, 0.0, false, 0.0, 0.0)]
+pub fn folded(mode: &str, latency: i64) -> Vec<Value> {
+    vec![reverb("folded".into(), "all", mode, latency, 0.0, false, 0.0, 0.0)]
 }
 
 /// What a running node cannot take over.

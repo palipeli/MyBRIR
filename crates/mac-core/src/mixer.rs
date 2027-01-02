@@ -46,8 +46,29 @@ struct Gain {
 impl Gain {
     fn apply(&mut self, left: &mut [f32], right: &mut [f32]) {
         if self.now == self.to {
-            if self.now != 1.0 {
-                left.iter_mut().chain(right).for_each(|x| *x *= self.now);
+            let g = self.now;
+            if g != 1.0 {
+                #[cfg(target_arch = "aarch64")]
+                {
+                    use simd::*;
+                    let gv = f32x4_splat(g);
+                    for buf in [left, right] {
+                        let ptr = buf.as_mut_ptr();
+                        let n = buf.len();
+                        let mut i = 0;
+                        while i + 4 <= n {
+                            // SAFETY: `i + 4 <= n` covers 4 contiguous floats in `buf`.
+                            unsafe { v128_store(ptr.add(i).cast(), f32x4_mul(v128_load(ptr.add(i).cast()), gv)) };
+                            i += 4;
+                        }
+                        while i < n {
+                            buf[i] *= g;
+                            i += 1;
+                        }
+                    }
+                }
+                #[cfg(not(target_arch = "aarch64"))]
+                left.iter_mut().chain(right).for_each(|x| *x *= g);
             }
             return;
         }
@@ -509,11 +530,20 @@ impl Desk {
         let output = Program::output(settings, rate, block)?;
         let was_folded = self.folded.is_some_and(|n| n > 0);
         let old_tail = self.folded.unwrap_or(0).max(self.effects.as_ref().map_or(0, Program::room));
+        let old_block = self.size.1;
         let (engine, folded) = if was_folded {
             if let Some(ref eff) = effects {
-                match eff.folded()?.map(|f| Ok::<_, String>((f.cost()?, eff.cost()?, f))).transpose()? {
-                    Some((after, before, f)) if after < 0.85 * before => (Some(f.engine()?), Some(f.room())),
-                    _ => (Some(eff.engine()?), None),
+                if block >= old_block {
+                    // Growing a folded engine always reduces per-frame work; skip the ~300 ms cost benchmark.
+                    match eff.folded()? {
+                        Some(f) => (Some(f.engine()?), Some(f.room())),
+                        None => (Some(eff.engine()?), None),
+                    }
+                } else {
+                    match eff.folded()?.map(|f| Ok::<_, String>((f.cost()?, eff.cost()?, f))).transpose()? {
+                        Some((after, before, f)) if after < 0.85 * before => (Some(f.engine()?), Some(f.room())),
+                        _ => (Some(eff.engine()?), None),
+                    }
                 }
             } else {
                 (None, None)

@@ -78,18 +78,18 @@ pub struct Stats {
 }
 
 pub(crate) const MAX_FRAMES: usize = 2048;
-/// Baseline frames that stay in the queue for a callback that comes late (0.67 ms @ 48 kHz).
-const RESERVE: usize = 32;
+/// Baseline frames that stay in the queue for a callback that comes late (0.33 ms @ 48 kHz).
+const RESERVE: usize = 16;
 /// Upper cap for adaptive reserve after repeated underruns (21.3 ms @ 48 kHz).
 const MAX_RESERVE: usize = 1024;
 /// Step down size when decaying adaptive reserve back toward `RESERVE`.
 const RESERVE_STEP: usize = 64;
 /// Clean seconds required before stepping adaptive reserve down one notch.
 const RESERVE_DECAY_SECS: usize = 15;
-/// Skip latency trims smaller than this to avoid micro-crossfade clicks (1.0 ms @ 48 kHz).
-const TRIM_DEADBAND: usize = 48;
-/// Fast initial trim window right after start/resize (0.25 s @ 48 kHz), then 1.0 s steady state.
-const FIRST_TRIM_FRAMES: usize = 12_000;
+/// Skip latency trims smaller than this to avoid micro-crossfade clicks (0.5 ms @ 48 kHz).
+const TRIM_DEADBAND: usize = 24;
+/// Fast initial trim window right after start/resize (0.1 s @ 48 kHz), then 1.0 s steady state.
+const FIRST_TRIM_FRAMES: usize = 4_800;
 const STEADY_TRIM_FRAMES: usize = 48_000;
 /// Fade-out length when an unexpected/odd buffer shape arrives.
 const ODD_FADE_FRAMES: usize = 64;
@@ -116,7 +116,7 @@ impl AdaptiveReserve {
     }
 
     fn on_underrun(&mut self) -> usize {
-        self.frames = (self.frames * 2).min(MAX_RESERVE);
+        self.frames = (self.frames * 2).max(128).min(MAX_RESERVE);
         self.clean_secs = 0;
         self.frames
     }
@@ -883,7 +883,6 @@ mod tests {
         for _ in 0..30 {
             assert_eq!(r.on_clean_second(), None);
         }
-        assert_eq!(r.on_underrun(), 64);
         assert_eq!(r.on_underrun(), 128);
         assert_eq!(r.on_underrun(), 256);
         assert_eq!(r.on_underrun(), 512);
@@ -903,16 +902,16 @@ mod tests {
 
     #[test]
     fn trim_deadband_skips_micro_drift() {
-        // Excess of 16 frames is below TRIM_DEADBAND (48 frames): skipped.
+        // Excess of 16 frames is below TRIM_DEADBAND (24 frames): skipped.
         let want = 512 * 2;
         assert_eq!(trim_spare((RESERVE + 16) * 2, want + 512 * 2, want, RESERVE, 2), 0);
-        // Excess of 47 frames: still skipped.
-        assert_eq!(trim_spare((RESERVE + 47) * 2, want + 512 * 2, want, RESERVE, 2), 0);
-        // Excess of 48 frames: trimmed cleanly.
-        assert_eq!(trim_spare((RESERVE + 48) * 2, want + 512 * 2, want, RESERVE, 2), 48 * 2);
+        // Excess of 23 frames: still skipped.
+        assert_eq!(trim_spare((RESERVE + 23) * 2, want + 512 * 2, want, RESERVE, 2), 0);
+        // Excess of 24 frames: trimmed cleanly.
+        assert_eq!(trim_spare((RESERVE + 24) * 2, want + 512 * 2, want, RESERVE, 2), 24 * 2);
         // Respects expanded adaptive reserve.
-        assert_eq!(trim_spare((256 + 32) * 2, want + 1024 * 2, want, 256, 2), 0);
-        assert_eq!(trim_spare((256 + 48) * 2, want + 1024 * 2, want, 256, 2), 48 * 2);
+        assert_eq!(trim_spare((256 + 16) * 2, want + 1024 * 2, want, 256, 2), 0);
+        assert_eq!(trim_spare((256 + 24) * 2, want + 1024 * 2, want, 256, 2), 24 * 2);
     }
 
     #[test]

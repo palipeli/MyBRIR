@@ -282,8 +282,14 @@ impl Program {
         }
         let both_ways = paths[1].iter().chain(&paths[2]).any(|&x| x != 0.0);
         paths.iter_mut().for_each(|p| p.truncate(frames));
-        let samples: Vec<f32> = if both_ways { paths.concat() } else { [&paths[0][..], &paths[3]].concat() };
-        Ok(Some(Program { fixed: true, ..Program::new(chain::folded(both_ways, step as i64), Some(Impulse { samples: Samples::aside(samples), frames }), rate, step)? }))
+        let (mode, samples) = if both_ways {
+            ("trueStereo", paths.concat())
+        } else if paths[0] == paths[3] {
+            ("mono", paths[0].clone())
+        } else {
+            ("independent", [&paths[0][..], &paths[3]].concat())
+        };
+        Ok(Some(Program { fixed: true, ..Program::new(chain::folded(mode, step as i64), Some(Impulse { samples: Samples::aside(samples), frames }), rate, step)? }))
     }
 
     /// Processor time for a tenth of a second of sound, the best of some tries.

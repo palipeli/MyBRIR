@@ -146,14 +146,53 @@ impl Default for Scope {
 }
 
 impl Scope {
+    /// Hints macOS that interior pages of the idle ring buffer may be reclaimed (or reused).
+    /// Must only be called while `self.on` is `false` (no audio-thread writer touches `sides`).
+    pub fn rest(&self, resting: bool) {
+        #[cfg(target_os = "macos")]
+        if let Some(sides) = self.sides.get() {
+            const MADV_FREE_REUSABLE: i32 = 7;
+            const MADV_FREE_REUSE: i32 = 8;
+            const _SC_PAGESIZE: i32 = 29;
+            extern "C" {
+                fn madvise(addr: *mut core::ffi::c_void, len: usize, advice: i32) -> i32;
+                fn sysconf(name: i32) -> isize;
+            }
+            // SAFETY: queries system page size.
+            let page = unsafe { sysconf(_SC_PAGESIZE) }.max(4096) as usize;
+            let advice = if resting { MADV_FREE_REUSABLE } else { MADV_FREE_REUSE };
+            for side in sides {
+                let start = side.as_ptr() as usize;
+                let end = start + std::mem::size_of_val(&**side);
+                let lo = (start + page - 1) & !(page - 1);
+                let hi = end & !(page - 1);
+                if hi > lo {
+                    // SAFETY: `[lo, hi)` lies strictly inside `side`'s allocation and is page-aligned.
+                    unsafe { madvise(lo as *mut core::ffi::c_void, hi - lo, advice) };
+                }
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = resting;
+    }
+
     /// Off, it costs the audio thread nothing.
     pub fn watch(&self, on: bool) {
-        if self.on.swap(on, Relaxed) != on {
+        let was = self.on.load(Relaxed);
+        if was == on {
+            return;
+        }
+        if on {
+            self.rest(false);
             self.clear();
-            // What was heard meanwhile is missing.
-            if let Some(p) = self.past.get().filter(|_| on) {
+            if let Some(p) = self.past.get() {
                 p.from.store(p.made.load(Acquire), Relaxed);
             }
+            self.on.store(true, Release);
+        } else {
+            self.on.store(false, Release);
+            self.clear();
+            self.rest(true);
         }
     }
 

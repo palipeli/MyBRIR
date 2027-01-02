@@ -127,8 +127,8 @@ impl Brir {
         let code = analyzer::format_code(m[3] as u32, m[4] as u32).ok_or("unknown format")?;
         let mut all = vec![0.0f32; count * frames];
         analyzer::wav_decode(data, &mut all, frames, count, m[5] as usize, m[6] as usize, m[7] as usize, code);
-        let ch = |c: usize| Samples::from(all[c * frames..(c + 1) * frames].to_vec());
-        let silence = || Samples::from(vec![0.0; frames]);
+        let ch = |c: usize| Samples::aside(all[c * frames..(c + 1) * frames].to_vec());
+        let silence = || Samples::aside(vec![0.0; frames]);
         let channels = match count {
             4.. => [ch(0), ch(1), ch(2), ch(3)],
             2 => [ch(0), silence(), silence(), ch(1)],
